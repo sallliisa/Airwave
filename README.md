@@ -2,7 +2,8 @@
   <h1>Airwave</h1>
   <img src="Airwave3/Branding.xcassets/AirwaveWelcomeIcon.imageset/airwave-welcome.png" alt="Airwave icon" width="128" height="128" />
   <p>System-wide Audio Unit effects and per-app volume for macOS.</p>
-  <p><a href="https://github.com/sallliisa/Airwave/releases"><strong>Download Airwave</strong></a> · <a href="https://github.com/sallliisa/Airwave/issues">Issues</a> · <a href="https://ko-fi.com/Q5Q51RNAGT">Ko-fi</a></p>
+  <p><a href="https://github.com/sallliisa/Airwave/releases"><strong>Download Airwave</strong></a> · <a href="https://github.com/sallliisa/Airwave/issues">Issues</a></p>
+  <p><a href="https://ko-fi.com/Q5Q51RNAGT"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Airwave on Ko-fi" /></a></p>
 </div>
 
 <p align="center">
@@ -175,3 +176,5 @@ Airwave is licensed under the [GNU General Public License v3](LICENSE).
 Report bugs or request features in [GitHub Issues](https://github.com/sallliisa/Airwave/issues). For audio issues, include your Airwave version, macOS version, output device, and the affected effect or app.
 
 You can also [support Airwave on Ko-fi](https://ko-fi.com/Q5Q51RNAGT).
+
+<p><a href="https://ko-fi.com/Q5Q51RNAGT"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Airwave on Ko-fi" /></a></p>
