@@ -126,6 +126,47 @@ final class SystemAudioRoute {
         }
     }
 
+    // Owns native muting independently of the I/O routes that render adjusted apps.
+    final class AppPlaybackMute {
+        private var route: SystemAudioRoute?
+
+        var processIDs: Set<AudioObjectID> { Set(tap?.description.processes ?? []) }
+
+        private var tap: ProcessTap? {
+            guard let route, route.running, let tap = route.taps.first,
+                  tap.description.muteBehavior == .mutedWhenTapped else { return nil }
+            return tap
+        }
+
+        deinit { clear() }
+
+        func update(_ processes: Set<AudioObjectID>) {
+            guard !processes.isEmpty else {
+                clear()
+                return
+            }
+            guard processes != processIDs else { return }
+            do {
+                if let tap {
+                    try tap.setProcesses(processes.sorted())
+                } else {
+                    clear()
+                    guard route == nil else { return }
+                    let capture = try SystemAudioRoute(muting: processes)
+                    route = capture
+                    try capture.start()
+                }
+            } catch {
+                SystemAudioRoute.log.error("Update direct app mute failed: \(error.localizedDescription, privacy: .public)")
+                clear()
+            }
+        }
+
+        private func clear() {
+            if route?.stop() == true { route = nil }
+        }
+    }
+
     private struct TapFormat {
         let uid: String
         let channels: Int
@@ -226,12 +267,37 @@ final class SystemAudioRoute {
         }
     }
 
+    private init(muting processes: Set<AudioObjectID>) throws {
+        do {
+            let description = CATapDescription(stereoMixdownOfProcesses: processes.sorted())
+            description.name = "Airwave App Mixer"
+            description.isPrivate = true
+            description.muteBehavior = .mutedWhenTapped
+            let tap = try addTap(description)
+            let uid = try HAL.string(kAudioTapPropertyUID, of: tap.id)
+            // A capture-only reader keeps the mute active when a physical output's I/O stops.
+            let composition: [String: Any] = [
+                kAudioAggregateDeviceUIDKey: UUID().uuidString,
+                kAudioAggregateDeviceNameKey: "Airwave App Mixer Capture",
+                kAudioAggregateDeviceIsPrivateKey: true,
+                kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: uid]]
+            ]
+            try HAL.check(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate),
+                          "Create private app mute reader")
+            try HAL.check(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, nil) { _, _, _, _, _ in },
+                          "Read app mute tap")
+        } catch {
+            stop()
+            throw error
+        }
+    }
+
     deinit { stop() }
 
     func start() throws {
         guard !running else { return }
-        guard let io, let bridge else { throw SystemAudioRouteError.noOutput }
-        bridge.enabled.store(true, ordering: .releasing)
+        guard let io else { throw SystemAudioRouteError.noOutput }
+        bridge?.enabled.store(true, ordering: .releasing)
         running = true
         try HAL.check(AudioDeviceStart(aggregate, io), "Start system audio")
     }
@@ -420,11 +486,9 @@ final class SystemAudioRoute {
         description.isMixdown = source.map { $0.streamChannels > 2 && $0.sourceIndices == nil } ?? true
         description.isMono = false
         description.muteBehavior = verification ? .unmuted : .mutedWhenTapped
-        var id = AudioObjectID(kAudioObjectUnknown)
-        try HAL.check(AudioHardwareCreateProcessTap(description, &id), "Create system audio tap")
-        taps.append(ProcessTap(id: id, description: description))
-        let uid = try HAL.string(kAudioTapPropertyUID, of: id)
-        let format = try HAL.read(kAudioTapPropertyFormat, of: id, as: AudioStreamBasicDescription.self)
+        let tap = try addTap(description)
+        let uid = try HAL.string(kAudioTapPropertyUID, of: tap.id)
+        let format = try HAL.read(kAudioTapPropertyFormat, of: tap.id, as: AudioStreamBasicDescription.self)
         let channels = Int(format.mChannelsPerFrame)
         let expectedWidth = source.flatMap { $0.sourceIndices == nil ? nil : $0.streamChannels }
         guard expectedWidth.map({ $0 == channels }) ?? (1...2).contains(channels),
@@ -432,6 +496,14 @@ final class SystemAudioRoute {
             throw SystemAudioRouteError.unsupportedOutput("Core Audio did not provide the expected audio tap format.")
         }
         return TapFormat(uid: uid, channels: channels, sourceIndices: source?.sourceIndices, gain: gain)
+    }
+
+    private func addTap(_ description: CATapDescription) throws -> ProcessTap {
+        var id = AudioObjectID(kAudioObjectUnknown)
+        try HAL.check(AudioHardwareCreateProcessTap(description, &id), "Create system audio tap")
+        let tap = ProcessTap(id: id, description: description)
+        taps.append(tap)
+        return tap
     }
 }
 

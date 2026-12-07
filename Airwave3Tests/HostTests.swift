@@ -737,6 +737,135 @@ final class SystemAudioHostTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveOutputHandoffsPreserveAppAttenuation() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["SYSTEM_AUDIO_HOST_LIVE"] == "1" && environment["SYSTEM_AUDIO_HOST_DUAL_OUTPUT"] == "1",
+                          "Opt in to two-output hardware testing.")
+        let devices = SystemAudioRoute.availableOutputs()
+        let headphones = try XCTUnwrap(devices.first { $0.name == "EARPUMP TWS 2" })
+        let current = try SystemAudioRoute.currentOutput()
+        let primary = current.uid == headphones.uid
+            ? try XCTUnwrap(devices.first { $0.name == "External Headphones" } ??
+                            devices.first { $0.name == "MacBook Air Speakers" })
+            : current
+        let original = try audioDefaults()
+        defer {
+            do { try restoreAudioDefaults(original) }
+            catch { XCTFail("Restore the original macOS sound settings: \(error)") }
+        }
+        try setAudioDefault(kAudioHardwarePropertyDefaultOutputDevice, to: primary.id)
+        try await waitForRoutingEvidence("macOS selected \(primary.name)") {
+            (try? SystemAudioRoute.currentOutput().uid) == primary.uid
+        }
+
+        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let domain = "SystemAudioHostTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixtureID = "com.southneuhof.SystemAudioHost.HandoffTone"
+        let frequency = 1125.0
+        let toneFile = try tone(frequency, to: scratch.appending(path: "handoff.caf"), seconds: 36)
+        let tonePlayer = try toneApplication(in: scratch, bundleID: fixtureID)
+
+        let player = try play(toneFile, executable: tonePlayer)
+        defer { stop(player) }
+        let process = try await waitForPlayback(player)
+        func hasRunningDeviceIndependentMute() throws -> Bool {
+            let system = AudioObjectID(kAudioObjectSystemObject)
+            let taps = try HAL.readIDs(kAudioHardwarePropertyTapList, of: system, scope: kAudioObjectPropertyScopeGlobal)
+            let muteTapUIDs: Set<String> = Set(taps.compactMap { id in
+                guard let tap = try? HAL.read(kAudioTapPropertyDescription, of: id,
+                                              as: Unmanaged<CATapDescription>.self).takeRetainedValue(),
+                      !tap.isExclusive, tap.deviceUID == nil, tap.processes.contains(process),
+                      tap.muteBehavior != .unmuted else { return nil }
+                return try? HAL.string(kAudioTapPropertyUID, of: id)
+            })
+            return try HAL.deviceIDs().contains { id in
+                guard (try? HAL.read(kAudioDevicePropertyDeviceIsRunning, of: id, as: UInt32.self)) == 1,
+                      (try? HAL.channelWidths(of: id, scope: kAudioObjectPropertyScopeOutput).isEmpty) == true,
+                      let list = try? HAL.read(kAudioAggregateDevicePropertyTapList, of: id,
+                                               as: Unmanaged<CFArray>.self).takeRetainedValue(),
+                      let uids = list as? [String] else { return false }
+                return !muteTapUIDs.isDisjoint(with: uids)
+            }
+        }
+
+        var meters: [String: MixerToneDetector] = [:]
+        var observed: [MixerToneDetector] = []
+        var handoff: String?
+        let host = HostController(
+            store: ProfileStore(url: scratch.appending(path: "profiles.plist")), defaults: defaults,
+            makePlaybackRoute: { configuration, chain in
+                if let handoff {
+                    XCTAssertTrue(try hasRunningDeviceIndependentMute(), "A device-independent mute tap is running while preparing \(handoff).")
+                }
+                let meter = MixerToneDetector(frequency, 3000, sampleRate: configuration.output.sampleRate,
+                                              chain: chain, window: 256)
+                meter.watchFirstPeak.store(handoff != nil, ordering: .relaxed)
+                meters[configuration.output.uid] = meter
+                if handoff != nil { observed.append(meter) }
+                return try configuration.makeRoute(capturedRender: meter.renderCaptured, render: meter.render)
+            }
+        )
+        defer { host.shutdown() }
+        do {
+            try await waitForRoutingEvidence("the reference tone is rendered on \(primary.name)") {
+                host.mixerRows.contains { $0.id == fixtureID } &&
+                    (meters[primary.uid]?.outputFirst.load(ordering: .relaxed) ?? 0) > 0.0008
+            }
+        } catch {
+            let devices = try? HAL.readIDs(kAudioProcessPropertyDevices, of: process, scope: kAudioObjectPropertyScopeOutput)
+            print("Airwave status: \(host.status). Tone devices: \(devices ?? []). Rendered reference: \(meters[primary.uid]?.outputFirst.load(ordering: .relaxed) ?? 0).")
+            throw error
+        }
+        let baseline = try XCTUnwrap(meters[primary.uid]).outputFirst.load(ordering: .relaxed)
+        let volume: Double = 33
+        let gain = volume / 100
+        host.setAppVolume(volume, for: fixtureID)
+        try await waitForRoutingEvidence("Airwave renders the tone at the selected volume") {
+            abs((meters[primary.uid]?.outputFirst.load(ordering: .relaxed) ?? 0) / baseline - gain) < 0.08
+        }
+
+        func checkHandoff(_ description: String, destination: OutputDevice, change: () throws -> Void) async throws {
+            handoff = description
+            observed = Array(meters.values)
+            for meter in observed {
+                meter.firstPeak.store(0, ordering: .relaxed)
+                meter.watchFirstPeak.store(true, ordering: .relaxed)
+            }
+            defer {
+                handoff = nil
+                for meter in observed { meter.watchFirstPeak.store(false, ordering: .relaxed) }
+            }
+            try change()
+            XCTAssertTrue(try hasRunningDeviceIndependentMute(), "A device-independent mute tap is running immediately after \(description).")
+            try await waitForRoutingEvidence(description) {
+                abs((meters[destination.uid]?.outputFirst.load(ordering: .relaxed) ?? 0) / baseline - gain) < 0.10
+            }
+            let peak = observed.map { $0.firstPeak.load(ordering: .relaxed) / baseline }.max() ?? 0
+            print("Handoff \(description): peak \(peak) of the full-volume reference")
+            XCTAssertLessThan(peak, 0.55, description)
+        }
+
+        try await checkHandoff("app moves from \(primary.name) to \(headphones.name)", destination: headphones) {
+            host.setAppOutput(headphones.uid, for: fixtureID)
+        }
+        try await checkHandoff("app returns from \(headphones.name) to \(primary.name)", destination: primary) {
+            host.setAppOutput(nil, for: fixtureID)
+        }
+        try await checkHandoff("macOS moves the system output to \(headphones.name)", destination: headphones) {
+            try setAudioDefault(kAudioHardwarePropertyDefaultOutputDevice, to: headphones.id)
+        }
+        try await checkHandoff("macOS returns the system output to \(primary.name)", destination: primary) {
+            try setAudioDefault(kAudioHardwarePropertyDefaultOutputDevice, to: primary.id)
+        }
+        host.setEnabled(false)
+        XCTAssertFalse(try hasRunningDeviceIndependentMute(), "Bypass stops reading the mute tap.")
+    }
+
+    @MainActor
     private func waitForRoutingEvidence(_ description: String, timeout: TimeInterval = 10,
                                         matching: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
@@ -926,11 +1055,11 @@ private final class MixerToneDetector {
     private var output: Meter
     private let chain: RenderChain
 
-    init(_ firstFrequency: Double, _ secondFrequency: Double, sampleRate: Double, chain: RenderChain) {
+    init(_ firstFrequency: Double, _ secondFrequency: Double, sampleRate: Double, chain: RenderChain, window: Int = 2_048) {
         let first = Tone(coefficient: 2 * cos(2 * .pi * firstFrequency / sampleRate))
         let second = Tone(coefficient: 2 * cos(2 * .pi * secondFrequency / sampleRate))
-        input = Meter(first: first, second: second)
-        output = Meter(first: first, second: second)
+        input = Meter(first: first, second: second, window: window)
+        output = Meter(first: first, second: second, window: window)
         self.chain = chain
     }
 
@@ -966,15 +1095,16 @@ private final class MixerToneDetector {
     private struct Meter {
         var first: Tone
         var second: Tone
+        let window: Int
         private var position = 0
 
-        init(first: Tone, second: Tone) {
+        init(first: Tone, second: Tone, window: Int) {
             self.first = first
             self.second = second
+            self.window = window
         }
 
         mutating func measure(_ samples: UnsafePointer<Float>, length: Int) -> (Double, Double)? {
-            let window = 2_048
             var levels: (Double, Double)?
             for index in 0..<length {
                 let sample = Double(samples[index])

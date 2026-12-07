@@ -99,6 +99,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     private let makeVerificationRoute: VerificationRouteFactory
     private let makePlaybackRoute: PlaybackRouteFactory
     private let mixer: AppMixer
+    private let appPlaybackMute = SystemAudioRoute.AppPlaybackMute()
     private let audioApplications = AudioApplicationCatalog()
     private struct LiveRoute {
         let route: SystemAudioRoute
@@ -119,7 +120,8 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     @Published private var rejectedOutputs: [String: RouteRejection] = [:]
     private var rejectedSystemRoute: PlaybackRouteConfiguration?
     private var lastDeviceScan = Date.distantPast
-    private var deviceListListener: AudioObjectPropertyListenerBlock?
+    private var outputListener: AudioObjectPropertyListenerBlock?
+    private var observedOutputProperties: [AudioObjectPropertySelector] = []
     private var suspendedForSleep = false
     private var storageError: String?
     private var storageReadOnly = false
@@ -692,7 +694,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         let previousUID = currentDeviceUID
         let followsOutput = editingDeviceUID == nil || editingDeviceUID == previousUID
         closeEditors(for: Set([previousUID, next?.uid].compactMap { $0 }))
-        setPlayback(.native)
+        setPlayback(.native, keepAppPlaybackMuted: next != nil && isEnabled && captureVerified)
         output = next
         currentDeviceUID = next?.uid
         outputName = next?.name ?? "No audio output"
@@ -865,9 +867,18 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         }
 
         let pinnedRoutes = routing.pinned
+        let previouslyMuted = appPlaybackMute.processIDs
+        let localProcesses = Set(routing.system.flatMap(\.processIDs))
         let exclusions = Set(pinnedRoutes.values.flatMap { $0.flatMap(\.processIDs) })
+            .union(previouslyMuted.subtracting(localProcesses))
         let primary = PlaybackRouteConfiguration(output: output, sources: routing.system, includeRemainder: true,
                                                  excludedProcessIDs: exclusions, outputChannels: outputChannels)
+
+        appPlaybackMute.update(previouslyMuted.union(routing.adjustedProcessIDs))
+        defer {
+            let renderedProcesses = Set(routes.values.flatMap { $0.configuration.sources.flatMap(\.processIDs) })
+            appPlaybackMute.update(routing.adjustedProcessIDs.intersection(renderedProcesses))
+        }
 
         for (uid, running) in routes where uid != output.uid {
             let oldProcesses = Set(running.configuration.sources.flatMap(\.processIDs))
@@ -1057,7 +1068,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    private func setPlayback(_ next: Playback) {
+    private func setPlayback(_ next: Playback, keepAppPlaybackMuted: Bool = false) {
         if case .startingCheck = playback { verificationStartup?.cancel() }
         if case .failed(let reason) = next {
             captureCheck = .failed(reason)
@@ -1069,6 +1080,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         }
         if let route = playback.route, !route.stop() { pendingCleanup.append(route) }
         for uid in Array(routes.keys) { retireRoute(uid) }
+        if !keepAppPlaybackMuted || !pendingCleanup.isEmpty { appPlaybackMute.update([]) }
         probeSound?.stop()
         probeSound = nil
         playback = next
@@ -1082,7 +1094,6 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
 
     private func startWatchingOutputs() {
         let system = AudioObjectID(kAudioObjectSystemObject)
-        var address = HAL.address(kAudioHardwarePropertyDevices)
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             MainActor.assumeIsolated {
                 guard let self, !self.suspendedForSleep else { return }
@@ -1090,17 +1101,24 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
                 self.refreshDevices()
             }
         }
-        if AudioObjectAddPropertyListenerBlock(system, &address, .main, listener) == noErr {
-            deviceListListener = listener
+        outputListener = listener
+        for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice] {
+            var address = HAL.address(selector)
+            if AudioObjectAddPropertyListenerBlock(system, &address, .main, listener) == noErr {
+                observedOutputProperties.append(selector)
+            }
         }
     }
 
     private func stopWatchingOutputs() {
-        guard let deviceListListener else { return }
+        guard let outputListener else { return }
         let system = AudioObjectID(kAudioObjectSystemObject)
-        var address = HAL.address(kAudioHardwarePropertyDevices)
-        AudioObjectRemovePropertyListenerBlock(system, &address, .main, deviceListListener)
-        self.deviceListListener = nil
+        for selector in observedOutputProperties {
+            var address = HAL.address(selector)
+            AudioObjectRemovePropertyListenerBlock(system, &address, .main, outputListener)
+        }
+        observedOutputProperties.removeAll()
+        self.outputListener = nil
     }
 
     private func refreshDevices(updateRoute: Bool = true) {

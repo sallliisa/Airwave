@@ -9,6 +9,7 @@ struct AppMixerOutput: Codable, Equatable {
 struct AppMixerRouting {
     var system: [AppMixerSource] = []
     var pinned: [String: [AppMixerSource]] = [:]
+    var adjustedProcessIDs: Set<AudioObjectID> = []
 }
 
 struct AppMixerRow: Identifiable, Equatable {
@@ -113,12 +114,14 @@ final class AppMixer {
         for (index, slot) in tapSlots.enumerated() {
             let id = "Mixer slot \(index + 1)"
             let application = slot.applicationID.flatMap { applications[$0] }
-            let pin = slot.applicationID.flatMap { adjustments[$0]?.output }
+            let adjustment = slot.applicationID.flatMap { adjustments[$0] }
+            let pin = adjustment?.output
             let processes = application?.processIDs.sorted() ?? []
             if let pin, pin.uid != systemOutputUID, availablePins.contains(pin.uid), !processes.isEmpty {
                 routing.pinned[pin.uid, default: []].append(
                     AppMixerSource(id: id, processIDs: processes, gain: slot.gain, capture: .processStereo)
                 )
+                routing.adjustedProcessIDs.formUnion(processes)
                 routing.system.append(AppMixerSource(id: id, processIDs: [], gain: slot.gain))
             } else {
                 let nonSystem = application?.nonSystemProcessIDs ?? []
@@ -126,6 +129,7 @@ final class AppMixer {
                 let local = captureAll ? processes : processes.filter { !nonSystem.contains($0) }
                 routing.system.append(AppMixerSource(id: id, processIDs: local, gain: slot.gain,
                                                      capture: captureAll ? .processStereo : .output))
+                if adjustment != nil { routing.adjustedProcessIDs.formUnion(local) }
             }
         }
         return routing
