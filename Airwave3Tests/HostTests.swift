@@ -140,7 +140,7 @@ final class SystemAudioHostTests: XCTestCase {
         XCTAssertEqual(host.slots, [firstSlot])
         XCTAssertNotNil(host.slotIssues[firstSlot.id])
         host.selectEditingDevice(second.uid)
-        XCTAssertEqual(host.editingDevices.first(where: { $0.id == second.uid })?.isConnected, false)
+        XCTAssertEqual(host.outputDevices.first(where: { $0.id == second.uid })?.isConnected, false)
         XCTAssertEqual(host.editingSlots, [secondSlot])
         host.setEditingBypass(secondSlot.id, true)
         XCTAssertEqual(host.slots, [firstSlot])

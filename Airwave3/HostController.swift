@@ -12,6 +12,7 @@ struct HostDeviceTarget: Identifiable, Equatable {
     let name: String
     let isCurrent: Bool
     let isConnected: Bool
+    let canRouteApps: Bool
     let hasProfile: Bool
     let outputChannels: StereoOutputChannels?
     let outputChannelCount: Int
@@ -230,18 +231,20 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    var editingDevices: [HostDeviceTarget] {
+    var outputDevices: [HostDeviceTarget] {
         Set(connected.keys).union(profiles.keys).union(currentDeviceUID.map { [$0] } ?? [])
             .map { uid in
-                HostDeviceTarget(
+                let device = connected[uid]
+                return HostDeviceTarget(
                     id: uid,
-                    name: connected[uid]?.name ?? (uid == currentDeviceUID ? outputName : profiles[uid]?.name) ?? uid,
+                    name: device?.name ?? (uid == currentDeviceUID ? outputName : profiles[uid]?.name) ?? uid,
                     isCurrent: uid == currentDeviceUID,
-                    isConnected: connected[uid] != nil || uid == currentDeviceUID,
+                    isConnected: device != nil || uid == currentDeviceUID,
+                    canRouteApps: canRouteApps(to: device),
                     hasProfile: profiles[uid] != nil,
                     outputChannels: profiles[uid]?.outputChannels,
-                    outputChannelCount: connected[uid]?.routing?.outputChannelCount ?? 0,
-                    preferredOutputChannels: connected[uid]?.routing?.preferredStereoChannels
+                    outputChannelCount: device?.routing?.outputChannelCount ?? 0,
+                    preferredOutputChannels: device?.routing?.preferredStereoChannels
                 )
             }
             .sorted { lhs, rhs in
@@ -275,7 +278,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func selectEditingDevice(_ uid: String) {
-        guard editingDevices.contains(where: { $0.id == uid }) else { return }
+        guard outputDevices.contains(where: { $0.id == uid }) else { return }
         editingDeviceUID = uid
     }
 
@@ -395,21 +398,12 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         refreshMixerRows()
     }
 
-    var appOutputChoices: [AppMixerOutput] {
-        connected.values.filter { $0.routing?.isVirtual != true && $0.routing?.isAggregate != true }
-            .map { AppMixerOutput(uid: $0.uid, name: $0.name) }
-            .sorted { first, second in
-                let comparison = first.name.localizedStandardCompare(second.name)
-                return comparison == .orderedSame ? first.uid < second.uid : comparison == .orderedAscending
-            }
-    }
-
     func setAppOutput(_ uid: String?, for id: String) {
         let pin: AppMixerOutput?
         if let uid {
-            guard let choice = appOutputChoices.first(where: { $0.uid == uid }) else { return }
+            guard let device = outputDevices.first(where: { $0.id == uid && $0.canRouteApps }) else { return }
             rejectedOutputs[uid] = nil
-            pin = choice
+            pin = AppMixerOutput(uid: device.id, name: device.name)
         } else {
             pin = nil
         }
@@ -419,8 +413,13 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
 
     func appOutputFallback(for row: AppMixerRow) -> String? {
         guard isEnabled, let pin = row.output,
-              connected[pin.uid] == nil || rejectedOutputs[pin.uid] != nil else { return nil }
+              !canRouteApps(to: connected[pin.uid]) || rejectedOutputs[pin.uid] != nil else { return nil }
         return output?.name
+    }
+
+    private func canRouteApps(to device: OutputDevice?) -> Bool {
+        guard let device else { return false }
+        return device.routing?.isVirtual != true && device.routing?.isAggregate != true
     }
 
     var processingNotice: HostProcessingNotice? {
@@ -820,7 +819,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
             return
         }
         let unavailable = rejectedOutputs.compactMap { $0.value.shouldRetry ? nil : $0.key }
-        let available = Set(appOutputChoices.map(\.uid)).subtracting(unavailable)
+        let available = Set(outputDevices.lazy.filter(\.canRouteApps).map(\.id)).subtracting(unavailable)
         let routing = mixer.routing(to: available, systemOutputUID: output.uid)
         synchronizeEffects(system: output, pinned: Set(routing.pinned.keys))
         guard let systemEffects = effectsByOutput[output.uid] else { return }
@@ -1113,7 +1112,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
 
     private func repairEditingDevice() {
         if let uid = editingDeviceUID, connected[uid] != nil || profiles[uid] != nil || uid == currentDeviceUID { return }
-        editingDeviceUID = currentDeviceUID ?? editingDevices.first?.id
+        editingDeviceUID = currentDeviceUID ?? outputDevices.first?.id
     }
 
     private func editProfile(_ uid: String, _ changes: (inout [EffectSlot]) -> Void) {

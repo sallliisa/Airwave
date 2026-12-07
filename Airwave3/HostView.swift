@@ -362,7 +362,7 @@ private struct HostEffectsPage: View {
     @State private var liveOutputHovered = false
     @FocusState private var deviceActionsFocused: Bool
 
-    private var devices: [HostDeviceTarget] { host.editingDevices }
+    private var devices: [HostDeviceTarget] { host.outputDevices }
     private var liveDevice: HostDeviceTarget? { devices.first(where: \.isCurrent) }
 
     private var editingDevice: HostDeviceTarget? {
@@ -628,7 +628,7 @@ private struct HostOutputConfigurationView: View {
         _right = State(initialValue: pair.right)
     }
 
-    private var current: HostDeviceTarget? { host.editingDevices.first { $0.id == target.id } }
+    private var current: HostDeviceTarget? { host.outputDevices.first { $0.id == target.id } }
     private var channelCount: Int { current?.outputChannelCount ?? 0 }
     private var available: Bool { (2...16).contains(channelCount) }
     private var pair: StereoOutputChannels { StereoOutputChannels(left: left, right: right) }
@@ -704,6 +704,7 @@ private struct HostMixerPage: View {
     var body: some View {
         let recent = host.mixerRows.filter(\.isRecent)
         let saved = host.mixerRows.filter { $0.isAdjusted && !$0.isRecent }
+        let routableDevices = host.outputDevices.filter(\.canRouteApps)
         HostAudioPage(title: "App Mixer", subtitle: "Set volume and output for individual apps.") {
             Group {
                 if recent.isEmpty && saved.isEmpty {
@@ -712,8 +713,10 @@ private struct HostMixerPage: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
-                            mixerSection("Playing & Recent", rows: recent)
-                            if !saved.isEmpty { mixerSection("Saved Adjustments", rows: saved) }
+                            mixerSection("Playing & Recent", rows: recent, routableDevices: routableDevices)
+                            if !saved.isEmpty {
+                                mixerSection("Saved Adjustments", rows: saved, routableDevices: routableDevices)
+                            }
                         }
                     }
                     .contentMargins(.bottom, 24, for: .scrollContent)
@@ -724,7 +727,7 @@ private struct HostMixerPage: View {
         }
     }
 
-    private func mixerSection(_ title: String, rows: [AppMixerRow]) -> some View {
+    private func mixerSection(_ title: String, rows: [AppMixerRow], routableDevices: [HostDeviceTarget]) -> some View {
         VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
             Text(title)
                 .font(.headline)
@@ -737,7 +740,8 @@ private struct HostMixerPage: View {
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(rows) { row in
-                        HostMixerRow(host: host, row: row)
+                        HostMixerRow(host: host, row: row, routableDevices: routableDevices,
+                                     fallbackOutputName: host.appOutputFallback(for: row))
                         if rows.last?.id != row.id { Divider().padding(.leading, 42) }
                     }
                 }
@@ -752,24 +756,24 @@ private struct HostMixerRow: View {
     let host: HostController
     let row: AppMixerRow
     var compact = false
+    var routableDevices: [HostDeviceTarget] = []
+    var fallbackOutputName: String?
 
     private var percentage: String { (row.volume / 100).formatted(.percent.precision(.fractionLength(0))) }
     private var muteAction: String { row.isMuted ? "Unmute \(row.name)" : "Mute \(row.name)" }
 
     private var outputMenu: some View {
-        let choices = host.appOutputChoices
-        let fallback = host.appOutputFallback(for: row)
-        let selected = choices.first { $0.uid == row.output?.uid }?.name ?? row.output?.name
-        let title = fallback.map { "Using \($0)" } ?? selected ?? "Follow System Output"
+        let selected = routableDevices.first { $0.id == row.output?.uid }?.name ?? row.output?.name
+        let title = fallbackOutputName.map { "Using \($0)" } ?? selected ?? "Follow System Output"
         return Menu {
             outputOption("Follow System Output", uid: nil)
-            if let pin = row.output, !choices.contains(where: { $0.uid == pin.uid }) {
+            if let pin = row.output, !routableDevices.contains(where: { $0.id == pin.uid }) {
                 Label("\(pin.name) (Unavailable)", systemImage: "checkmark")
             }
-            if !choices.isEmpty {
+            if !routableDevices.isEmpty {
                 Divider()
-                ForEach(choices, id: \.uid) { choice in
-                    outputOption(choice.name, uid: choice.uid)
+                ForEach(routableDevices) { device in
+                    outputOption(device.name, uid: device.id)
                 }
             }
         } label: {
@@ -781,7 +785,7 @@ private struct HostMixerRow: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize(horizontal: false, vertical: true)
-        .help(fallback.map { "Pinned to \(selected ?? row.output?.name ?? "output"). Using \($0)." } ?? title)
+        .help(fallbackOutputName.map { "Pinned to \(selected ?? row.output?.name ?? "output"). Using \($0)." } ?? title)
         .accessibilityLabel("\(row.name) output")
         .accessibilityValue(title)
         .accessibilityIdentifier("app-mixer-output.\(row.id)")

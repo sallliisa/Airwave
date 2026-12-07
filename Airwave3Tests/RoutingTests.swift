@@ -246,10 +246,10 @@ final class RoutingTests: XCTestCase {
         host.resetEffects(for: output.uid)
         XCTAssertTrue(host.editingSlots.isEmpty)
         XCTAssertEqual(try store.load()[output.uid]?.outputChannels, pair)
-        XCTAssertEqual(host.editingDevices.first?.outputChannels, pair)
+        XCTAssertEqual(host.outputDevices.first?.outputChannels, pair)
         try host.configureOutput(for: output.uid, channels: nil)
         XCTAssertNil(try store.load()[output.uid]?.outputChannels)
-        XCTAssertNil(host.editingDevices.first?.outputChannels)
+        XCTAssertNil(host.outputDevices.first?.outputChannels)
     }
 
     private func buffer(_ samples: UnsafeBufferPointer<Float>, channelCount: UInt32) -> AudioBuffer {
