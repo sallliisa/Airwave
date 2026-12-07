@@ -72,6 +72,8 @@ final class Airwave3UITests: XCTestCase {
 
             tabs[1].click()
             XCTAssertTrue(app.staticTexts["Mixer"].waitForExistence(timeout: 4))
+            XCTAssertTrue(app.staticTexts["Applications"].exists)
+            XCTAssertTrue(app.staticTexts["Output Devices"].exists)
             XCTAssertEqual(tabs.map(\.frame), frames)
 
             tabs[2].click()
@@ -282,17 +284,20 @@ final class Airwave3UITests: XCTestCase {
     }
 
     @MainActor
-    func testMenuBarReopensTheMainWindowAfterClosingIt() throws {
+    func testMenuBarReopensTheMainWindowOnItsLastTab() throws {
         try withApp(preferences: ["Host.Application.ShowInMenuBar": true]) { app, profile in
             let outputID = "fixture-output.menu"
             let outputName = "Fixture Menu Headphones"
             try plist([outputID: outputName]).write(to: profile.appendingPathExtension("outputs"), options: .atomic)
             let effectsHeading = app.staticTexts["Effects"]
             XCTAssertTrue(effectsHeading.waitForExistence(timeout: 8))
+            app.buttons["app-mixer"].click()
+            let mixerHeading = app.staticTexts["Mixer"]
+            XCTAssertTrue(mixerHeading.waitForExistence(timeout: 4))
             let close = app.windows.firstMatch.buttons[XCUIIdentifierCloseWindow]
             XCTAssertTrue(close.exists)
             close.click()
-            XCTAssertTrue(effectsHeading.waitForNonExistence(timeout: 4))
+            XCTAssertTrue(mixerHeading.waitForNonExistence(timeout: 4))
             XCTAssertNotEqual(app.state, .notRunning)
 
             let menu = app.statusItems.matching(NSPredicate(
@@ -303,13 +308,14 @@ final class Airwave3UITests: XCTestCase {
             let open = app.buttons["Settings…"]
             XCTAssertTrue(open.waitForExistence(timeout: 4))
             XCTAssertFalse(app.buttons["Bypass Processing"].exists)
-            let appVolume = app.staticTexts["App Volume"]
+            let appVolume = app.staticTexts["Applications"]
             XCTAssertTrue(appVolume.exists)
             XCTAssertFalse(app.buttons["Mixer…"].exists)
 
             let outputVolume = app.buttons["menu-output-volume"]
             let output = app.staticTexts[outputName]
             XCTAssertTrue(outputVolume.exists)
+            XCTAssertEqual(outputVolume.label, "Output Devices")
             XCTAssertEqual(appVolume.frame.minX, outputVolume.frame.minX, accuracy: 2)
             XCTAssertFalse(output.exists)
             outputVolume.click()
@@ -319,7 +325,7 @@ final class Airwave3UITests: XCTestCase {
             XCTAssertTrue(output.waitForNonExistence(timeout: 5))
 
             open.click()
-            XCTAssertTrue(effectsHeading.waitForExistence(timeout: 4))
+            XCTAssertTrue(mixerHeading.waitForExistence(timeout: 4))
         }
     }
 

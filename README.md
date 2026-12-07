@@ -116,13 +116,13 @@ Click **Import…** to load an Equalizer APO text file, a folder, or an Airwave 
 
 The Mixer sets volume and mute per application before audio reaches your output's effect chain. Those adjustments stay active when you switch headphones or speakers.
 
-- Start playback in an app to see it under **App Volume**. macOS alert effects appear under **System Sounds** after a sound plays.
+- Start playback in an app to see it under **Applications**. macOS alert effects appear under **System Sounds** after a sound plays.
 - Drag the slider to change an app's volume, or click its speaker button to mute it without losing the slider position.
 - Open the output menu under an app's name to pin it to a connected device. Each destination uses its own saved effect chain and output channels. Choose **Follow System Output** to clear the pin.
-- **Output Volume** lists connected outputs and adjusts each device’s macOS volume when available. The volume keys still control the Mac’s selected output.
+- **Output Devices** lists connected outputs and adjusts each device’s macOS volume when available. The volume keys still control the Mac’s selected output.
 - When a pinned device is unavailable, the app plays through the system output and the row shows the fallback. Airwave restores the saved route when the device reconnects.
-- Apps stay in **App Volume** for about 45 seconds after playback stops. Apps with a saved volume, mute, or output choice move to the **Saved Adjustments** disclosure. To clear all three settings, right-click the app and choose **Clear Saved Adjustment**.
-- In the menu bar, **App Volume** is open by default. Expand **Output Volume** to adjust a device. To manage saved app adjustments, click **Settings…** to open the Airwave window, then select **Mixer**.
+- Apps stay in **Applications** for about 45 seconds after playback stops. Apps with a saved volume, mute, or output choice move to the **Saved Adjustments** disclosure. To clear all three settings, right-click the app and choose **Clear Saved Adjustment**.
+- In the menu bar, **Applications** is open by default. Expand **Output Devices** to adjust a device. To manage saved app adjustments, click **Settings…** to open the Airwave window, then select **Mixer**.
 
 ## Running in the background
 
@@ -158,7 +158,7 @@ Airwave only lists supported physical outputs and keeps saved profiles for disco
 
 ### An app does not appear in the Mixer
 
-Start audio playback in that app, then check **App Volume**. Short macOS alerts appear as **System Sounds**. If you changed the app's volume earlier, check **Saved Adjustments** in the main window. Reopen the menu bar popover to refresh its list.
+Start audio playback in that app, then check **Applications**. Short macOS alerts appear as **System Sounds**. If you changed the app's volume earlier, check **Saved Adjustments** in the main window. Reopen the menu bar popover to refresh its list.
 
 ## Build from source
 

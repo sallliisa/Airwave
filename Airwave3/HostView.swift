@@ -711,7 +711,7 @@ private struct HostMixerPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
-                        sectionHeading("App Volume")
+                        sectionHeading("Applications")
                         if recent.isEmpty {
                             Text("Play audio to see apps here.")
                                 .font(.callout)
@@ -726,7 +726,7 @@ private struct HostMixerPage: View {
                         }
                     }
                     VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
-                        sectionHeading("Output Volume")
+                        sectionHeading("Output Devices")
                         HostOutputVolumeRows(host: host, devices: connectedDevices)
                     }
                 }
@@ -877,13 +877,21 @@ private struct HostMixerRow: View {
                 }
             }
         } label: {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.secondary)
+            .contentShape(.rect)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize(horizontal: false, vertical: true)
         .help(fallbackOutputName.map { "Pinned to \(selected ?? row.output?.name ?? "output"). Using \($0)." } ?? title)
         .accessibilityLabel("\(row.name) output")
@@ -1133,7 +1141,7 @@ struct HostMenuPopover: View {
     private var appVolume: some View {
         let currentIDs = Set(host.mixerRows.map(\.id))
         return VStack(alignment: .leading, spacing: 0) {
-            Text("App Volume")
+            Text("Applications")
                 .font(.system(size: 12, weight: .semibold))
                 .padding(.horizontal, 12)
                 .padding(.top, 10)
@@ -1170,7 +1178,7 @@ struct HostMenuPopover: View {
 
     private var outputVolume: some View {
         let devices = host.connectedOutputDevices
-        return HostMixerDisclosure(title: "Output Volume", identifier: "menu-output-volume",
+        return HostMixerDisclosure(title: "Output Devices", identifier: "menu-output-volume",
                                    font: .system(size: 12, weight: .semibold), trailingChevron: true) {
             if devices.isEmpty {
                 HostOutputVolumeRows(host: host, devices: devices, compact: true)

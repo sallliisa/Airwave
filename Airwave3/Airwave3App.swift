@@ -100,7 +100,11 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
 
     func openWindow() {
         windows.closeMenuBarPopover()
-        route(.manual)
+        if let window = settingsWindow?.window {
+            windows.front(window)
+        } else {
+            present(shell.page)
+        }
     }
 
     func openSetup() {
