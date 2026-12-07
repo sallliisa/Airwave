@@ -59,24 +59,28 @@ final class Airwave3UITests: XCTestCase {
     @MainActor
     func testTabFramesStayFixedAndTroubleshootingReturnsToSettings() throws {
         try withApp { app, _ in
-            let tabIDs = ["effects", "app-mixer", "application-settings"]
-            let tabs = tabIDs.map { app.buttons[$0] }
+            let mixer = app.buttons["app-mixer"]
+            let effects = app.buttons["effects"]
+            let settings = app.buttons["application-settings"]
+            let tabs = [mixer, effects, settings]
             let effectsHeading = app.staticTexts["Effects"]
             let setup = app.buttons["setup-troubleshooting"]
             XCTAssertTrue(effectsHeading.waitForExistence(timeout: 8))
             let frames = tabs.map(\.frame)
             XCTAssertTrue(frames.allSatisfy { !$0.isEmpty })
+            XCTAssertLessThan(frames[0].maxX, frames[1].minX)
+            XCTAssertLessThan(frames[1].maxX, frames[2].minX)
             let globalPower = app.buttons["global-bypass"]
             XCTAssertTrue(globalPower.exists)
             XCTAssertLessThan(frames[2].maxX, globalPower.frame.minX)
 
-            tabs[1].click()
+            mixer.click()
             XCTAssertTrue(app.staticTexts["Mixer"].waitForExistence(timeout: 4))
             XCTAssertTrue(app.staticTexts["Applications"].exists)
             XCTAssertTrue(app.staticTexts["Output Devices"].exists)
             XCTAssertEqual(tabs.map(\.frame), frames)
 
-            tabs[2].click()
+            settings.click()
             XCTAssertTrue(setup.waitForExistence(timeout: 4))
             XCTAssertEqual(tabs.map(\.frame), frames)
             setup.click()
@@ -87,7 +91,7 @@ final class Airwave3UITests: XCTestCase {
             XCTAssertTrue(setup.waitForExistence(timeout: 4))
             XCTAssertEqual(tabs.map(\.frame), frames)
 
-            tabs[0].click()
+            effects.click()
             XCTAssertTrue(effectsHeading.waitForExistence(timeout: 4))
             XCTAssertEqual(tabs.map(\.frame), frames)
         }

@@ -54,7 +54,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var mixerRows: [AppMixerRow] = []
     @Published private(set) var outputVolumes: [String: Double] = [:]
     @Published private var profiles: [String: DeviceProfile] = [:]
-    @Published private var connected: [String: OutputDevice] = [:]
+    @Published private var connected: [OutputDevice] = []
     @Published private var currentDeviceUID: String?
     @Published private var effectIssues: [String: [UUID: String]] = [:]
 
@@ -235,30 +235,38 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     var outputDevices: [HostDeviceTarget] {
-        Set(connected.keys).union(profiles.keys).union(currentDeviceUID.map { [$0] } ?? [])
-            .map { uid in
-                let device = connected[uid]
-                return HostDeviceTarget(
-                    id: uid,
-                    name: device?.name ?? (uid == currentDeviceUID ? outputName : profiles[uid]?.name) ?? uid,
-                    isCurrent: uid == currentDeviceUID,
-                    isConnected: device != nil || uid == currentDeviceUID,
-                    canRouteApps: canRouteApps(to: device),
-                    hasProfile: profiles[uid] != nil,
-                    outputChannels: profiles[uid]?.outputChannels,
-                    outputChannelCount: device?.routing?.outputChannelCount ?? 0,
-                    preferredOutputChannels: device?.routing?.preferredStereoChannels
-                )
-            }
-            .sorted { lhs, rhs in
-                if lhs.isCurrent != rhs.isCurrent { return lhs.isCurrent }
-                if lhs.isConnected != rhs.isConnected { return lhs.isConnected }
-                let order = lhs.name.localizedStandardCompare(rhs.name)
-                return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
-            }
+        let connectedIDs = Set(connected.map(\.uid))
+        let offline = profiles.keys.filter { !connectedIDs.contains($0) }
+        return (connectedOutputDevices + offline.map { deviceTarget($0, device: nil) }).sorted { lhs, rhs in
+            if lhs.isCurrent != rhs.isCurrent { return lhs.isCurrent }
+            if lhs.isConnected != rhs.isConnected { return lhs.isConnected }
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+        }
     }
 
-    var connectedOutputDevices: [HostDeviceTarget] { outputDevices.filter(\.isConnected) }
+    var connectedOutputDevices: [HostDeviceTarget] {
+        connected.map { deviceTarget($0.uid, device: $0) }
+    }
+
+    private func deviceTarget(_ uid: String, device: OutputDevice?) -> HostDeviceTarget {
+        let profile = profiles[uid]
+        return HostDeviceTarget(
+            id: uid,
+            name: device?.name ?? profile?.name ?? uid,
+            isCurrent: uid == currentDeviceUID,
+            isConnected: device != nil,
+            canRouteApps: canRouteApps(to: device),
+            hasProfile: profile != nil,
+            outputChannels: profile?.outputChannels,
+            outputChannelCount: device?.routing?.outputChannelCount ?? 0,
+            preferredOutputChannels: device?.routing?.preferredStereoChannels
+        )
+    }
+
+    private func connectedDevice(_ uid: String) -> OutputDevice? {
+        connected.first { $0.uid == uid }
+    }
 
     var slotIssues: [UUID: String] { currentDeviceUID.flatMap { effectIssues[$0] } ?? [:] }
 
@@ -291,15 +299,16 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         let saved = profiles[uid]?.outputChannels
         guard saved != channels else { return }
         if let channels {
-            guard let output = connected[uid]?.routing else {
+            guard let output = connectedDevice(uid)?.routing else {
                 throw SystemAudioRouteError.unsupportedOutput("Connect this output to configure its channels.")
             }
             if case .unsupported(let reason) = OutputRoutingResolver.resolve(output: output, channels: channels) {
                 throw SystemAudioRouteError.unsupportedOutput(reason)
             }
         }
-        var profile = profiles[uid] ?? DeviceProfile(name: connected[uid]?.name ?? uid,
-                                                     sampleRate: connected[uid]?.sampleRate, slots: [])
+        let device = connectedDevice(uid)
+        var profile = profiles[uid] ?? DeviceProfile(name: device?.name ?? uid,
+                                                     sampleRate: device?.sampleRate, slots: [])
         profile.outputChannels = channels
         var updated = profiles
         updated[uid] = profile
@@ -361,7 +370,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func resetEffects(for uid: String) {
-        guard uid == currentDeviceUID || connected[uid] != nil,
+        guard uid == currentDeviceUID || connectedDevice(uid) != nil,
               let profile = profiles[uid], !profile.slots.isEmpty else { return }
         closeEditors(for: [uid])
         effectIssues[uid] = nil
@@ -369,7 +378,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func removeSavedProfile(for uid: String) {
-        guard uid != currentDeviceUID, connected[uid] == nil, profiles[uid] != nil else { return }
+        guard uid != currentDeviceUID, connectedDevice(uid) == nil, profiles[uid] != nil else { return }
         closeEditors(for: [uid])
         effectIssues[uid] = nil
         profiles[uid] = nil
@@ -418,13 +427,13 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
 
     func setOutputVolume(_ level: Double, for uid: String) {
         defer { refreshOutputVolumes() }
-        guard let device = connected[uid], let volume = OutputDeviceVolume.read(from: device) else { return }
+        guard let device = connectedDevice(uid), let volume = OutputDeviceVolume.read(from: device) else { return }
         try? volume.setLevel(level)
     }
 
     func appOutputFallback(for row: AppMixerRow) -> String? {
         guard isEnabled, let pin = row.output,
-              !canRouteApps(to: connected[pin.uid]) || rejectedOutputs[pin.uid] != nil else { return nil }
+              !canRouteApps(to: connectedDevice(pin.uid)) || rejectedOutputs[pin.uid] != nil else { return nil }
         return output?.name
     }
 
@@ -482,7 +491,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
 
         let token = UUID()
         openingEditors[id] = token
-        let device = connected[uid]
+        let device = connectedDevice(uid)
         let rate = device?.sampleRate ?? profiles[uid]?.sampleRate ?? 48_000
         let name = device?.name ?? profiles[uid]?.name ?? uid
         Task { [weak self] in
@@ -712,7 +721,9 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func synchronizeEffects(system: OutputDevice, pinned: Set<String>) {
-        var devices = connected.filter { pinned.contains($0.key) }
+        var devices = Dictionary(uniqueKeysWithValues: connected.lazy
+            .filter { pinned.contains($0.uid) }
+            .map { ($0.uid, $0) })
         devices[system.uid] = system
         let retired = effectsByOutput.keys.filter { uid in
             guard let old = effectsByOutput[uid] else { return false }
@@ -822,8 +833,9 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func refreshOutputVolumes() {
-        let levels = connected.compactMapValues { device in
-            OutputDeviceVolume.read(from: device)?.level
+        var levels: [String: Double] = [:]
+        for device in connected {
+            levels[device.uid] = OutputDeviceVolume.read(from: device)?.level
         }
         if levels != outputVolumes { outputVolumes = levels }
     }
@@ -1123,36 +1135,44 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
 
     private func refreshDevices(updateRoute: Bool = true) {
         lastDeviceScan = Date()
-        var devices: [String: OutputDevice] = [:]
-        for device in availableOutputs() { devices[device.uid] = device }
-        if let output { devices[output.uid] = output }
+        var seen: Set<String> = []
+        var devices = availableOutputs().filter { seen.insert($0.uid).inserted }
+        if let output {
+            if let index = devices.firstIndex(where: { $0.uid == output.uid }) {
+                devices[index] = output
+            } else {
+                devices.append(output)
+            }
+        }
         let changed = connected != devices
-        if changed {
-            connected = devices
-            rejectedOutputs = rejectedOutputs.filter { devices[$0.key] == $0.value.output }
+        let inventoryChanged = changed && (connected.count != devices.count ||
+            devices.contains { connectedDevice($0.uid) != $0 })
+        if changed { connected = devices }
+        if inventoryChanged {
+            rejectedOutputs = rejectedOutputs.filter { connectedDevice($0.key) == $0.value.output }
             refreshOutputVolumes()
         }
 
         var updated = profiles
-        for (uid, device) in devices where updated[uid] != nil {
-            updated[uid]?.name = device.name
-            updated[uid]?.sampleRate = device.sampleRate
+        for device in devices where updated[device.uid] != nil {
+            updated[device.uid]?.name = device.name
+            updated[device.uid]?.sampleRate = device.sampleRate
         }
         if updated != profiles {
             profiles = updated
             persistProfiles()
         }
         repairEditingDevice()
-        if changed, updateRoute { updatePlayback() }
+        if inventoryChanged, updateRoute { updatePlayback() }
     }
 
     private func repairEditingDevice() {
-        if let uid = editingDeviceUID, connected[uid] != nil || profiles[uid] != nil || uid == currentDeviceUID { return }
+        if let uid = editingDeviceUID, connectedDevice(uid) != nil || profiles[uid] != nil || uid == currentDeviceUID { return }
         editingDeviceUID = currentDeviceUID ?? outputDevices.first?.id
     }
 
     private func editProfile(_ uid: String, _ changes: (inout [EffectSlot]) -> Void) {
-        let device = connected[uid]
+        let device = connectedDevice(uid)
         var profile = profiles[uid] ?? DeviceProfile(name: device?.name ?? uid, sampleRate: device?.sampleRate, slots: [])
         changes(&profile.slots)
         profiles[uid] = profile

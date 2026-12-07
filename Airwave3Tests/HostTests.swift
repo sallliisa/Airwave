@@ -160,6 +160,37 @@ final class SystemAudioHostTests: XCTestCase {
     }
 
     @MainActor
+    func testMixerOutputDevicesFollowCoreAudioOrder() async throws {
+        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let store = ProfileStore(url: scratch.appending(path: "profiles.plist"))
+        let suite = "SystemAudioHostTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "ProcessingEnabled")
+        let speakers = OutputDevice(id: 1, uid: "speakers", name: "Speakers", sampleRate: 48_000)
+        let headphones = OutputDevice(id: 2, uid: "headphones", name: "Headphones", sampleRate: 48_000)
+        let bluetooth = OutputDevice(id: 3, uid: "bluetooth", name: "Bluetooth", sampleRate: 48_000)
+        var systemOutput = headphones
+        var devices = [speakers, headphones, bluetooth]
+        let host = HostController(store: store, defaults: defaults,
+                                  currentOutput: { systemOutput }, availableOutputs: { devices })
+        defer { host.shutdown() }
+
+        XCTAssertEqual(host.connectedOutputDevices.map(\.id), devices.map(\.uid))
+
+        systemOutput = bluetooth
+        try await waitForOutput(host, named: bluetooth.name)
+        XCTAssertEqual(host.connectedOutputDevices.map(\.id), devices.map(\.uid))
+        XCTAssertTrue(host.connectedOutputDevices.last?.isCurrent == true)
+
+        devices = [headphones, speakers, bluetooth]
+        try await waitForRoutingEvidence("Mixer updates to Core Audio’s new device order") {
+            host.connectedOutputDevices.map(\.id) == devices.map(\.uid)
+        }
+    }
+
+    @MainActor
     private func waitForOutput(_ host: HostController, named name: String) async throws {
         for _ in 0..<25 {
             if host.outputName == name { return }

@@ -153,14 +153,14 @@ struct HostWindow: View {
 
     private var tabs: some View {
         HStack(spacing: 4) {
-            HostWorkspaceButton(title: "Effects", icon: "slider.horizontal.3",
-                                isSelected: shell.page == .effects,
-                                action: shell.showEffects)
-                .accessibilityIdentifier("effects")
             HostWorkspaceButton(title: "Mixer", icon: "slider.vertical.3", isSelected: shell.page == .mixer) {
                 shell.page = .mixer
             }
             .accessibilityIdentifier("app-mixer")
+            HostWorkspaceButton(title: "Effects", icon: "slider.horizontal.3",
+                                isSelected: shell.page == .effects,
+                                action: shell.showEffects)
+                .accessibilityIdentifier("effects")
             HostWorkspaceButton(title: "Settings", icon: "gearshape", isSelected: shell.page == .settings) {
                 shell.page = .settings
             }
