@@ -52,6 +52,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var editingDeviceUID: String?
     @Published private(set) var captureCheck: CaptureCheckStatus = .idle
     @Published private(set) var mixerRows: [AppMixerRow] = []
+    @Published private(set) var outputVolumes: [String: Double] = [:]
     @Published private var profiles: [String: DeviceProfile] = [:]
     @Published private var connected: [String: OutputDevice] = [:]
     @Published private var currentDeviceUID: String?
@@ -409,6 +410,13 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         }
         mixer.setOutput(pin, for: id)
         refreshMixerRows()
+    }
+
+    func setOutputVolume(_ level: Double, for uid: String) {
+        defer { refreshOutputVolumes() }
+        guard outputVolumes[uid] != nil, uid != currentDeviceUID,
+              let device = connected[uid], let volume = OutputDeviceVolume.read(from: device) else { return }
+        try? volume.setLevel(level)
     }
 
     func appOutputFallback(for row: AppMixerRow) -> String? {
@@ -806,7 +814,19 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     private func refreshMixerRows(updateRoute: Bool = true) {
         let rows = mixer.rows
         if rows != mixerRows { mixerRows = rows }
+        refreshOutputVolumes()
         if updateRoute { updatePlayback() }
+    }
+
+    private func refreshOutputVolumes() {
+        let pinned = Set(mixerRows.compactMap { $0.output?.uid })
+        var levels: [String: Double] = [:]
+        for uid in pinned where uid != currentDeviceUID {
+            guard let device = connected[uid], canRouteApps(to: device),
+                  let volume = OutputDeviceVolume.read(from: device) else { continue }
+            levels[uid] = volume.level
+        }
+        if levels != outputVolumes { outputVolumes = levels }
     }
 
     private func updatePlayback() {
@@ -1095,6 +1115,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         if changed {
             connected = devices
             rejectedOutputs = rejectedOutputs.filter { devices[$0.key] == $0.value.output }
+            refreshOutputVolumes()
         }
 
         var updated = profiles

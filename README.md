@@ -119,6 +119,7 @@ The App Mixer sets volume and mute per application before audio reaches your out
 - Start playback in an app to see it under **Playing & Recent**. macOS alert effects appear under **System Sounds** after a sound plays.
 - Drag the slider to change an app's volume, or click its speaker button to mute it without losing the slider position.
 - Open the output menu under an app's name to pin it to a connected device. Each destination uses its own saved effect chain and output channels. Choose **Follow System Output** to clear the pin.
+- For a pinned device other than the system output, use **Output Volume** if macOS provides a volume control. This sets the device’s macOS volume for all audio on that device.
 - When a pinned device is unavailable, the app plays through the system output and the row shows the fallback. Airwave restores the saved route when the device reconnects.
 - Apps stay in **Playing & Recent** for about 45 seconds after playback stops. Apps with a saved volume, mute, or output choice move to **Saved Adjustments**. To clear all three settings, right-click the app and choose **Clear Saved Adjustment**.
 - Use the menu bar popover for quick adjustments to playing and recent apps, or click **Open App Mixer** to manage saved adjustments.

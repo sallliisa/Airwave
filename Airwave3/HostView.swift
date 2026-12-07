@@ -705,6 +705,7 @@ private struct HostMixerPage: View {
         let recent = host.mixerRows.filter(\.isRecent)
         let saved = host.mixerRows.filter { $0.isAdjusted && !$0.isRecent }
         let routableDevices = host.outputDevices.filter(\.canRouteApps)
+        let volumeDevices = routableDevices.filter { host.outputVolumes[$0.id] != nil }
         HostAudioPage(title: "App Mixer", subtitle: "Set volume and output for individual apps.") {
             Group {
                 if recent.isEmpty && saved.isEmpty {
@@ -713,6 +714,9 @@ private struct HostMixerPage: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
+                            if !volumeDevices.isEmpty {
+                                outputVolumeSection(volumeDevices)
+                            }
                             mixerSection("Playing & Recent", rows: recent, routableDevices: routableDevices)
                             if !saved.isEmpty {
                                 mixerSection("Saved Adjustments", rows: saved, routableDevices: routableDevices)
@@ -724,6 +728,46 @@ private struct HostMixerPage: View {
                 }
             }
             .accessibilityIdentifier("app-mixer-list")
+        }
+    }
+
+    private func outputVolumeSection(_ devices: [HostDeviceTarget]) -> some View {
+        VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
+            Text("Output Volume")
+                .font(.headline)
+                .frame(minHeight: HostAppearance.audioSectionHeaderHeight)
+                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(devices) { device in
+                    if let volume = host.outputVolumes[device.id] {
+                        let percentage = volume.formatted(.percent.precision(.fractionLength(0)))
+                        HStack(spacing: 8) {
+                            Text(device.name)
+                                .font(.system(size: 12))
+                                .lineLimit(1)
+                                .frame(width: 184, alignment: .leading)
+                                .help(device.name)
+                            Slider(value: Binding(get: { volume }, set: { host.setOutputVolume($0, for: device.id) }),
+                                   in: 0...1) {
+                                Text("\(device.name) volume")
+                            }
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .accessibilityValue(percentage)
+                            .accessibilityIdentifier("output-volume.\(device.id)")
+                            Text(percentage)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 33, alignment: .trailing)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: HostAppearance.audioRowHeight)
+                        if devices.last?.id != device.id { Divider().padding(.leading, 12) }
+                    }
+                }
+            }
+            .background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
         }
     }
 
