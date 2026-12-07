@@ -15,7 +15,7 @@ struct Airwave3App: App {
         })) {
             HostMenuPopover(
                 host: delegate.host, shell: shell, openWindow: delegate.openWindow,
-                openMixer: delegate.openMixer, openSetup: delegate.openSetup, quit: delegate.quit
+                openSetup: delegate.openSetup, quit: delegate.quit
             )
         } label: {
             Label("Airwave", image: "AirwaveMark")
@@ -29,7 +29,8 @@ struct Airwave3App: App {
 final class HostAppDelegate: NSObject, NSApplicationDelegate {
     static let environment = HostLaunchEnvironment()
     let host = HostController(store: environment.store, defaults: environment.defaults,
-                              presetLibrary: environment.presetLibrary, migrationWarning: environment.migrationWarning)
+                              presetLibrary: environment.presetLibrary, migrationWarning: environment.migrationWarning,
+                              availableOutputs: environment.availableOutputs)
 
     private var shell: ShellModel { Self.environment.shell }
     private let windows = HostWindowLifecycle()
@@ -99,12 +100,11 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
 
     func openWindow() {
         windows.closeMenuBarPopover()
-        route(.manual)
-    }
-
-    func openMixer() {
-        windows.closeMenuBarPopover()
-        present(shell.setupCompleted ? .mixer : .setup)
+        if let window = settingsWindow?.window {
+            windows.front(window)
+        } else {
+            present(shell.page)
+        }
     }
 
     func openSetup() {
@@ -201,6 +201,7 @@ struct HostLaunchEnvironment {
     let store: ProfileStore
     let presetLibrary: PresetMigrationStore?
     let migrationWarning: String?
+    let availableOutputs: () -> [OutputDevice]
     let shell: ShellModel
     let isIsolated: Bool
 
@@ -220,6 +221,17 @@ struct HostLaunchEnvironment {
             let testProfile = profile ?? FileManager.default.temporaryDirectory
                 .appending(path: "system-audio-host-xctest-\(UUID()).plist")
             store = ProfileStore(url: testProfile)
+            let outputFixture = profile?.appendingPathExtension("outputs")
+            availableOutputs = {
+                let devices = SystemAudioRoute.availableOutputs()
+                guard let outputFixture, let data = try? Data(contentsOf: outputFixture),
+                      let fixture = try? PropertyListDecoder().decode([String: String].self, from: data) else {
+                    return devices
+                }
+                return devices + fixture.map { uid, name in
+                    OutputDevice(id: 0, uid: uid, name: name, sampleRate: 48_000)
+                }
+            }
             presetLibrary = nil
             migrationWarning = nil
             isIsolated = true
@@ -232,6 +244,7 @@ struct HostLaunchEnvironment {
         }
 #endif
         let preferences = UserDefaults.standard
+        availableOutputs = SystemAudioRoute.availableOutputs
         store = ProfileStore()
         let migrationPresets = PresetMigrationStore()
         defaults = preferences

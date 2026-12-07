@@ -80,7 +80,7 @@ struct HostSetupView: View {
     @State private var showingEffects = false
 
     private var currentOutput: HostDeviceTarget? {
-        host.editingDevices.first(where: \.isCurrent)
+        host.outputDevices.first(where: \.isCurrent)
     }
 
     var body: some View {

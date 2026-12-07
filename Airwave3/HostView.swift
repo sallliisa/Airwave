@@ -12,6 +12,7 @@ enum HostAppearance {
     static let audioPageSpacing: CGFloat = 14
     static let audioSectionHeaderHeight: CGFloat = 28
     static let audioRowHeight: CGFloat = 52
+    static let volumeSliderHeight: CGFloat = 40
     static let setupPageAnimation = Animation.smooth(duration: 0.3)
     static let pageFade = Animation.easeInOut(duration: 0.16)
 
@@ -152,14 +153,14 @@ struct HostWindow: View {
 
     private var tabs: some View {
         HStack(spacing: 4) {
+            HostWorkspaceButton(title: "Mixer", icon: "slider.vertical.3", isSelected: shell.page == .mixer) {
+                shell.page = .mixer
+            }
+            .accessibilityIdentifier("app-mixer")
             HostWorkspaceButton(title: "Effects", icon: "slider.horizontal.3",
                                 isSelected: shell.page == .effects,
                                 action: shell.showEffects)
                 .accessibilityIdentifier("effects")
-            HostWorkspaceButton(title: "App Mixer", icon: "slider.vertical.3", isSelected: shell.page == .mixer) {
-                shell.page = .mixer
-            }
-            .accessibilityIdentifier("app-mixer")
             HostWorkspaceButton(title: "Settings", icon: "gearshape", isSelected: shell.page == .settings) {
                 shell.page = .settings
             }
@@ -362,7 +363,7 @@ private struct HostEffectsPage: View {
     @State private var liveOutputHovered = false
     @FocusState private var deviceActionsFocused: Bool
 
-    private var devices: [HostDeviceTarget] { host.editingDevices }
+    private var devices: [HostDeviceTarget] { host.outputDevices }
     private var liveDevice: HostDeviceTarget? { devices.first(where: \.isCurrent) }
 
     private var editingDevice: HostDeviceTarget? {
@@ -628,7 +629,7 @@ private struct HostOutputConfigurationView: View {
         _right = State(initialValue: pair.right)
     }
 
-    private var current: HostDeviceTarget? { host.editingDevices.first { $0.id == target.id } }
+    private var current: HostDeviceTarget? { host.outputDevices.first { $0.id == target.id } }
     private var channelCount: Int { current?.outputChannelCount ?? 0 }
     private var available: Bool { (2...16).contains(channelCount) }
     private var pair: StereoOutputChannels { StereoOutputChannels(left: left, right: right) }
@@ -704,45 +705,149 @@ private struct HostMixerPage: View {
     var body: some View {
         let recent = host.mixerRows.filter(\.isRecent)
         let saved = host.mixerRows.filter { $0.isAdjusted && !$0.isRecent }
-        HostAudioPage(title: "App Mixer", subtitle: "Adjust volume for individual apps.") {
-            Group {
-                if recent.isEmpty && saved.isEmpty {
-                    HostEmptyState(icon: "speaker.wave.2", title: "No apps to mix",
-                                   detail: "Play audio in an app to adjust its volume here.")
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            mixerSection("Playing & Recent", rows: recent)
-                            if !saved.isEmpty { mixerSection("Saved Adjustments", rows: saved) }
+        let connectedDevices = host.connectedOutputDevices
+        let routableDevices = connectedDevices.filter(\.canRouteApps)
+        HostAudioPage(title: "Mixer", subtitle: "Set volume and output for individual apps.") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
+                        sectionHeading("Applications")
+                        if recent.isEmpty {
+                            Text("Play audio to see apps here.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            appRows(recent, routableDevices: routableDevices)
+                        }
+                        if !saved.isEmpty {
+                            HostMixerDisclosure(title: "Saved Adjustments", identifier: "saved-adjustments") {
+                                appRows(saved, routableDevices: routableDevices)
+                            }
                         }
                     }
-                    .contentMargins(.bottom, 24, for: .scrollContent)
-                    .clipShape(HostAppearance.audioScrollClip)
+                    VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
+                        sectionHeading("Output Devices")
+                        HostOutputVolumeRows(host: host, devices: connectedDevices)
+                    }
                 }
             }
+            .contentMargins(.bottom, 24, for: .scrollContent)
+            .clipShape(HostAppearance.audioScrollClip)
             .accessibilityIdentifier("app-mixer-list")
         }
     }
 
-    private func mixerSection(_ title: String, rows: [AppMixerRow]) -> some View {
-        VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
+    private func sectionHeading(_ title: String) -> some View {
+        HStack(spacing: 12) {
             Text(title)
                 .font(.headline)
-                .frame(minHeight: HostAppearance.audioSectionHeaderHeight)
                 .accessibilityAddTraits(.isHeader)
-            if rows.isEmpty {
-                Text("Play audio to see apps here.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(rows) { row in
-                        HostMixerRow(host: host, row: row)
-                        if rows.last?.id != row.id { Divider().padding(.leading, 42) }
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: HostAppearance.audioSectionHeaderHeight)
+    }
+
+    private func appRows(_ rows: [AppMixerRow], routableDevices: [HostDeviceTarget]) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(rows) { row in
+                HostMixerRow(host: host, row: row, routableDevices: routableDevices,
+                             fallbackOutputName: host.appOutputFallback(for: row))
+                if rows.last?.id != row.id { Divider().padding(.leading, 42) }
+            }
+        }
+        .background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
+    }
+}
+
+private struct HostMixerDisclosure<Content: View>: View {
+    let title: String
+    let identifier: String
+    var font: Font = .callout.weight(.medium)
+    var trailingChevron = false
+    @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isExpanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if !trailingChevron { chevron }
+                    Text(title).font(font)
+                    Spacer(minLength: 0)
+                    if trailingChevron { chevron }
+                }
+                .frame(minHeight: 20)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier(identifier)
+
+            if isExpanded {
+                content().transition(.opacity)
+            }
+        }
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 9, weight: .semibold))
+            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+            .frame(width: 10)
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+    }
+}
+
+@MainActor
+private struct HostOutputVolumeRows: View {
+    @ObservedObject var host: HostController
+    let devices: [HostDeviceTarget]
+    var compact = false
+
+    var body: some View {
+        if devices.isEmpty {
+            Text("No connected outputs.")
+                .font(compact ? .caption : .callout)
+                .foregroundStyle(.secondary)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(devices) { device in
+                    HStack(spacing: 8) {
+                        Text(device.name)
+                            .font(.system(size: 12))
+                            .lineLimit(1)
+                            .frame(width: compact ? 134 : 184, alignment: .leading)
+                            .help(device.name)
+                        if let volume = host.outputVolumes[device.id] {
+                            let level = Binding(get: { host.outputVolumes[device.id] ?? volume },
+                                                set: { host.setOutputVolume($0, for: device.id) })
+                            HostVolumeSlider(value: level, maximum: 1, label: "\(device.name) volume",
+                                             identifier: "output-volume.\(device.id)")
+                                .frame(height: HostAppearance.volumeSliderHeight)
+                        } else {
+                            Spacer()
+                            Text("Volume unavailable")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, compact ? 0 : 12)
+                    .frame(height: compact ? HostAppearance.volumeSliderHeight : HostAppearance.audioRowHeight)
+                    .overlay(alignment: .bottom) {
+                        if !compact, devices.last?.id != device.id { Divider().padding(.leading, 12) }
                     }
                 }
-                .background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
             }
+            .background(compact ? Color.clear : HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
         }
     }
 }
@@ -752,9 +857,59 @@ private struct HostMixerRow: View {
     let host: HostController
     let row: AppMixerRow
     var compact = false
+    var routableDevices: [HostDeviceTarget] = []
+    var fallbackOutputName: String?
 
-    private var percentage: String { (row.volume / 100).formatted(.percent.precision(.fractionLength(0))) }
     private var muteAction: String { row.isMuted ? "Unmute \(row.name)" : "Mute \(row.name)" }
+
+    private var outputMenu: some View {
+        let selected = routableDevices.first { $0.id == row.output?.uid }?.name ?? row.output?.name
+        let title = fallbackOutputName.map { "Using \($0)" } ?? selected ?? "Follow System Output"
+        return Menu {
+            outputOption("Follow System Output", uid: nil)
+            if let pin = row.output, !routableDevices.contains(where: { $0.id == pin.uid }) {
+                Label("\(pin.name) (Unavailable)", systemImage: "checkmark")
+            }
+            if !routableDevices.isEmpty {
+                Divider()
+                ForEach(routableDevices) { device in
+                    outputOption(device.name, uid: device.id)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.secondary)
+            .contentShape(.rect)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
+        .help(fallbackOutputName.map { "Pinned to \(selected ?? row.output?.name ?? "output"). Using \($0)." } ?? title)
+        .accessibilityLabel("\(row.name) output")
+        .accessibilityValue(title)
+        .accessibilityIdentifier("app-mixer-output.\(row.id)")
+    }
+
+    private func outputOption(_ name: String, uid: String?) -> some View {
+        Button {
+            host.setAppOutput(uid, for: row.id)
+        } label: {
+            if row.output?.uid == uid {
+                Label(name, systemImage: "checkmark")
+            } else {
+                Text(name)
+            }
+        }
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -768,28 +923,22 @@ private struct HostMixerRow: View {
             .frame(width: 20, height: 20)
             .accessibilityHidden(true)
 
-            Text(row.name)
-                .font(.system(size: 12))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: compact ? 94 : 156, alignment: .leading)
-                .help(row.name)
-                .accessibilityIdentifier("app-mixer-name.\(row.id)")
-
-            Slider(value: Binding(get: { row.volume }, set: { host.setAppVolume($0, for: row.id) }),
-                   in: 0...100) {
-                Text("\(row.name) volume")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.name)
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(row.name)
+                    .accessibilityIdentifier("app-mixer-name.\(row.id)")
+                if !compact { outputMenu }
             }
-            .labelsHidden()
-            .controlSize(.small)
-            .accessibilityValue(row.isMuted ? "\(percentage), muted" : percentage)
-            .accessibilityIdentifier("app-mixer-volume.\(row.id)")
+            .frame(width: compact ? 106 : 156, alignment: .leading)
 
-            Text(percentage)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 33, alignment: .trailing)
-                .accessibilityHidden(true)
+            let level = Binding(get: { host.mixerRows.first(where: { $0.id == row.id })?.volume ?? row.volume },
+                                set: { host.setAppVolume($0, for: row.id) })
+            HostVolumeSlider(value: level, maximum: 100, label: "\(row.name) volume",
+                             identifier: "app-mixer-volume.\(row.id)", isMuted: row.isMuted)
+                .frame(height: HostAppearance.volumeSliderHeight)
 
             Button {
                 host.setAppMuted(!row.isMuted, for: row.id)
@@ -806,11 +955,11 @@ private struct HostMixerRow: View {
 
         }
         .padding(.horizontal, 12)
-        .frame(height: compact ? 36 : HostAppearance.audioRowHeight)
+        .frame(height: compact ? HostAppearance.volumeSliderHeight : HostAppearance.audioRowHeight)
         .contentShape(.rect)
         .contextMenu {
             if !compact, row.isAdjusted, !row.isRecent {
-                Button("Clear Saved Adjustment") { host.resetAppVolume(for: row.id) }
+                Button("Clear Saved Adjustment") { host.resetAppAdjustment(for: row.id) }
             }
         }
     }
@@ -906,7 +1055,6 @@ struct HostMenuPopover: View {
     @ObservedObject var host: HostController
     @ObservedObject var shell: ShellModel
     let openWindow: () -> Void
-    let openMixer: () -> Void
     let openSetup: () -> Void
     let quit: () -> Void
     @State private var mixerRows: [AppMixerRow] = []
@@ -922,14 +1070,15 @@ struct HostMenuPopover: View {
             divider
             processingStatus
             if shell.setupCompleted {
-                mixer
+                appVolume
+                outputVolume
                 divider
             }
             VStack(spacing: 2) {
                 if !shell.setupCompleted {
                     HostMenuAction(title: "Complete Set Up…", action: openSetup)
                 }
-                HostMenuAction(title: "Open Airwave", action: openWindow)
+                HostMenuAction(title: "Settings…", action: openWindow)
             }
             .padding(.vertical, 4)
             divider
@@ -989,10 +1138,10 @@ struct HostMenuPopover: View {
         }
     }
 
-    private var mixer: some View {
+    private var appVolume: some View {
         let currentIDs = Set(host.mixerRows.map(\.id))
         return VStack(alignment: .leading, spacing: 0) {
-            Text("App Mixer")
+            Text("Applications")
                 .font(.system(size: 12, weight: .semibold))
                 .padding(.horizontal, 12)
                 .padding(.top, 10)
@@ -1013,13 +1162,11 @@ struct HostMenuPopover: View {
                         }
                     }
                 }
-                .frame(height: CGFloat(min(mixerRows.count, 6)) * 36)
+                .frame(height: CGFloat(min(mixerRows.count, 6)) * HostAppearance.volumeSliderHeight)
                 .accessibilityIdentifier("menu-app-mixer-list")
             }
-            HostMenuAction(title: "Open App Mixer", action: openMixer)
-                .accessibilityIdentifier("open-app-mixer")
-                .padding(.bottom, 4)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { mixerRows = host.mixerRows.filter(\.isRecent) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let window = notification.object as? NSWindow,
@@ -1027,6 +1174,23 @@ struct HostMenuPopover: View {
             mixerRows = host.mixerRows.filter(\.isRecent)
         }
         .onReceive(host.$mixerRows, perform: updateMixerRows)
+    }
+
+    private var outputVolume: some View {
+        let devices = host.connectedOutputDevices
+        return HostMixerDisclosure(title: "Output Devices", identifier: "menu-output-volume",
+                                   font: .system(size: 12, weight: .semibold), trailingChevron: true) {
+            if devices.isEmpty {
+                HostOutputVolumeRows(host: host, devices: devices, compact: true)
+            } else {
+                ScrollView {
+                    HostOutputVolumeRows(host: host, devices: devices, compact: true)
+                }
+                .frame(height: CGFloat(min(devices.count, 5)) * HostAppearance.volumeSliderHeight)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 
     private func updateMixerRows(_ rows: [AppMixerRow]) {
