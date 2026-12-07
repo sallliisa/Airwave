@@ -229,6 +229,44 @@ final class Airwave3UITests: XCTestCase {
     }
 
     @MainActor
+    func testBothOutputMenusShowADeviceConnectedWhileAppMixerIsOpen() throws {
+        let id = "test.mixer.hotplug"
+        let name = "Fixture USB Headphones"
+        let adjustments = try plist([id: ["name": "Test Browser", "volume": 25.0, "isMuted": false]])
+
+        try withApp(preferences: ["Host.AppMixer.Adjustments": adjustments]) { app, profile in
+            let mixer = app.buttons["app-mixer"]
+            XCTAssertTrue(mixer.waitForExistence(timeout: 8))
+            mixer.click()
+
+            let mixerPicker = app.descendants(matching: .any).matching(identifier: "app-mixer-output.\(id)").firstMatch
+            XCTAssertTrue(mixerPicker.waitForExistence(timeout: 4))
+            let newOutput = app.menuItems[name]
+            mixerPicker.click()
+            XCTAssertTrue(app.menuItems["Follow System Output"].waitForExistence(timeout: 4))
+            XCTAssertFalse(newOutput.exists)
+            app.typeKey(.escape, modifierFlags: [])
+
+            try plist(["fixture-output.hotplug": name]).write(to: profile.appendingPathExtension("outputs"), options: .atomic)
+
+            let deadline = Date().addingTimeInterval(6)
+            var appearedInMixer = false
+            repeat {
+                mixerPicker.click()
+                appearedInMixer = newOutput.waitForExistence(timeout: 1)
+                app.typeKey(.escape, modifierFlags: [])
+            } while !appearedInMixer && Date() < deadline
+
+            app.buttons["effects"].click()
+            let effectsPicker = app.descendants(matching: .any).matching(identifier: "current-output").firstMatch
+            XCTAssertTrue(effectsPicker.waitForExistence(timeout: 4))
+            effectsPicker.click()
+            XCTAssertTrue(newOutput.waitForExistence(timeout: 4), "\(name) should appear in Effects after connecting")
+            XCTAssertTrue(appearedInMixer, "\(name) should also appear in the already-visible App Mixer row")
+        }
+    }
+
+    @MainActor
     func testMenuBarReopensTheMainWindowAfterClosingIt() throws {
         try withApp(preferences: ["Host.Application.ShowInMenuBar": true]) { app, _ in
             let effectsHeading = app.staticTexts["Effects"]
