@@ -19,7 +19,7 @@ cask "airwave" do
 
   caveats <<~EOS
     Airwave requires System Audio Capture permission to process system audio.
-    Output selection and volume remain controlled by macOS.
+    Use Mixer to choose an output for each app. Your Mac’s volume keys adjust the current system output.
   EOS
 
   zap trash: [
