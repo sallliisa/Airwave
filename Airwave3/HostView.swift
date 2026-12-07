@@ -704,29 +704,27 @@ private struct HostMixerPage: View {
     var body: some View {
         let recent = host.mixerRows.filter(\.isRecent)
         let saved = host.mixerRows.filter { $0.isAdjusted && !$0.isRecent }
-        let routableDevices = host.outputDevices.filter(\.canRouteApps)
-        let volumeDevices = routableDevices.filter { host.outputVolumes[$0.id] != nil }
+        let connectedDevices = host.outputDevices.filter(\.isConnected)
+        let routableDevices = connectedDevices.filter(\.canRouteApps)
         HostAudioPage(title: "App Mixer", subtitle: "Set volume and output for individual apps.") {
-            Group {
-                if recent.isEmpty && saved.isEmpty {
-                    HostEmptyState(icon: "speaker.wave.2", title: "No apps to mix",
-                                   detail: "Play audio in an app to adjust it here.")
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            if !volumeDevices.isEmpty {
-                                outputVolumeSection(volumeDevices)
-                            }
-                            mixerSection("Playing & Recent", rows: recent, routableDevices: routableDevices)
-                            if !saved.isEmpty {
-                                mixerSection("Saved Adjustments", rows: saved, routableDevices: routableDevices)
-                            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if recent.isEmpty && saved.isEmpty {
+                        HostEmptyState(icon: "speaker.wave.2", title: "No apps to mix",
+                                       detail: "Play audio in an app to adjust it here.")
+                    } else {
+                        mixerSection("Playing & Recent", rows: recent, routableDevices: routableDevices)
+                        if !saved.isEmpty {
+                            mixerSection("Saved Adjustments", rows: saved, routableDevices: routableDevices)
                         }
                     }
-                    .contentMargins(.bottom, 24, for: .scrollContent)
-                    .clipShape(HostAppearance.audioScrollClip)
+                    if !connectedDevices.isEmpty {
+                        outputVolumeSection(connectedDevices)
+                    }
                 }
             }
+            .contentMargins(.bottom, 24, for: .scrollContent)
+            .clipShape(HostAppearance.audioScrollClip)
             .accessibilityIdentifier("app-mixer-list")
         }
     }
@@ -739,14 +737,14 @@ private struct HostMixerPage: View {
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {
                 ForEach(devices) { device in
-                    if let volume = host.outputVolumes[device.id] {
-                        let percentage = volume.formatted(.percent.precision(.fractionLength(0)))
-                        HStack(spacing: 8) {
-                            Text(device.name)
-                                .font(.system(size: 12))
-                                .lineLimit(1)
-                                .frame(width: 184, alignment: .leading)
-                                .help(device.name)
+                    HStack(spacing: 8) {
+                        Text(device.name)
+                            .font(.system(size: 12))
+                            .lineLimit(1)
+                            .frame(width: 184, alignment: .leading)
+                            .help(device.name)
+                        if let volume = host.outputVolumes[device.id] {
+                            let percentage = volume.formatted(.percent.precision(.fractionLength(0)))
                             Slider(value: Binding(get: { volume }, set: { host.setOutputVolume($0, for: device.id) }),
                                    in: 0...1) {
                                 Text("\(device.name) volume")
@@ -760,11 +758,16 @@ private struct HostMixerPage: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: 33, alignment: .trailing)
                                 .accessibilityHidden(true)
+                        } else {
+                            Spacer()
+                            Text("Volume unavailable")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 12)
-                        .frame(height: HostAppearance.audioRowHeight)
-                        if devices.last?.id != device.id { Divider().padding(.leading, 12) }
                     }
+                    .padding(.horizontal, 12)
+                    .frame(height: HostAppearance.audioRowHeight)
+                    if devices.last?.id != device.id { Divider().padding(.leading, 12) }
                 }
             }
             .background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))

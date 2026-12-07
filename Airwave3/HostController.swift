@@ -414,8 +414,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
 
     func setOutputVolume(_ level: Double, for uid: String) {
         defer { refreshOutputVolumes() }
-        guard outputVolumes[uid] != nil, uid != currentDeviceUID,
-              let device = connected[uid], let volume = OutputDeviceVolume.read(from: device) else { return }
+        guard let device = connected[uid], let volume = OutputDeviceVolume.read(from: device) else { return }
         try? volume.setLevel(level)
     }
 
@@ -640,6 +639,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         refreshOutput()
         if Date().timeIntervalSince(lastDeviceScan) >= 2 { refreshDevices() }
         scanAudioApplications()
+        refreshOutputVolumes()
         stashEditorState(for: Array(editors.keys))
         for runtime in effectsByOutput.values { runtime.chain.reclaim() }
         if !pendingCleanup.isEmpty {
@@ -814,17 +814,12 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
     private func refreshMixerRows(updateRoute: Bool = true) {
         let rows = mixer.rows
         if rows != mixerRows { mixerRows = rows }
-        refreshOutputVolumes()
         if updateRoute { updatePlayback() }
     }
 
     private func refreshOutputVolumes() {
-        let pinned = Set(mixerRows.compactMap { $0.output?.uid })
-        var levels: [String: Double] = [:]
-        for uid in pinned where uid != currentDeviceUID {
-            guard let device = connected[uid], canRouteApps(to: device),
-                  let volume = OutputDeviceVolume.read(from: device) else { continue }
-            levels[uid] = volume.level
+        let levels = connected.compactMapValues { device in
+            OutputDeviceVolume.read(from: device)?.level
         }
         if levels != outputVolumes { outputVolumes = levels }
     }

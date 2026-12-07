@@ -23,9 +23,6 @@ struct OutputDeviceVolume {
 
     func setLevel(_ level: Double) throws {
         guard (0...1).contains(level),
-              let current = try? HAL.read(kAudioHardwarePropertyDefaultOutputDevice,
-                                          of: AudioObjectID(kAudioObjectSystemObject), as: AudioDeviceID.self),
-              current != device.id,
               (try? HAL.string(kAudioDevicePropertyDeviceUID, of: device.id)) == device.uid else { return }
         var address = HAL.address(selector, scope: kAudioObjectPropertyScopeOutput)
         var value = Float32(level)

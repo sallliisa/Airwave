@@ -229,7 +229,7 @@ final class Airwave3UITests: XCTestCase {
     }
 
     @MainActor
-    func testBothOutputMenusShowADeviceConnectedWhileAppMixerIsOpen() throws {
+    func testOutputMenusAndVolumeListUpdateWhenADeviceConnects() throws {
         let id = "test.mixer.hotplug"
         let name = "Fixture USB Headphones"
         let adjustments = try plist([id: ["name": "Test Browser", "volume": 25.0, "isMuted": false]])
@@ -242,6 +242,8 @@ final class Airwave3UITests: XCTestCase {
             let mixerPicker = app.descendants(matching: .any).matching(identifier: "app-mixer-output.\(id)").firstMatch
             XCTAssertTrue(mixerPicker.waitForExistence(timeout: 4))
             let newOutput = app.menuItems[name]
+            let volumeRow = app.staticTexts[name]
+            XCTAssertFalse(volumeRow.exists)
             mixerPicker.click()
             XCTAssertTrue(app.menuItems["Follow System Output"].waitForExistence(timeout: 4))
             XCTAssertFalse(newOutput.exists)
@@ -257,12 +259,19 @@ final class Airwave3UITests: XCTestCase {
                 app.typeKey(.escape, modifierFlags: [])
             } while !appearedInMixer && Date() < deadline
 
+            XCTAssertTrue(volumeRow.waitForExistence(timeout: 4))
+            XCTAssertFalse(app.sliders["output-volume.fixture-output.hotplug"].exists)
             app.buttons["effects"].click()
             let effectsPicker = app.descendants(matching: .any).matching(identifier: "current-output").firstMatch
             XCTAssertTrue(effectsPicker.waitForExistence(timeout: 4))
             effectsPicker.click()
             XCTAssertTrue(newOutput.waitForExistence(timeout: 4), "\(name) should appear in Effects after connecting")
             XCTAssertTrue(appearedInMixer, "\(name) should also appear in the already-visible App Mixer row")
+            app.typeKey(.escape, modifierFlags: [])
+            mixer.click()
+            XCTAssertTrue(volumeRow.waitForExistence(timeout: 4))
+            try plist([:]).write(to: profile.appendingPathExtension("outputs"), options: .atomic)
+            XCTAssertTrue(volumeRow.waitForNonExistence(timeout: 5))
         }
     }
 
