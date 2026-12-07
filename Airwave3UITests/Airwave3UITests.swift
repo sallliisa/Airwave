@@ -71,7 +71,7 @@ final class Airwave3UITests: XCTestCase {
             XCTAssertLessThan(frames[2].maxX, globalPower.frame.minX)
 
             tabs[1].click()
-            XCTAssertTrue(app.staticTexts["App Mixer"].waitForExistence(timeout: 4))
+            XCTAssertTrue(app.staticTexts["Mixer"].waitForExistence(timeout: 4))
             XCTAssertEqual(tabs.map(\.frame), frames)
 
             tabs[2].click()
@@ -168,6 +168,8 @@ final class Airwave3UITests: XCTestCase {
 
             let mute = app.buttons["app-mixer-mute.\(id)"]
             let slider = app.sliders["app-mixer-volume.\(id)"]
+            XCTAssertFalse(slider.exists)
+            try openSavedAdjustments(in: app)
             XCTAssertTrue(mute.waitForExistence(timeout: 5))
             XCTAssertEqual(mute.label, "Unmute Test Browser")
             XCTAssertEqual(app.buttons["global-bypass"].value as? String, "Off")
@@ -182,6 +184,7 @@ final class Airwave3UITests: XCTestCase {
             app.launch()
             XCTAssertTrue(nav.waitForExistence(timeout: 8))
             nav.click()
+            try openSavedAdjustments(in: app)
             XCTAssertTrue(mute.waitForExistence(timeout: 5))
             XCTAssertEqual(mute.label, "Mute Test Browser")
             XCTAssertEqual(String(describing: try XCTUnwrap(slider.value)), savedValue)
@@ -205,6 +208,7 @@ final class Airwave3UITests: XCTestCase {
             try XCTSkipUnless(selection.hasSuffix(suffix), "The output picker requires a connected system output.")
             let name = String(selection.dropLast(suffix.count))
             nav.click()
+            try openSavedAdjustments(in: app)
 
             let output = app.descendants(matching: .any).matching(identifier: "app-mixer-output.\(id)").firstMatch
             XCTAssertTrue(output.waitForExistence(timeout: 4))
@@ -219,6 +223,7 @@ final class Airwave3UITests: XCTestCase {
             app.launch()
             XCTAssertTrue(nav.waitForExistence(timeout: 8))
             nav.click()
+            try openSavedAdjustments(in: app)
             XCTAssertTrue(output.waitForExistence(timeout: 4))
             XCTAssertEqual(output.value as? String, name)
             output.click()
@@ -238,6 +243,7 @@ final class Airwave3UITests: XCTestCase {
             let mixer = app.buttons["app-mixer"]
             XCTAssertTrue(mixer.waitForExistence(timeout: 8))
             mixer.click()
+            try openSavedAdjustments(in: app)
 
             let mixerPicker = app.descendants(matching: .any).matching(identifier: "app-mixer-output.\(id)").firstMatch
             XCTAssertTrue(mixerPicker.waitForExistence(timeout: 4))
@@ -266,7 +272,7 @@ final class Airwave3UITests: XCTestCase {
             XCTAssertTrue(effectsPicker.waitForExistence(timeout: 4))
             effectsPicker.click()
             XCTAssertTrue(newOutput.waitForExistence(timeout: 4), "\(name) should appear in Effects after connecting")
-            XCTAssertTrue(appearedInMixer, "\(name) should also appear in the already-visible App Mixer row")
+            XCTAssertTrue(appearedInMixer, "\(name) should also appear in the already-visible Mixer row")
             app.typeKey(.escape, modifierFlags: [])
             mixer.click()
             XCTAssertTrue(volumeRow.waitForExistence(timeout: 4))
@@ -277,7 +283,10 @@ final class Airwave3UITests: XCTestCase {
 
     @MainActor
     func testMenuBarReopensTheMainWindowAfterClosingIt() throws {
-        try withApp(preferences: ["Host.Application.ShowInMenuBar": true]) { app, _ in
+        try withApp(preferences: ["Host.Application.ShowInMenuBar": true]) { app, profile in
+            let outputID = "fixture-output.menu"
+            let outputName = "Fixture Menu Headphones"
+            try plist([outputID: outputName]).write(to: profile.appendingPathExtension("outputs"), options: .atomic)
             let effectsHeading = app.staticTexts["Effects"]
             XCTAssertTrue(effectsHeading.waitForExistence(timeout: 8))
             let close = app.windows.firstMatch.buttons[XCUIIdentifierCloseWindow]
@@ -291,9 +300,24 @@ final class Airwave3UITests: XCTestCase {
             )).firstMatch
             XCTAssertTrue(menu.waitForExistence(timeout: 5))
             menu.click()
-            let open = app.buttons["Open Airwave"]
+            let open = app.buttons["Settings…"]
             XCTAssertTrue(open.waitForExistence(timeout: 4))
             XCTAssertFalse(app.buttons["Bypass Processing"].exists)
+            let appVolume = app.staticTexts["App Volume"]
+            XCTAssertTrue(appVolume.exists)
+            XCTAssertFalse(app.buttons["Mixer…"].exists)
+
+            let outputVolume = app.buttons["menu-output-volume"]
+            let output = app.staticTexts[outputName]
+            XCTAssertTrue(outputVolume.exists)
+            XCTAssertEqual(appVolume.frame.minX, outputVolume.frame.minX, accuracy: 2)
+            XCTAssertFalse(output.exists)
+            outputVolume.click()
+            XCTAssertTrue(output.waitForExistence(timeout: 5))
+            XCTAssertEqual(appVolume.frame.minX, outputVolume.frame.minX, accuracy: 2)
+            outputVolume.click()
+            XCTAssertTrue(output.waitForNonExistence(timeout: 5))
+
             open.click()
             XCTAssertTrue(effectsHeading.waitForExistence(timeout: 4))
         }
@@ -485,6 +509,14 @@ final class Airwave3UITests: XCTestCase {
             XCTAssertEqual(slots.first?["isBypassed"] as? Bool, false)
             XCTAssertNil(slots.first?["migrationIssue"])
         }
+    }
+
+    @MainActor
+    private func openSavedAdjustments(in app: XCUIApplication) throws {
+        let disclosure = app.buttons["saved-adjustments"]
+        let state = try XCTUnwrap(disclosure.waitForExistence(timeout: 4) ? disclosure.value : nil)
+        XCTAssertEqual(state as? String, "Collapsed")
+        disclosure.click()
     }
 
     private let offlineDeviceID = "test.offline.headphones"

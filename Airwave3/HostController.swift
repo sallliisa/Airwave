@@ -256,6 +256,8 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
             }
     }
 
+    var connectedOutputDevices: [HostDeviceTarget] { outputDevices.filter(\.isConnected) }
+
     var slotIssues: [UUID: String] { currentDeviceUID.flatMap { effectIssues[$0] } ?? [:] }
 
     var slots: [EffectSlot] { currentDeviceUID.flatMap { profiles[$0]?.slots } ?? [] }
@@ -880,7 +882,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
         } catch {
             if routes[output.uid] != nil {
                 rejectedSystemRoute = primary
-                status = "App Mixer couldn’t update. \(error.localizedDescription)"
+                status = "Mixer couldn’t update. \(error.localizedDescription)"
             } else {
                 setPlayback(.failed(error.localizedDescription))
             }

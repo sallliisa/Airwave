@@ -15,7 +15,7 @@ struct Airwave3App: App {
         })) {
             HostMenuPopover(
                 host: delegate.host, shell: shell, openWindow: delegate.openWindow,
-                openMixer: delegate.openMixer, openSetup: delegate.openSetup, quit: delegate.quit
+                openSetup: delegate.openSetup, quit: delegate.quit
             )
         } label: {
             Label("Airwave", image: "AirwaveMark")
@@ -101,11 +101,6 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     func openWindow() {
         windows.closeMenuBarPopover()
         route(.manual)
-    }
-
-    func openMixer() {
-        windows.closeMenuBarPopover()
-        present(shell.setupCompleted ? .mixer : .setup)
     }
 
     func openSetup() {
