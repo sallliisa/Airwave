@@ -192,6 +192,43 @@ final class Airwave3UITests: XCTestCase {
     }
 
     @MainActor
+    func testMixerOutputPickerPersistsAndClearsAnOutputPin() throws {
+        let id = "test.mixer.output"
+        let adjustments = try plist([id: ["name": "Test Browser", "volume": 25.0, "isMuted": false]])
+        try withApp(preferences: ["Host.AppMixer.Adjustments": adjustments]) { app, _ in
+            let nav = app.buttons["app-mixer"]
+            XCTAssertTrue(nav.waitForExistence(timeout: 8))
+            let systemOutput = app.descendants(matching: .any).matching(identifier: "current-output").firstMatch
+            XCTAssertTrue(systemOutput.waitForExistence(timeout: 4))
+            let selection = try XCTUnwrap(systemOutput.value as? String)
+            let suffix = ", live output"
+            try XCTSkipUnless(selection.hasSuffix(suffix), "The output picker requires a connected system output.")
+            let name = String(selection.dropLast(suffix.count))
+            nav.click()
+
+            let output = app.descendants(matching: .any).matching(identifier: "app-mixer-output.\(id)").firstMatch
+            XCTAssertTrue(output.waitForExistence(timeout: 4))
+            XCTAssertEqual(output.value as? String, "Follow System Output")
+            output.click()
+            let choice = app.menuItems[name]
+            XCTAssertTrue(choice.waitForExistence(timeout: 4))
+            choice.click()
+            XCTAssertEqual(output.value as? String, name)
+
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(nav.waitForExistence(timeout: 8))
+            nav.click()
+            XCTAssertTrue(output.waitForExistence(timeout: 4))
+            XCTAssertEqual(output.value as? String, name)
+            output.click()
+            app.menuItems["Follow System Output"].click()
+            XCTAssertEqual(output.value as? String, "Follow System Output")
+            XCTAssertTrue(app.sliders["app-mixer-volume.\(id)"].exists)
+        }
+    }
+
+    @MainActor
     func testMenuBarReopensTheMainWindowAfterClosingIt() throws {
         try withApp(preferences: ["Host.Application.ShowInMenuBar": true]) { app, _ in
             let effectsHeading = app.staticTexts["Effects"]

@@ -704,11 +704,11 @@ private struct HostMixerPage: View {
     var body: some View {
         let recent = host.mixerRows.filter(\.isRecent)
         let saved = host.mixerRows.filter { $0.isAdjusted && !$0.isRecent }
-        HostAudioPage(title: "App Mixer", subtitle: "Adjust volume for individual apps.") {
+        HostAudioPage(title: "App Mixer", subtitle: "Set volume and output for individual apps.") {
             Group {
                 if recent.isEmpty && saved.isEmpty {
                     HostEmptyState(icon: "speaker.wave.2", title: "No apps to mix",
-                                   detail: "Play audio in an app to adjust its volume here.")
+                                   detail: "Play audio in an app to adjust it here.")
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
@@ -756,6 +756,49 @@ private struct HostMixerRow: View {
     private var percentage: String { (row.volume / 100).formatted(.percent.precision(.fractionLength(0))) }
     private var muteAction: String { row.isMuted ? "Unmute \(row.name)" : "Mute \(row.name)" }
 
+    private var outputMenu: some View {
+        let choices = host.appOutputChoices
+        let fallback = host.appOutputFallback(for: row)
+        let selected = choices.first { $0.uid == row.output?.uid }?.name ?? row.output?.name
+        let title = fallback.map { "Using \($0)" } ?? selected ?? "Follow System Output"
+        return Menu {
+            outputOption("Follow System Output", uid: nil)
+            if let pin = row.output, !choices.contains(where: { $0.uid == pin.uid }) {
+                Label("\(pin.name) (Unavailable)", systemImage: "checkmark")
+            }
+            if !choices.isEmpty {
+                Divider()
+                ForEach(choices, id: \.uid) { choice in
+                    outputOption(choice.name, uid: choice.uid)
+                }
+            }
+        } label: {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize(horizontal: false, vertical: true)
+        .help(fallback.map { "Pinned to \(selected ?? row.output?.name ?? "output"). Using \($0)." } ?? title)
+        .accessibilityLabel("\(row.name) output")
+        .accessibilityValue(title)
+        .accessibilityIdentifier("app-mixer-output.\(row.id)")
+    }
+
+    private func outputOption(_ name: String, uid: String?) -> some View {
+        Button {
+            host.setAppOutput(uid, for: row.id)
+        } label: {
+            if row.output?.uid == uid {
+                Label(name, systemImage: "checkmark")
+            } else {
+                Text(name)
+            }
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Group {
@@ -768,13 +811,16 @@ private struct HostMixerRow: View {
             .frame(width: 20, height: 20)
             .accessibilityHidden(true)
 
-            Text(row.name)
-                .font(.system(size: 12))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: compact ? 94 : 156, alignment: .leading)
-                .help(row.name)
-                .accessibilityIdentifier("app-mixer-name.\(row.id)")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.name)
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(row.name)
+                    .accessibilityIdentifier("app-mixer-name.\(row.id)")
+                if !compact { outputMenu }
+            }
+            .frame(width: compact ? 94 : 156, alignment: .leading)
 
             Slider(value: Binding(get: { row.volume }, set: { host.setAppVolume($0, for: row.id) }),
                    in: 0...100) {
@@ -810,7 +856,7 @@ private struct HostMixerRow: View {
         .contentShape(.rect)
         .contextMenu {
             if !compact, row.isAdjusted, !row.isRecent {
-                Button("Clear Saved Adjustment") { host.resetAppVolume(for: row.id) }
+                Button("Clear Saved Adjustment") { host.resetAppAdjustment(for: row.id) }
             }
         }
     }
