@@ -263,6 +263,33 @@ final class SystemAudioHostTests: XCTestCase {
     }
 
     @MainActor
+    func testAppMixerKeepsPinnedOutputAcrossRelaunchAndClearsItWithoutChangingVolume() throws {
+        let suite = "SystemAudioHostTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let id = "test.music"
+        let mixer = AppMixer(defaults: defaults)
+        mixer.update([AppMixerApplication(id: id, name: "Music", icon: nil, bundleID: id,
+                                          processIDs: [123], hasActiveOutput: true)])
+        XCTAssertNil(mixer.rows.first?.output)
+
+        let headphones = AppMixerOutput(uid: "headphones", name: "Headphones")
+        mixer.setOutput(headphones, for: id)
+        let saved = try XCTUnwrap(AppMixer(defaults: defaults).rows.first)
+        XCTAssertEqual(saved.output, headphones)
+        XCTAssertTrue(saved.isAdjusted)
+        XCTAssertFalse(saved.isRecent)
+        XCTAssertEqual(saved.volume, 100)
+
+        let reopened = AppMixer(defaults: defaults)
+        reopened.setVolume(45, for: id)
+        reopened.setOutput(nil, for: id)
+        let following = try XCTUnwrap(AppMixer(defaults: defaults).rows.first)
+        XCTAssertNil(following.output)
+        XCTAssertEqual(following.volume, 45)
+    }
+
+    @MainActor
     func testSystemSoundsKeepTheirAdjustmentWithTheFriendlyLabel() throws {
         let suite = "SystemAudioHostTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -529,7 +556,203 @@ final class SystemAudioHostTests: XCTestCase {
         XCTAssertEqual(try SystemAudioRoute.currentOutput(), output)
     }
 
-    private func tone(_ frequency: Double, to url: URL) throws -> URL {
+    @MainActor
+    func testLivePinnedAppsSplitEffectsAndFollowDeviceHandoffs() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["SYSTEM_AUDIO_HOST_LIVE"] == "1" && environment["SYSTEM_AUDIO_HOST_DUAL_OUTPUT"] == "1",
+                          "Opt in to the two-output hardware test with both SYSTEM_AUDIO_HOST_LIVE and SYSTEM_AUDIO_HOST_DUAL_OUTPUT.")
+        let devices = SystemAudioRoute.availableOutputs()
+        let speakers = try XCTUnwrap(devices.first { $0.name == "MacBook Air Speakers" })
+        let headphones = try XCTUnwrap(devices.first { $0.name == "EARPUMP TWS 2" })
+        let bluetooth = environment["SYSTEM_AUDIO_HOST_BLUETOOTH_HELPER"]
+        let address = try XCTUnwrap(headphones.uid.split(separator: ":").first.map(String.init))
+        let originalAudioDefaults = try audioDefaults()
+        var disconnectedHeadphones = false
+        defer {
+            if disconnectedHeadphones, let bluetooth {
+                try? runBluetoothHelper(bluetooth, action: "connect", address: address)
+            }
+            do {
+                try restoreAudioDefaults(originalAudioDefaults)
+            } catch {
+                XCTFail("Restore the original macOS sound settings: \(error)")
+            }
+        }
+        try setAudioDefault(kAudioHardwarePropertyDefaultOutputDevice, to: speakers.id)
+        try await waitForRoutingEvidence("macOS selected the Mac speakers") {
+            (try? SystemAudioRoute.currentOutput().uid) == speakers.uid
+        }
+
+        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let suite = "SystemAudioHostTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ProfileStore(url: scratch.appending(path: "profiles.plist"))
+        var equalizer = EffectSlot(EffectComponent(id: .airwaveEqualizer, name: "Equalizer", manufacturer: "Airwave"))
+        equalizer.state = try PropertyListSerialization.data(
+            fromPropertyList: EqualizerAUState.document(
+                preset: .init(name: "Routing test", legacyText: "Preamp: -9 dB"), context: nil
+            ), format: .binary, options: 0
+        )
+        equalizer.isBypassed = true
+        var spatial = EffectSlot(EffectComponent(id: .airwaveSpatial, name: "Spatial", manufacturer: "Airwave"))
+        spatial.state = try PropertyListSerialization.data(
+            fromPropertyList: ["AirwaveSpatial.bundledPreset": "room"], format: .binary, options: 0
+        )
+        spatial.isBypassed = true
+        try store.save([headphones.uid: DeviceProfile(name: headphones.name, sampleRate: headphones.sampleRate,
+                                                      slots: [equalizer, spatial])])
+
+        let musicID = "com.southneuhof.SystemAudioHost.LiveMusic"
+        let browserID = "com.southneuhof.SystemAudioHost.LiveBrowser"
+        let musicFrequency = 1125.0
+        let browserFrequency = 3000.0
+        var monitors: [String: MixerToneDetector] = [:]
+        var exposeHeadphones = true
+        let host = HostController(
+            store: store, defaults: defaults, availableOutputs: {
+                SystemAudioRoute.availableOutputs().filter { exposeHeadphones || $0.uid != headphones.uid }
+            }, makePlaybackRoute: { configuration, chain in
+                let output = configuration.output
+                let monitor = MixerToneDetector(musicFrequency, browserFrequency, sampleRate: output.sampleRate, chain: chain)
+                let route = try configuration.makeRoute(capturedRender: monitor.renderCaptured, render: monitor.render)
+                monitors[output.uid] = monitor
+                return route
+            }
+        )
+        defer { host.shutdown() }
+
+        let musicExecutable = try toneApplication(in: scratch.appending(path: "music"), bundleID: musicID)
+        let browserExecutable = try toneApplication(in: scratch.appending(path: "browser"), bundleID: browserID)
+        let music = try play(tone(musicFrequency, to: scratch.appending(path: "music.caf"), seconds: 145),
+                             executable: musicExecutable)
+        defer { stop(music) }
+        let browser = try play(tone(browserFrequency, to: scratch.appending(path: "browser.caf"), seconds: 145),
+                               executable: browserExecutable)
+        defer { stop(browser) }
+
+        func musicRow() -> AppMixerRow? { host.mixerRows.first { $0.id == musicID } }
+        func splitTones() -> Bool {
+            guard let speaker = monitors[speakers.uid], let headphone = monitors[headphones.uid] else { return false }
+            return speaker.outputFirst.load(ordering: .relaxed) < 0.0008
+                && speaker.outputSecond.load(ordering: .relaxed) > 0.003
+                && headphone.first.load(ordering: .relaxed) > 0.003
+                && headphone.outputSecond.load(ordering: .relaxed) < 0.0008
+        }
+        func speakerStaysDry() -> Bool {
+            guard let signal = monitors[speakers.uid] else { return false }
+            return signal.outputSecond.load(ordering: .relaxed) > 0.003
+                && signal.renderDifference.load(ordering: .relaxed) < 0.00001
+        }
+
+        func verify(_ description: String, timeout: TimeInterval = 10, matching: () -> Bool) async throws {
+            do {
+                try await waitForRoutingEvidence(description, timeout: timeout, matching: matching)
+            } catch {
+                print("Airwave routing status: \(host.status). System output: \(host.outputName).")
+                for (uid, signal) in monitors {
+                    let musicInput = signal.first.load(ordering: .relaxed)
+                    let renderedMusic = signal.outputFirst.load(ordering: .relaxed)
+                    let renderedBrowser = signal.outputSecond.load(ordering: .relaxed)
+                    let difference = signal.renderDifference.load(ordering: .relaxed)
+                    print("\(uid) music input \(musicInput), rendered music \(renderedMusic), rendered browser \(renderedBrowser), render difference \(difference).")
+                }
+                throw error
+            }
+        }
+
+        try await verify("both fixtures play through the system output", timeout: 60) {
+            guard let signal = monitors[speakers.uid] else { return false }
+            return musicRow() != nil && host.mixerRows.contains { $0.id == browserID }
+                && signal.outputFirst.load(ordering: .relaxed) > 0.003
+                && signal.outputSecond.load(ordering: .relaxed) > 0.003
+        }
+        host.setAppOutput(headphones.uid, for: musicID)
+        host.setAppOutput(speakers.uid, for: browserID)
+        try await verify("the App Mixer plays the two apps on different devices") {
+            splitTones() && (monitors[headphones.uid]?.outputFirst.load(ordering: .relaxed) ?? 0) > 0.003
+        }
+        XCTAssertEqual(musicRow()?.output?.uid, headphones.uid)
+        XCTAssertNil(try host.appOutputFallback(for: XCTUnwrap(musicRow())))
+        let dryTone = try XCTUnwrap(monitors[headphones.uid]).outputFirst.load(ordering: .relaxed)
+
+        host.setAppMuted(true, for: musicID)
+        try await verify("muting music leaves the browser on the speakers") {
+            speakerStaysDry() && (monitors[headphones.uid]?.outputFirst.load(ordering: .relaxed) ?? 1) < 0.0008
+        }
+        host.setAppMuted(false, for: musicID)
+        try await verify("unmuting music restores it on the headphones") {
+            splitTones() && (monitors[headphones.uid]?.outputFirst.load(ordering: .relaxed) ?? 0) > 0.003
+        }
+
+        host.setBypass(equalizer.id, false, for: headphones.uid)
+        try await verify("Airwave Equalizer attenuates only the headphone mix") {
+            guard let signal = monitors[headphones.uid] else { return false }
+            let ratio = signal.outputFirst.load(ordering: .relaxed) / dryTone
+            return splitTones() && speakerStaysDry() && (0.27...0.44).contains(ratio)
+        }
+        host.setBypass(equalizer.id, true, for: headphones.uid)
+        try await verify("bypassing Equalizer restores the dry headphone mix") {
+            splitTones() && (monitors[headphones.uid]?.renderDifference.load(ordering: .relaxed) ?? 1) < 0.00001
+        }
+        host.setBypass(spatial.id, false, for: headphones.uid)
+        try await verify("Airwave Spatial renders only on the headphone mix") {
+            guard let signal = monitors[headphones.uid] else { return false }
+            return splitTones() && speakerStaysDry()
+                && signal.outputFirst.load(ordering: .relaxed) > 0.0003
+                && signal.renderDifference.load(ordering: .relaxed) > 0.0006
+        }
+        host.setBypass(equalizer.id, false, for: headphones.uid)
+
+        let handoff = bluetooth == nil ? "discovery fallback" : "physical Bluetooth fallback"
+        if let bluetooth {
+            disconnectedHeadphones = true
+            try await Task.detached { try runBluetoothHelper(bluetooth, action: "disconnect", address: address) }.value
+        } else {
+            exposeHeadphones = false
+        }
+        try await verify("both apps are on the speakers during \(handoff)", timeout: 18) {
+            guard let row = musicRow(), let signal = monitors[speakers.uid] else { return false }
+            return row.output?.uid == headphones.uid && host.appOutputFallback(for: row) == speakers.name
+                && signal.outputFirst.load(ordering: .relaxed) > 0.003 && speakerStaysDry()
+        }
+
+        if let bluetooth {
+            try await Task.detached { try runBluetoothHelper(bluetooth, action: "connect", address: address) }.value
+            disconnectedHeadphones = false
+        } else {
+            exposeHeadphones = true
+        }
+        try await verify("the saved pin restores processed audio to the headphones", timeout: 24) {
+            guard let row = musicRow(), let signal = monitors[headphones.uid] else { return false }
+            return row.output?.uid == headphones.uid && host.appOutputFallback(for: row) == nil
+                && splitTones() && speakerStaysDry()
+                && signal.outputFirst.load(ordering: .relaxed) > 0.0001
+                && signal.renderDifference.load(ordering: .relaxed) > 0.0006
+        }
+        XCTAssertTrue(music.isRunning)
+        XCTAssertTrue(browser.isRunning)
+    }
+
+    @MainActor
+    private func waitForRoutingEvidence(_ description: String, timeout: TimeInterval = 10,
+                                        matching: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        var consecutive = 0
+        while Date() < deadline {
+            consecutive = matching() ? consecutive + 1 : 0
+            if consecutive == 3 {
+                print("Airwave routing verified: \(description)")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(75))
+        }
+        throw RoutingEvidenceMissing(description: description)
+    }
+
+    private func tone(_ frequency: Double, to url: URL, seconds: Int = 24) throws -> URL {
         let rate = 48_000.0
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
@@ -537,7 +760,7 @@ final class SystemAudioHostTests: XCTestCase {
         let channel = try XCTUnwrap(buffer.floatChannelData)[0]
         for i in 0..<Int(buffer.frameLength) { channel[i] = 0.008 * Float(sin(2 * .pi * frequency * Double(i) / rate)) }
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
-        for _ in 0..<24 { try file.write(from: buffer) }
+        for _ in 0..<seconds { try file.write(from: buffer) }
         return url
     }
 
@@ -637,44 +860,133 @@ final class SystemAudioHostTests: XCTestCase {
     }
 }
 
+private struct RoutingEvidenceMissing: LocalizedError {
+    let description: String
+    var errorDescription: String? { "No stable audio evidence that \(description)." }
+}
+
+private struct AudioDefault {
+    let selector: AudioObjectPropertySelector
+    let uid: String
+}
+
+private func audioDefaults() throws -> [AudioDefault] {
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    return try [
+        kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultSystemOutputDevice,
+        kAudioHardwarePropertyDefaultInputDevice,
+    ].compactMap { selector in
+        let id = try HAL.read(selector, of: system, as: AudioDeviceID.self)
+        guard id != kAudioObjectUnknown else { return nil }
+        return AudioDefault(selector: selector, uid: try HAL.string(kAudioDevicePropertyDeviceUID, of: id))
+    }
+}
+
+private func restoreAudioDefaults(_ settings: [AudioDefault]) throws {
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    for setting in settings {
+        guard let id = try HAL.deviceIDs().first(where: { (try? HAL.string(kAudioDevicePropertyDeviceUID, of: $0)) == setting.uid }) else {
+            throw RoutingEvidenceMissing(description: "the original sound device \(setting.uid) is available")
+        }
+        if try HAL.read(setting.selector, of: system, as: AudioDeviceID.self) != id {
+            try setAudioDefault(setting.selector, to: id)
+        }
+    }
+}
+
+private func setAudioDefault(_ selector: AudioObjectPropertySelector, to id: AudioDeviceID) throws {
+    var property = HAL.address(selector)
+    var device = id
+    try HAL.check(AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &property, 0, nil,
+                                             UInt32(MemoryLayout<AudioDeviceID>.size), &device),
+                  "Select macOS sound device")
+}
+
+private func runBluetoothHelper(_ path: String, action: String, address: String) throws {
+    let helper = Process()
+    helper.executableURL = URL(fileURLWithPath: path)
+    helper.arguments = [action, address]
+    try helper.run()
+    helper.waitUntilExit()
+    if helper.terminationStatus != 0 {
+        throw RoutingEvidenceMissing(description: "the Bluetooth helper completed \(action)")
+    }
+}
+
 private final class MixerToneDetector {
     let first = Atomic(0.0)
     let second = Atomic(0.0)
+    let outputFirst = Atomic(0.0)
+    let outputSecond = Atomic(0.0)
+    let renderDifference = Atomic(0.0)
     let firstPeak = Atomic(0.0)
     let watchFirstPeak = Atomic(false)
     let effectChanged = Atomic(false)
-    private var firstTone: Tone
-    private var secondTone: Tone
-    private var position = 0
+    private var input: Meter
+    private var output: Meter
     private let chain: RenderChain
 
     init(_ firstFrequency: Double, _ secondFrequency: Double, sampleRate: Double, chain: RenderChain) {
-        firstTone = Tone(coefficient: 2 * cos(2 * .pi * firstFrequency / sampleRate))
-        secondTone = Tone(coefficient: 2 * cos(2 * .pi * secondFrequency / sampleRate))
+        let first = Tone(coefficient: 2 * cos(2 * .pi * firstFrequency / sampleRate))
+        let second = Tone(coefficient: 2 * cos(2 * .pi * secondFrequency / sampleRate))
+        input = Meter(first: first, second: second)
+        output = Meter(first: first, second: second)
         self.chain = chain
     }
 
     func render(_ time: UnsafePointer<AudioTimeStamp>, _ left: UnsafePointer<Float>, _ right: UnsafePointer<Float>,
                 _ outLeft: UnsafeMutablePointer<Float>, _ outRight: UnsafeMutablePointer<Float>, _ frames: UInt32) {
-        let window = 2_048
-        for index in 0..<Int(frames) {
-            let sample = Double(left[index])
-            firstTone.add(sample)
-            secondTone.add(sample)
-            position += 1
-            if position == window {
-                let level = firstTone.finish(window)
-                first.store(level, ordering: .relaxed)
-                second.store(secondTone.finish(window), ordering: .relaxed)
-                if watchFirstPeak.load(ordering: .relaxed), level > firstPeak.load(ordering: .relaxed) {
-                    firstPeak.store(level, ordering: .relaxed)
-                }
-                position = 0
+        renderCaptured(time, nil, left, right, outLeft, outRight, frames)
+    }
+
+    func renderCaptured(_ time: UnsafePointer<AudioTimeStamp>, _ channels: UnsafeBufferPointer<UnsafePointer<Float>?>?,
+                        _ left: UnsafePointer<Float>, _ right: UnsafePointer<Float>, _ outLeft: UnsafeMutablePointer<Float>,
+                        _ outRight: UnsafeMutablePointer<Float>, _ frames: UInt32) {
+        let length = Int(frames)
+        if let levels = input.measure(left, length: length) {
+            first.store(levels.0, ordering: .relaxed)
+            second.store(levels.1, ordering: .relaxed)
+            if watchFirstPeak.load(ordering: .relaxed), levels.0 > firstPeak.load(ordering: .relaxed) {
+                firstPeak.store(levels.0, ordering: .relaxed)
             }
         }
-        chain.render(time, left, right, outLeft, outRight, frames)
-        if !effectChanged.load(ordering: .relaxed), (0..<Int(frames)).contains(where: { abs(left[$0] - outLeft[$0]) > 0.001 }) {
+        chain.renderCaptured(time, channels, left, right, outLeft, outRight, frames)
+        if let levels = output.measure(UnsafePointer(outLeft), length: length) {
+            outputFirst.store(levels.0, ordering: .relaxed)
+            outputSecond.store(levels.1, ordering: .relaxed)
+        }
+        var difference = 0.0
+        for index in 0..<length { difference = max(difference, Double(abs(left[index] - outLeft[index]))) }
+        renderDifference.store(difference, ordering: .relaxed)
+        if difference > 0.001, !effectChanged.load(ordering: .relaxed) {
             effectChanged.store(true, ordering: .relaxed)
+        }
+    }
+
+    private struct Meter {
+        var first: Tone
+        var second: Tone
+        private var position = 0
+
+        init(first: Tone, second: Tone) {
+            self.first = first
+            self.second = second
+        }
+
+        mutating func measure(_ samples: UnsafePointer<Float>, length: Int) -> (Double, Double)? {
+            let window = 2_048
+            var levels: (Double, Double)?
+            for index in 0..<length {
+                let sample = Double(samples[index])
+                first.add(sample)
+                second.add(sample)
+                position += 1
+                if position == window {
+                    levels = (first.finish(window), second.finish(window))
+                    position = 0
+                }
+            }
+            return levels
         }
     }
 
