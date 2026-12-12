@@ -19,24 +19,16 @@ final class DeviceProfileManagementTests: XCTestCase {
         }
 
         let catalog = BundledPresetCatalog(hrirFiles: sourceFiles)
-        let manager = HRIRManager(
-            presetsDirectory: managed,
-            startWatcher: false,
-            bundledPresetCatalog: catalog
-        )
-        await waitForInitialHRIRSync(manager)
+        let manager = HRIRManager(presetsDirectory: managed, startWatcher: false, bundledPresetCatalog: catalog)
+        await manager.waitForLibrarySync()
 
         XCTAssertEqual(Set(manager.presets.map(\.name)), ["NeutralSH1.0", "RoomSH1.0", "StageSH1.0"])
         XCTAssertTrue(manager.presets.allSatisfy { $0.channelCount == 2 && $0.sampleRate == 48_000 })
 
         let deleted = try XCTUnwrap(manager.presets.first { $0.name == "RoomSH1.0" })
         manager.deletePreset(deleted)
-        let relaunched = HRIRManager(
-            presetsDirectory: managed,
-            startWatcher: false,
-            bundledPresetCatalog: catalog
-        )
-        await waitForInitialHRIRSync(relaunched)
+        let relaunched = HRIRManager(presetsDirectory: managed, startWatcher: false, bundledPresetCatalog: catalog)
+        await relaunched.waitForLibrarySync()
 
         XCTAssertNil(relaunched.presets.first { $0.name == "RoomSH1.0" })
         XCTAssertEqual(Set(relaunched.presets.map(\.name)), ["NeutralSH1.0", "StageSH1.0"])
@@ -45,13 +37,11 @@ final class DeviceProfileManagementTests: XCTestCase {
     func testRowsResolveNamesAndKeepCurrentFirstOrdering() throws {
         let context = try ManagementContext()
         let hrirID = UUID()
-        context.hrir.presets = [HRIRPreset(
-            id: hrirID,
-            name: "Concert Hall",
-            fileURL: URL(fileURLWithPath: "/tmp/concert.wav"),
-            channelCount: 2,
-            sampleRate: 48_000
-        )]
+        context.hrir.presets = [
+            HRIRPreset(
+                id: hrirID, name: "Concert Hall", fileURL: URL(fileURLWithPath: "/tmp/concert.wav"), channelCount: 2,
+                sampleRate: 48_000)
+        ]
         let equalizerFile = context.root.appendingPathComponent("Warm.txt")
         try Data("Preamp: 1 dB\n".utf8).write(to: equalizerFile)
         let imported = context.equalizer.importPresets([equalizerFile], collisionPolicy: .reject).imported
@@ -80,13 +70,8 @@ final class DeviceProfileManagementTests: XCTestCase {
         let context = try ManagementContext()
         let current = profileDevice(id: 1, uid: "current", name: "Current")
         let interface = profileDevice(
-            id: 2,
-            uid: "interface",
-            name: "Dual Stereo Interface",
-            channels: 4,
-            channelLabels: [1, 2, 1, 2],
-            preferredStereoChannels: .init(left: 3, right: 4)
-        )
+            id: 2, uid: "interface", name: "Dual Stereo Interface", channels: 4, channelLabels: [1, 2, 1, 2],
+            preferredStereoChannels: .init(left: 3, right: 4))
         context.profiles.updateAvailableOutputs([current, interface])
         context.profiles.observeCurrentOutput(current)
         let persistedData = context.defaults.data(forKey: DeviceProfileManager.storageKey)
@@ -100,11 +85,7 @@ final class DeviceProfileManagementTests: XCTestCase {
         XCTAssertFalse(row.canForget)
         XCTAssertNil(context.profiles.profile(for: interface.uid))
 
-        let editor = ConfigureOutputCoordinator(
-            deviceUID: interface.uid,
-            deviceName: interface.name,
-            profiles: context.profiles
-        )
+        let editor = context.editor(for: interface)
         XCTAssertEqual(editor.leftChannel, 3)
         XCTAssertEqual(editor.rightChannel, 4)
         XCTAssertEqual(context.defaults.data(forKey: DeviceProfileManager.storageKey), persistedData)
@@ -146,8 +127,7 @@ final class DeviceProfileManagementTests: XCTestCase {
         coordinator.requestReset(deviceUID: interface.uid)
         XCTAssertEqual(
             coordinator.pendingConfirmation?.message,
-            "HRIR, EQ, and the saved output channel assignment will be cleared."
-        )
+            "HRIR, EQ, and the saved output channel assignment will be cleared.")
         XCTAssertTrue(coordinator.confirmPendingAction())
         XCTAssertNil(context.profiles.profile(for: interface.uid)?.outputChannels)
         XCTAssertNil(context.profiles.profile(for: interface.uid)?.hrirPresetID)
@@ -162,11 +142,7 @@ final class DeviceProfileManagementTests: XCTestCase {
         context.profiles.updateAvailableOutputs([originalCurrent, target, nextCurrent])
         context.profiles.observeCurrentOutput(originalCurrent)
         context.profiles.selectEditingDevice(uid: originalCurrent.uid)
-        let editor = ConfigureOutputCoordinator(
-            deviceUID: target.uid,
-            deviceName: target.name,
-            profiles: context.profiles
-        )
+        let editor = context.editor(for: target)
         var changes: [DeviceProfileChange] = []
         let cancellable = context.profiles.changes.sink { changes.append($0) }
         defer { cancellable.cancel() }
@@ -190,13 +166,7 @@ final class DeviceProfileManagementTests: XCTestCase {
         let context = try ManagementContext()
         let target = profileDevice(id: 1, uid: "target", name: "Target", channels: 4)
         context.profiles.updateAvailableOutputs([target])
-        let makeEditor: ConfigureOutputPopoverCoordinator.EditorFactory = { uid, name in
-            ConfigureOutputCoordinator(deviceUID: uid, deviceName: name, profiles: context.profiles)
-        }
-        let presentation = ConfigureOutputPopoverCoordinator(
-            profiles: context.profiles,
-            makeEditor: makeEditor
-        )
+        let presentation = ConfigureOutputPopoverCoordinator(profiles: context.profiles)
 
         presentation.present(deviceUID: target.uid, deviceName: target.name)
         let editor = try XCTUnwrap(presentation.presentedEditor)
@@ -227,13 +197,7 @@ final class DeviceProfileManagementTests: XCTestCase {
         let savedPair = StereoOutputChannels(left: 1, right: 2)
         XCTAssertTrue(context.profiles.setOutputChannels(savedPair, for: first.uid))
         let baselineRevision = context.profiles.revision
-        let makeEditor: ConfigureOutputPopoverCoordinator.EditorFactory = { uid, name in
-            ConfigureOutputCoordinator(deviceUID: uid, deviceName: name, profiles: context.profiles)
-        }
-        let presentation = ConfigureOutputPopoverCoordinator(
-            profiles: context.profiles,
-            makeEditor: makeEditor
-        )
+        let presentation = ConfigureOutputPopoverCoordinator(profiles: context.profiles)
         presentation.present(deviceUID: first.uid, deviceName: first.name)
         let firstEditor = try XCTUnwrap(presentation.presentedEditor)
         firstEditor.selectLeftChannel(4)
@@ -276,12 +240,7 @@ final class DeviceProfileManagementTests: XCTestCase {
         var changes: [DeviceProfileChange] = []
         let cancellable = context.profiles.changes.sink { changes.append($0) }
         defer { cancellable.cancel() }
-        let presentation = ConfigureOutputPopoverCoordinator(
-            profiles: context.profiles,
-            makeEditor: { uid, name in
-                ConfigureOutputCoordinator(deviceUID: uid, deviceName: name, profiles: context.profiles)
-            }
-        )
+        let presentation = ConfigureOutputPopoverCoordinator(profiles: context.profiles)
         presentation.present(deviceUID: target.uid, deviceName: target.name)
         let editor = try XCTUnwrap(presentation.presentedEditor)
         editor.selectLeftChannel(4)
@@ -317,16 +276,12 @@ final class DeviceProfileManagementTests: XCTestCase {
             profiles: context.profiles,
             makeEditor: { uid, name in
                 ConfigureOutputCoordinator(
-                    deviceUID: uid,
-                    deviceName: name,
-                    profiles: context.profiles,
+                    deviceUID: uid, deviceName: name, profiles: context.profiles,
                     saveOperation: { channels, targetUID in
                         guard saveAllowed else { return false }
                         return context.profiles.setOutputChannels(channels, for: targetUID)
-                    }
-                )
-            }
-        )
+                    })
+            })
         presentation.present(deviceUID: target.uid, deviceName: target.name)
         let editor = try XCTUnwrap(presentation.presentedEditor)
         editor.selectLeftChannel(4)
@@ -366,11 +321,7 @@ final class DeviceProfileManagementTests: XCTestCase {
         context.profiles.updateAvailableOutputs([original])
         let savedPair = StereoOutputChannels(left: 3, right: 4)
         XCTAssertTrue(context.profiles.setOutputChannels(savedPair, for: original.uid))
-        let editor = ConfigureOutputCoordinator(
-            deviceUID: original.uid,
-            deviceName: original.name,
-            profiles: context.profiles
-        )
+        let editor = context.editor(for: original)
         XCTAssertEqual(editor.leftChannel, 3)
         XCTAssertEqual(editor.rightChannel, 4)
 
@@ -398,11 +349,7 @@ final class DeviceProfileManagementTests: XCTestCase {
         let context = try ManagementContext()
         let interface = profileDevice(id: 1, uid: "interface", name: "Interface", channels: 4)
         context.profiles.updateAvailableOutputs([interface])
-        let editor = ConfigureOutputCoordinator(
-            deviceUID: interface.uid,
-            deviceName: interface.name,
-            profiles: context.profiles
-        )
+        let editor = context.editor(for: interface)
         editor.selectLeftChannel(4)
         editor.selectRightChannel(2)
         context.profiles.updateAvailableOutputs([])
@@ -421,18 +368,9 @@ final class DeviceProfileManagementTests: XCTestCase {
     func testOutputEditorRejectsDuplicateChannelsAndUsesFallbackWhenPreferenceIsInvalid() throws {
         let context = try ManagementContext()
         let interface = profileDevice(
-            id: 1,
-            uid: "interface",
-            name: "Interface",
-            channels: 4,
-            preferredStereoChannels: .init(left: 3, right: 3)
-        )
+            id: 1, uid: "interface", name: "Interface", channels: 4, preferredStereoChannels: .init(left: 3, right: 3))
         context.profiles.updateAvailableOutputs([interface])
-        let editor = ConfigureOutputCoordinator(
-            deviceUID: interface.uid,
-            deviceName: interface.name,
-            profiles: context.profiles
-        )
+        let editor = context.editor(for: interface)
 
         XCTAssertEqual(editor.leftChannel, 1)
         XCTAssertEqual(editor.rightChannel, 2)
@@ -473,14 +411,12 @@ final class DeviceProfileManagementTests: XCTestCase {
         })
 
         coordinator.requestReset(deviceUID: "remembered")
-        XCTAssertEqual(coordinator.pendingConfirmation, .init(
-            action: .reset,
-            deviceUID: "remembered",
-            deviceName: "Studio DAC",
-            title: "Reset Studio DAC profile?",
-            message: "HRIR, EQ, and the saved output channel assignment will be cleared.",
-            destructiveButtonTitle: "Reset Profile"
-        ))
+        XCTAssertEqual(
+            coordinator.pendingConfirmation,
+            .init(
+                action: .reset, deviceUID: "remembered", deviceName: "Studio DAC", title: "Reset Studio DAC profile?",
+                message: "HRIR, EQ, and the saved output channel assignment will be cleared.",
+                destructiveButtonTitle: "Reset Profile"))
         coordinator.cancelConfirmation()
         XCTAssertNil(coordinator.pendingConfirmation)
         XCTAssertTrue(resetCalls.isEmpty)
@@ -571,11 +507,6 @@ final class DeviceProfileManagementTests: XCTestCase {
 }
 
 @MainActor
-private func waitForInitialHRIRSync(_ manager: HRIRManager) async {
-    await manager.waitForLibrarySync()
-}
-
-@MainActor
 private final class ManagementContext {
     let root: URL
     let suite: String
@@ -602,17 +533,16 @@ private final class ManagementContext {
         equalizer = EqualizerManager(managedDirectory: root.appendingPathComponent("eq"))
     }
 
-    func coordinator(
-        resetOperation: ((String) -> Bool)? = nil,
-        forgetOperation: ((String) -> Bool)? = nil
-    ) -> DeviceManagementCoordinator {
+    func editor(for device: OutputDeviceDescriptor) -> ConfigureOutputCoordinator {
+        ConfigureOutputCoordinator(deviceUID: device.uid, deviceName: device.name, profiles: profiles)
+    }
+
+    func coordinator(resetOperation: ((String) -> Bool)? = nil, forgetOperation: ((String) -> Bool)? = nil)
+        -> DeviceManagementCoordinator
+    {
         DeviceManagementCoordinator(
-            profileManager: profiles,
-            hrirManager: hrir,
-            equalizerManager: equalizer,
-            resetOperation: resetOperation,
-            forgetOperation: forgetOperation
-        )
+            profileManager: profiles, hrirManager: hrir, equalizerManager: equalizer, resetOperation: resetOperation,
+            forgetOperation: forgetOperation)
     }
 
     deinit {
@@ -622,9 +552,7 @@ private final class ManagementContext {
 }
 
 @MainActor
-private final class ManagementClock {
-    var value = Date(timeIntervalSince1970: 1_700_000_000)
-}
+private final class ManagementClock { var value = Date(timeIntervalSince1970: 1_700_000_000) }
 
 extension DeviceProfileManagementTests {
     func testRowsCacheRebuildsWhenProfilesChange() throws {
@@ -700,37 +628,7 @@ final class SettingsNavigationTests: XCTestCase {
 /// The rows cache rebuilds on the next run-loop turn (objectWillChange fires
 /// before the change lands), so tests drain the main run loop.
 @MainActor
-private func pumpMainRunLoop() {
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-}
-
-private func profileDevice(
-    id: UInt64,
-    uid: String,
-    name: String,
-    transport: String = "built",
-    virtual: Bool = false,
-    aggregate: Bool = false,
-    channels: Int = 2,
-    channelLabels: [UInt32]? = nil,
-    preferredStereoChannels: StereoOutputChannels? = nil
-) -> OutputDeviceDescriptor {
-    OutputDeviceDescriptor(
-        id: .init(id), uid: uid, name: name, transport: transport,
-        channelLabels: channelLabels, outputChannelCount: channels, nominalSampleRate: 48_000,
-        isVirtual: virtual, isAggregate: aggregate,
-        preferredStereoChannels: preferredStereoChannels
-    )
-}
-
-@MainActor
-private func seedProfile(_ manager: DeviceProfileManager, _ output: OutputDeviceDescriptor) {
-    manager.updateAvailableOutputs([output])
-    manager.selectEditingDevice(uid: output.uid)
-    manager.setHRIRPresetID(UUID(), for: output.uid)
-    manager.setHRIRPresetID(nil, for: output.uid)
-    manager.observeCurrentOutput(output)
-}
+private func pumpMainRunLoop() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
 
 private func writeTestWAV(to url: URL) throws {
     let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))

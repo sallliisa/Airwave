@@ -15,7 +15,9 @@ private final class RenderProbe {
     init(preset: URL?, rate: Double) throws {
         let description = AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: 0x41777370,
                                                     componentManufacturer: 0x41777665, componentFlags: 0, componentFlagsMask: 0)
-        unit = try AirwaveSpatialAudioUnit(componentDescription: description)
+        let work = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        let store = NativeUserPresetStore(effect: "Spatial", root: work)
+        unit = try AirwaveSpatialAudioUnit(componentDescription: description, presetStore: store)
         if let preset { try unit.importPreset(from: preset) }
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
         try unit.inputBusses[0].setFormat(format)

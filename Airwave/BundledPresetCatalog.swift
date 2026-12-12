@@ -10,12 +10,7 @@ nonisolated struct BundledPresetCatalog: Equatable {
     }
 
     static func fromMainBundle(_ bundle: Bundle = .main) -> BundledPresetCatalog {
-        // XCTest launches the host app before loading test cases. Avoid doing
-        // synchronous AVFoundation work during that host launch; tests inject
-        // their own catalog when they need to exercise seeding.
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-            return BundledPresetCatalog()
-        }
+        if AudioCapturePolicy.current.isTestHost { return BundledPresetCatalog() }
 
         return BundledPresetCatalog(
             equalizerFiles: bundle.urls(forResourcesWithExtension: "txt", subdirectory: "assets/eq") ?? [],

@@ -66,38 +66,21 @@ final class DeviceProfileManager: ObservableObject {
     var editingTarget: DeviceProfileTarget? { target(for: editingDeviceUID) }
 
     var sortedProfiles: [DeviceAudioProfile] {
-        profiles.sorted(by: profileSort)
+        profiles.sorted { precedes($0.deviceUID, $0.deviceName, $1.deviceUID, $1.deviceName) }
     }
 
     var targets: [DeviceProfileTarget] {
-        var merged: [String: DeviceProfileTarget] = [:]
-        for output in availableOutputs {
-            merged[output.uid] = DeviceProfileTarget(
-                deviceUID: output.uid,
-                deviceName: output.name,
-                transport: output.transport,
-                isAvailable: true,
-                isCurrent: output.uid == currentDeviceUID,
-                savedProfile: profile(for: output.uid)
-            )
+        let saved = Dictionary(uniqueKeysWithValues: profiles.map { ($0.deviceUID, $0) })
+        let connected = Set(availableOutputs.map(\.uid))
+        let live = availableOutputs.map { output in
+            DeviceProfileTarget(deviceUID: output.uid, deviceName: output.name, transport: output.transport,
+                                isAvailable: true, isCurrent: output.uid == currentDeviceUID, savedProfile: saved[output.uid])
         }
-        for profile in profiles where merged[profile.deviceUID] == nil {
-            merged[profile.deviceUID] = DeviceProfileTarget(
-                deviceUID: profile.deviceUID,
-                deviceName: profile.deviceName,
-                transport: profile.transport,
-                isAvailable: false,
-                isCurrent: profile.deviceUID == currentDeviceUID,
-                savedProfile: profile
-            )
+        let offline = profiles.filter { !connected.contains($0.deviceUID) }.map { profile in
+            DeviceProfileTarget(deviceUID: profile.deviceUID, deviceName: profile.deviceName, transport: profile.transport,
+                                isAvailable: false, isCurrent: profile.deviceUID == currentDeviceUID, savedProfile: profile)
         }
-        return merged.values.sorted { lhs, rhs in
-            if lhs.isCurrent != rhs.isCurrent { return lhs.isCurrent }
-            let comparison = lhs.deviceName.localizedCaseInsensitiveCompare(rhs.deviceName)
-            return comparison == .orderedSame
-                ? lhs.deviceUID < rhs.deviceUID
-                : comparison == .orderedAscending
-        }
+        return (live + offline).sorted { precedes($0.deviceUID, $0.deviceName, $1.deviceUID, $1.deviceName) }
     }
 
     init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
@@ -176,63 +159,42 @@ final class DeviceProfileManager: ObservableObject {
     }
 
     func setHRIRPresetID(_ id: UUID?, for uid: String) {
-        guard let index = index(of: uid) else {
-            guard id != nil, let target = target(for: uid), target.isAvailable else { return }
-            createProfile(for: target, hrirPresetID: id, equalizerPresetID: nil, effect: .hrir)
-            return
-        }
-        guard profiles[index].hrirPresetID != id else { return }
-        profiles[index].hrirPresetID = id
-        mutate(uid: uid, effect: .hrir)
+        set(\.hrirPresetID, to: id, for: uid, effect: .hrir)
     }
 
     func setEqualizerPresetID(_ id: UUID?, for uid: String) {
-        guard let index = index(of: uid) else {
-            guard id != nil, let target = target(for: uid), target.isAvailable else { return }
-            createProfile(for: target, hrirPresetID: nil, equalizerPresetID: id, effect: .equalizer)
-            return
-        }
-        guard profiles[index].equalizerPresetID != id else { return }
-        profiles[index].equalizerPresetID = id
-        mutate(uid: uid, effect: .equalizer)
+        set(\.equalizerPresetID, to: id, for: uid, effect: .equalizer)
     }
 
-    /// Saves an explicit pair for the captured UID. A nil pair is an internal
-    /// reset operation; ordinary callers must pass a live, eligible target.
     @discardableResult
-    func setOutputChannels(_ channels: StereoOutputChannels?, for deviceUID: String) -> Bool {
+    func setOutputChannels(_ channels: StereoOutputChannels?, for uid: String) -> Bool {
         if let channels {
-            guard let output = availableOutputs.first(where: { $0.uid == deviceUID }),
-                  output.isConfigurationEligible,
+            guard let output = availableOutputs.first(where: { $0.uid == uid }),
                   OutputRoutingResolver.isValidDestination(channels, output: output) else { return false }
-            if let index = index(of: deviceUID) {
-                guard profiles[index].outputChannels != channels else { return false }
-                profiles[index].outputChannels = channels
-                mutate(uid: deviceUID, effect: .routing)
-                return true
-            }
-            guard let target = target(for: deviceUID), target.isAvailable else { return false }
-            createProfile(
-                for: target,
-                hrirPresetID: nil,
-                equalizerPresetID: nil,
-                outputChannels: channels,
-                effect: .routing
-            )
-            return true
         }
+        return set(\.outputChannels, to: channels, for: uid, effect: .routing)
+    }
 
-        guard let index = index(of: deviceUID), profiles[index].outputChannels != nil else { return false }
-        profiles[index].outputChannels = nil
-        mutate(uid: deviceUID, effect: .routing)
+    @discardableResult
+    private func set<Value: Equatable>(_ field: WritableKeyPath<DeviceAudioProfile, Value?>,
+                                       to value: Value?, for uid: String, effect: DeviceProfileEffect) -> Bool {
+        if let index = index(of: uid) {
+            guard profiles[index][keyPath: field] != value else { return false }
+            profiles[index][keyPath: field] = value
+        } else {
+            guard let value, let output = availableOutputs.first(where: { $0.uid == uid }) else { return false }
+            var profile = DeviceAudioProfile(deviceUID: uid, deviceName: output.name,
+                                             transport: output.transport, lastSeenAt: now())
+            profile[keyPath: field] = value
+            profiles.append(profile)
+        }
+        mutate(uid: uid, effect: effect)
         return true
     }
 
     @discardableResult
     func resetProfile(deviceUID: String) -> Bool {
-        guard let index = index(of: deviceUID) else {
-            return false
-        }
+        guard let index = index(of: deviceUID) else { return false }
 
         let hadEffects = profiles[index].hrirPresetID != nil || profiles[index].equalizerPresetID != nil
         let hadOutputChannels = profiles[index].outputChannels != nil
@@ -256,9 +218,7 @@ final class DeviceProfileManager: ObservableObject {
         if editingDeviceUID == deviceUID, target(for: deviceUID) == nil {
             editingDeviceUID = currentDeviceUID ?? mostRecentlySeenProfileUID()
         }
-        profiles = sortedProfiles
-        persist()
-        emit(uid: deviceUID, effect: .metadata)
+        mutate(uid: deviceUID, effect: .metadata)
         return true
     }
 
@@ -266,16 +226,8 @@ final class DeviceProfileManager: ObservableObject {
         batchClear(ids: ids, keyPath: \.hrirPresetID, effect: .hrir)
     }
 
-    func clearMissingHRIRIDs(_ ids: Set<UUID>) {
-        clearMissingHRIRPresetIDs(ids)
-    }
-
     func clearMissingEqualizerPresetIDs(_ ids: Set<UUID>) {
         batchClear(ids: ids, keyPath: \.equalizerPresetID, effect: .equalizer)
-    }
-
-    func clearMissingEqualizerIDs(_ ids: Set<UUID>) {
-        clearMissingEqualizerPresetIDs(ids)
     }
 
     private func target(for uid: String?) -> DeviceProfileTarget? {
@@ -285,26 +237,6 @@ final class DeviceProfileManager: ObservableObject {
 
     private func index(of uid: String) -> Int? {
         profiles.firstIndex { $0.deviceUID == uid }
-    }
-
-    private func createProfile(
-        for target: DeviceProfileTarget,
-        hrirPresetID: UUID?,
-        equalizerPresetID: UUID?,
-        outputChannels: StereoOutputChannels? = nil,
-        effect: DeviceProfileEffect
-    ) {
-        guard target.isAvailable, target.savedProfile == nil else { return }
-        profiles.append(DeviceAudioProfile(
-            deviceUID: target.deviceUID,
-            deviceName: target.deviceName,
-            transport: target.transport,
-            hrirPresetID: hrirPresetID,
-            equalizerPresetID: equalizerPresetID,
-            outputChannels: outputChannels,
-            lastSeenAt: now()
-        ))
-        mutate(uid: target.deviceUID, effect: effect)
     }
 
     private func mergeCurrentOutputIntoInventory(_ output: OutputDeviceDescriptor) {
@@ -378,11 +310,11 @@ final class DeviceProfileManager: ObservableObject {
         }?.deviceUID
     }
 
-    private func profileSort(_ lhs: DeviceAudioProfile, _ rhs: DeviceAudioProfile) -> Bool {
-        if lhs.deviceUID == currentDeviceUID { return rhs.deviceUID != currentDeviceUID }
-        if rhs.deviceUID == currentDeviceUID { return false }
-        let comparison = lhs.deviceName.localizedCaseInsensitiveCompare(rhs.deviceName)
-        return comparison == .orderedSame ? lhs.deviceUID < rhs.deviceUID : comparison == .orderedAscending
+    private func precedes(_ uid: String, _ name: String, _ otherUID: String, _ otherName: String) -> Bool {
+        if uid == currentDeviceUID { return otherUID != currentDeviceUID }
+        if otherUID == currentDeviceUID { return false }
+        let order = name.localizedCaseInsensitiveCompare(otherName)
+        return order == .orderedSame ? uid < otherUID : order == .orderedAscending
     }
 
     private static func deduplicated(_ profiles: [DeviceAudioProfile]) -> [DeviceAudioProfile] {

@@ -1,10 +1,3 @@
-//
-//  RealtimeAudioProcessor.swift
-//  Airwave
-//
-//  Adapts arbitrary CoreAudio callback sizes to ConvolutionEngine's fixed block.
-//
-
 import Accelerate
 
 /// Fixed-storage frame adapter for the audio render thread.
@@ -22,9 +15,6 @@ nonisolated final class RealtimeAudioProcessor {
     /// without a paired convolution renderer.
     private let fallbackSpeakers: [VirtualSpeaker]
     private let pendingInputs: [UnsafeMutablePointer<Float>]
-    /// Mono capture (width 1) duplicates its single feed so a front pair of
-    /// renderers both consume it (CATap mono contract).
-    private let feedCount: Int
     private let blockLeft: UnsafeMutablePointer<Float>
     private let blockRight: UnsafeMutablePointer<Float>
     private let tempLeft: UnsafeMutablePointer<Float>
@@ -53,30 +43,26 @@ nonisolated final class RealtimeAudioProcessor {
         precondition(blockSize > 0)
         precondition(maxFramesPerCallback > 0)
         precondition((1...16).contains(inputChannelCount))
-        let feedCount = inputChannelCount == 1 ? min(max(renderers.count, 1), 2) : inputChannelCount
-        precondition(renderers.count <= feedCount)
+        precondition(renderers.count <= max(2, inputChannelCount))
         precondition(fallbackSpeakers.count == inputChannelCount)
 
         self.renderers = renderers
         self.inputChannelCount = inputChannelCount
-        self.feedCount = feedCount
         self.fallbackSpeakers = fallbackSpeakers
         self.blockSize = blockSize
         self.maxFramesPerCallback = maxFramesPerCallback
         self.fifoCapacity = maxFramesPerCallback + blockSize
         self.fixedLatency = fixedLatency
 
-        pendingInputs = (0..<max(feedCount, inputChannelCount)).map { _ in
+        pendingInputs = (0..<inputChannelCount).map { _ in
             UnsafeMutablePointer<Float>.allocate(capacity: blockSize)
         }
-        blockLeft = UnsafeMutablePointer<Float>.allocate(capacity: blockSize)
-        blockRight = UnsafeMutablePointer<Float>.allocate(capacity: blockSize)
-        fifoLeft = UnsafeMutablePointer<Float>.allocate(capacity: fifoCapacity)
-        fifoRight = UnsafeMutablePointer<Float>.allocate(capacity: fifoCapacity)
-
-        tempLeft = UnsafeMutablePointer<Float>.allocate(capacity: blockSize)
-        tempRight = UnsafeMutablePointer<Float>.allocate(capacity: blockSize)
-
+        blockLeft = .allocate(capacity: blockSize)
+        blockRight = .allocate(capacity: blockSize)
+        fifoLeft = .allocate(capacity: fifoCapacity)
+        fifoRight = .allocate(capacity: fifoCapacity)
+        tempLeft = .allocate(capacity: blockSize)
+        tempRight = .allocate(capacity: blockSize)
         resetStorage()
     }
 
@@ -113,11 +99,7 @@ nonisolated final class RealtimeAudioProcessor {
             for channel in 0..<self.inputChannelCount {
                 let destination = pendingInputs[channel].advanced(by: pendingCount)
                 if let source = inputChannels[channel] {
-                    memcpy(
-                        destination,
-                        source.advanced(by: inputOffset + segmentOffset),
-                        copyCount * MemoryLayout<Float>.size
-                    )
+                    destination.update(from: source + inputOffset + segmentOffset, count: copyCount)
                 } else {
                     memset(destination, 0, copyCount * MemoryLayout<Float>.size)
                 }
@@ -143,13 +125,11 @@ nonisolated final class RealtimeAudioProcessor {
     }
 
     private func resetStorage() {
-        for pointer in pendingInputs {
-            memset(pointer, 0, blockSize * MemoryLayout<Float>.size)
+        // Pending input and the mix buffers are fully overwritten before each use.
+        if fixedLatency {
+            memset(fifoLeft, 0, blockSize * MemoryLayout<Float>.size)
+            memset(fifoRight, 0, blockSize * MemoryLayout<Float>.size)
         }
-        memset(blockLeft, 0, blockSize * MemoryLayout<Float>.size)
-        memset(blockRight, 0, blockSize * MemoryLayout<Float>.size)
-        memset(fifoLeft, 0, fifoCapacity * MemoryLayout<Float>.size)
-        memset(fifoRight, 0, fifoCapacity * MemoryLayout<Float>.size)
         pendingCount = 0
         fifoReadIndex = 0
         fifoCount = fixedLatency ? blockSize : 0
@@ -163,53 +143,25 @@ nonisolated final class RealtimeAudioProcessor {
         memset(blockLeft, 0, blockSize * MemoryLayout<Float>.size)
         memset(blockRight, 0, blockSize * MemoryLayout<Float>.size)
 
-        // Mono: replicate the captured feed before pairing so renderer 1 sees
-        // it as the right-ear input. Width >= 2 never enters this branch.
-        if feedCount > inputChannelCount {
-            memcpy(pendingInputs[1], pendingInputs[0], blockSize * MemoryLayout<Float>.size)
+        // Both mono renderers can read the same unmodified input block.
+        for index in renderers.indices {
+            let input = pendingInputs[inputChannelCount == 1 ? 0 : index]
+            renderers[index].convolver.process(input: input, outputLeft: tempLeft, outputRight: tempRight)
+            vDSP_vadd(blockLeft, 1, tempLeft, 1, blockLeft, 1, vDSP_Length(blockSize))
+            vDSP_vadd(blockRight, 1, tempRight, 1, blockRight, 1, vDSP_Length(blockSize))
         }
-
-        for rendererIndex in 0..<renderers.count {
-            let input = pendingInputs[rendererIndex]
-            let renderer = renderers[rendererIndex]
-            renderer.convolver.process(
-                input: input,
-                outputLeft: tempLeft,
-                outputRight: tempRight
-            )
-
-            vDSP_vadd(
-                blockLeft, 1,
-                tempLeft, 1,
-                blockLeft, 1,
-                vDSP_Length(blockSize)
-            )
-            vDSP_vadd(
-                blockRight, 1,
-                tempRight, 1,
-                blockRight, 1,
-                vDSP_Length(blockSize)
-            )
-        }
-
-        // Channels without a paired renderer fold straight into the stereo mix.
-        // Mono duplication derives every renderer feed from channel 0, so no
-        // captured channel is unpaired there.
-        if feedCount == inputChannelCount {
-            for channel in renderers.count..<inputChannelCount {
-                foldDown(channel: channel)
-            }
+        if renderers.count < inputChannelCount {
+            for channel in renderers.count..<inputChannelCount { foldDown(channel: channel) }
         }
 
         // At most two segments: up to the end of the ring, then the wrap.
         let writeIndex = (fifoReadIndex + fifoCount) % fifoCapacity
         let firstCount = min(blockSize, fifoCapacity - writeIndex)
-        memcpy(fifoLeft.advanced(by: writeIndex), blockLeft, firstCount * MemoryLayout<Float>.size)
-        memcpy(fifoRight.advanced(by: writeIndex), blockRight, firstCount * MemoryLayout<Float>.size)
+        (fifoLeft + writeIndex).update(from: blockLeft, count: firstCount)
+        (fifoRight + writeIndex).update(from: blockRight, count: firstCount)
         if firstCount < blockSize {
-            let remainder = blockSize - firstCount
-            memcpy(fifoLeft, blockLeft.advanced(by: firstCount), remainder * MemoryLayout<Float>.size)
-            memcpy(fifoRight, blockRight.advanced(by: firstCount), remainder * MemoryLayout<Float>.size)
+            fifoLeft.update(from: blockLeft + firstCount, count: blockSize - firstCount)
+            fifoRight.update(from: blockRight + firstCount, count: blockSize - firstCount)
         }
         fifoCount += blockSize
         hasProducedBlock = true
@@ -248,12 +200,13 @@ nonisolated final class RealtimeAudioProcessor {
         let available = min(fifoCount, requested)
         if available > 0 {
             let firstCount = min(available, fifoCapacity - fifoReadIndex)
-            memcpy(leftOutput.advanced(by: outputOffset), fifoLeft.advanced(by: fifoReadIndex), firstCount * MemoryLayout<Float>.size)
-            memcpy(rightOutput.advanced(by: outputOffset), fifoRight.advanced(by: fifoReadIndex), firstCount * MemoryLayout<Float>.size)
+            let left = leftOutput + outputOffset
+            let right = rightOutput + outputOffset
+            left.update(from: fifoLeft + fifoReadIndex, count: firstCount)
+            right.update(from: fifoRight + fifoReadIndex, count: firstCount)
             if firstCount < available {
-                let remainder = available - firstCount
-                memcpy(leftOutput.advanced(by: outputOffset + firstCount), fifoLeft, remainder * MemoryLayout<Float>.size)
-                memcpy(rightOutput.advanced(by: outputOffset + firstCount), fifoRight, remainder * MemoryLayout<Float>.size)
+                (left + firstCount).update(from: fifoLeft, count: available - firstCount)
+                (right + firstCount).update(from: fifoRight, count: available - firstCount)
             }
             fifoReadIndex = (fifoReadIndex + available) % fifoCapacity
             fifoCount -= available

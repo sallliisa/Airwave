@@ -2,17 +2,26 @@ import Foundation
 import XCTest
 @testable import Airwave
 
+enum TestResources {
+    static func file(_ name: String) throws -> URL {
+        try XCTUnwrap(Bundle(for: EqualizerAPOParserTests.self).url(forResource: name, withExtension: nil))
+    }
+
+    static func source(_ name: String) throws -> String {
+        try String(contentsOf: file("\(name).swift"), encoding: .utf8)
+    }
+
+    static func hrir(_ name: String) throws -> URL {
+        try XCTUnwrap(Bundle.main.url(forResource: name, withExtension: "wav", subdirectory: "assets/hrtf"))
+    }
+}
+
 @MainActor
 final class EqualizerAPOParserTests: XCTestCase {
     func testReferenceFixtureParsesExactly() throws {
-        let fixtureURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures", isDirectory: true)
-            .appendingPathComponent("CCA CRA ParametricEq.txt")
+        let fixtureURL = try TestResources.file("CCA CRA ParametricEq.txt")
         let definition = try EqualizerAPOParser.parse(
-            data: Data(contentsOf: fixtureURL),
-            filename: fixtureURL.lastPathComponent
-        )
+            data: Data(contentsOf: fixtureURL), filename: fixtureURL.lastPathComponent)
 
         XCTAssertEqual(definition.preampDB, -2.56)
         XCTAssertEqual(definition.filters.count, 10)
@@ -23,8 +32,7 @@ final class EqualizerAPOParserTests: XCTestCase {
         XCTAssertEqual(definition.filters.map(\.gainDB), [-2.8, 1.0, -2.2, 0.6, 2.0, -1.5, 2.5, 2.3, 1.2, -5.2])
         XCTAssertEqual(
             definition.filters.map(\.shape),
-            [0.70, 1.68, 1.08, 1.07, 1.24, 1.77, 2.25, 5.37, 2.75, 0.70].map { .q($0) }
-        )
+            [0.70, 1.68, 1.08, 1.07, 1.24, 1.77, 2.25, 5.37, 2.75, 0.70].map { .q($0) })
     }
 
     func testParsesSupportedDefinitionInSourceOrder() throws {
@@ -113,9 +121,7 @@ final class EqualizerAPOParserTests: XCTestCase {
         XCTAssertTrue(error.issues.contains { $0.reason.contains("effective") })
 
         let enabled = try EqualizerAPOParser.parse(
-            data: Data("Filter 1: ON PK Fc 440 Hz Gain 2 dB Q 1".utf8),
-            filename: "test.txt"
-        )
+            data: Data("Filter 1: ON PK Fc 440 Hz Gain 2 dB Q 1".utf8), filename: "test.txt")
         XCTAssertEqual(enabled.preampDB, 0)
         XCTAssertTrue(enabled.filters[0].isEnabled)
     }
@@ -195,12 +201,8 @@ final class EqualizerAPOParserTests: XCTestCase {
             _ = try EqualizerAPOParser.parse(data: data, filename: filename)
             XCTFail("Expected parser error")
             throw TestError.unexpectedSuccess
-        } catch let error as EqualizerParseError {
-            return error
-        }
+        } catch let error as EqualizerParseError { return error }
     }
 }
 
-private enum TestError: Error {
-    case unexpectedSuccess
-}
+private enum TestError: Error { case unexpectedSuccess }

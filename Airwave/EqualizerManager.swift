@@ -1,5 +1,4 @@
 import Combine
-import CoreServices
 import Foundation
 
 nonisolated protocol EqualizerSecurityScopeAccessing {
@@ -27,29 +26,6 @@ nonisolated struct DefaultEqualizerManifestWriter: EqualizerManifestWriting {
     }
 }
 
-nonisolated enum EqualizerImportCollisionPolicy {
-    case reject
-    case replace
-}
-
-nonisolated struct EqualizerImportFailure: Equatable {
-    let filename: String
-    let reason: String
-    var folderToChoose: URL? = nil
-}
-
-nonisolated struct EqualizerImportPreflight {
-    let acceptable: [URL]
-    let conflicts: [URL]
-    let rejected: [EqualizerImportFailure]
-}
-
-nonisolated struct EqualizerImportResult {
-    let imported: [EqualizerPreset]
-    let skipped: [String]
-    let failures: [EqualizerImportFailure]
-}
-
 nonisolated struct EqualizerLibraryError: Equatable, LocalizedError {
     let filename: String
     let reason: String
@@ -74,13 +50,11 @@ final class EqualizerManager: ObservableObject {
     private let manifestWriter: any EqualizerManifestWriting
     private let manifestURL: URL
     private let bundledPresetCatalog: BundledPresetCatalog
-    private var eventStream: FSEventStreamRef?
-    private var directoryDebounceTask: DispatchWorkItem?
+    private var watcher: PresetDirectoryWatcher?
 
     init(
         managedDirectory: URL? = nil,
         fileManager: FileManager = .default,
-        defaults _: UserDefaults = .standard,
         securityScope: any EqualizerSecurityScopeAccessing = DefaultEqualizerSecurityScope(),
         manifestWriter: any EqualizerManifestWriting = DefaultEqualizerManifestWriter(),
         runtimeEffect: EqualizerRuntimeEffect = EqualizerRuntimeEffect(),
@@ -102,15 +76,8 @@ final class EqualizerManager: ObservableObject {
         try? fileManager.createDirectory(at: self.managedDirectory, withIntermediateDirectories: true)
         seedBundledPresets()
         reload()
-        if startWatcher { startDirectoryWatcher() }
-    }
-
-    deinit {
-        directoryDebounceTask?.cancel()
-        if let stream = eventStream {
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
+        if startWatcher {
+            watcher = PresetDirectoryWatcher(directory: self.managedDirectory) { [weak self] in self?.reload() }
         }
     }
 
@@ -165,13 +132,7 @@ final class EqualizerManager: ObservableObject {
         }
 
         presets = sort(updatedPresets)
-        let reconciledManifest = presets.map {
-            EqualizerPresetMetadata(
-                id: $0.id,
-                filename: $0.fileURL.lastPathComponent,
-                displayName: $0.displayName
-            )
-        }
+        let reconciledManifest = presets.map(\.metadata)
         if reconciledManifest != manifest {
             _ = saveManifest(reconciledManifest)
         }
@@ -181,100 +142,37 @@ final class EqualizerManager: ObservableObject {
         }
     }
 
-    private func startDirectoryWatcher() {
-        let pathsToWatch = [managedDirectory.path] as CFArray
-        var context = FSEventStreamContext(
-            version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil,
-            release: nil,
-            copyDescription: nil
-        )
-
-        let callback: FSEventStreamCallback = { (
-            _,
-            clientCallBackInfo,
-            _,
-            _,
-            _,
-            _
-        ) in
-            guard let info = clientCallBackInfo else { return }
-            let manager = Unmanaged<EqualizerManager>.fromOpaque(info).takeUnretainedValue()
-            DispatchQueue.main.async { [weak manager] in
-                manager?.scheduleDirectoryReload()
-            }
-        }
-
-        let stream = FSEventStreamCreate(
-            kCFAllocatorDefault,
-            callback,
-            &context,
-            pathsToWatch,
-            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-            0.1,
-            UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes)
-        )
-
-        if let stream {
-            FSEventStreamSetDispatchQueue(stream, DispatchQueue.global(qos: .utility))
-            FSEventStreamStart(stream)
-            eventStream = stream
-        }
-    }
-
-    private func scheduleDirectoryReload() {
-        directoryDebounceTask?.cancel()
-        let task = DispatchWorkItem { [weak self] in
-            self?.reload()
-        }
-        directoryDebounceTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: task)
-    }
-
     func preset(id: UUID?) -> EqualizerPreset? {
         guard let id else { return nil }
         return presets.first { $0.id == id }
     }
 
-    func preflightImport(_ urls: [URL]) -> EqualizerImportPreflight {
-        var acceptable: [URL] = []
-        var conflicts: [URL] = []
-        var rejected: [EqualizerImportFailure] = []
-        for url in urls {
-            do {
-                let input = try validateInput(url)
-                if fileManager.fileExists(atPath: input.destination.path) {
-                    conflicts.append(url)
-                } else {
-                    acceptable.append(url)
-                }
-            } catch {
-                rejected.append(importFailure(for: url, error: error))
-            }
-        }
-        return .init(acceptable: acceptable, conflicts: conflicts, rejected: rejected)
+    func preflightImport(_ urls: [URL]) -> PresetLibraryPreflight {
+        .check(urls, conflictsWithExisting: { url in
+            let input = try validateInput(url)
+            return fileManager.fileExists(atPath: input.destination.path)
+        }, failure: importFailure)
     }
 
     @discardableResult
     func importPresets(
         _ urls: [URL],
-        collisionPolicy: EqualizerImportCollisionPolicy
-    ) -> EqualizerImportResult {
+        collisionPolicy: PresetCollisionPolicy
+    ) -> PresetImportResult<EqualizerPreset> {
         var imported: [EqualizerPreset] = []
         var skipped: [String] = []
-        var failures: [EqualizerImportFailure] = []
+        var failures: [PresetLibraryFailure] = []
 
         for url in urls {
             do {
                 let input = try validateInput(url)
                 let existing = presets.first { $0.fileURL.lastPathComponent == input.filename }
-                if fileManager.fileExists(atPath: input.destination.path), collisionPolicy == .reject {
+                let destinationExisted = fileManager.fileExists(atPath: input.destination.path)
+                if destinationExisted, collisionPolicy == .reject {
                     skipped.append(input.filename)
                     continue
                 }
 
-                let destinationExisted = fileManager.fileExists(atPath: input.destination.path)
                 let originalData = destinationExisted
                     ? try? EqualizerConfigFiles.readFile(at: input.destination, limit: EqualizerConfigFiles.maximumArchiveSize)
                     : nil
@@ -384,14 +282,10 @@ final class EqualizerManager: ObservableObject {
     }
 
     @discardableResult
-    private func saveManifest(for presets: [EqualizerPreset] = []) -> Bool {
-        let source = presets.isEmpty ? self.presets : presets
-        return saveManifest(source.map {
-            EqualizerPresetMetadata(id: $0.id, filename: $0.fileURL.lastPathComponent, displayName: $0.displayName)
-        })
+    private func saveManifest(for presets: [EqualizerPreset]) -> Bool {
+        saveManifest(presets.map(\.metadata))
     }
 
-    @discardableResult
     private func saveManifest(_ metadata: [EqualizerPresetMetadata]) -> Bool {
         let manifest = EqualizerPresetManifest(presets: metadata)
         guard let data = try? JSONEncoder().encode(manifest) else {
@@ -432,7 +326,7 @@ final class EqualizerManager: ObservableObject {
         return error.localizedDescription
     }
 
-    private func importFailure(for url: URL, error: Error) -> EqualizerImportFailure {
+    private func importFailure(for url: URL, error: Error) -> PresetLibraryFailure {
         let filename = url.lastPathComponent
         if let access = error as? EqualizerConfigFiles.FolderAccessRequired, access.config.lastPathComponent == "config.txt" {
             return .init(filename: filename, reason: reason(for: access), folderToChoose: access.config.deletingLastPathComponent())
@@ -449,4 +343,11 @@ final class EqualizerManager: ObservableObject {
 
 private struct EqualizerPresetManifest: Codable, Equatable {
     let presets: [EqualizerPresetMetadata]
+}
+
+
+private extension EqualizerPreset {
+    var metadata: EqualizerPresetMetadata {
+        .init(id: id, filename: fileURL.lastPathComponent, displayName: displayName)
+    }
 }

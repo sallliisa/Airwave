@@ -1,51 +1,74 @@
 import SwiftUI
 
-/// Per-feature chrome copy for `PresetLibraryView`.
-nonisolated struct PresetLibraryChrome {
+struct PresetLibraryChrome {
+    let configuration: PresetLibraryConfiguration
+    let empty: AirwaveEmptyLibraryState
     let dropLabel: String
     let manageHelp: String
     let linkTitle: String
     let linkDestination: URL
     let linkHelp: String
     let deleteHelp: String
-    /// Folder named in the delete confirmation, e.g. "HRIR Presets".
     let libraryFolderName: String
-    /// Draws the card background; call sites that already provide one pass false.
-    var showsCardBackground = false
+    let isSpatial: Bool
 
     static let hrir = PresetLibraryChrome(
+        configuration: .hrir,
+        empty: .init(
+            systemImage: "waveform", title: "No HRIR presets",
+            description: "Airwave normally ships NeutralSH1.0, RoomSH1.0, and StageSH1.0. Import a compatible WAV file to add another spatial profile."
+        ),
         dropLabel: "Drop HRIR WAV files",
         manageHelp: "Reveal the managed HRIR Presets folder",
         linkTitle: "Get more HRIRs…",
         linkDestination: AirwaveResourceLinks.hrir,
         linkHelp: "Open the HeSuVi HRTF Database",
         deleteHelp: "Delete the selected managed HRIR preset",
-        libraryFolderName: "HRIR Presets"
+        libraryFolderName: "HRIR Presets", isSpatial: true
     )
 
     static let equalizer = PresetLibraryChrome(
+        configuration: .equalizer,
+        empty: .init(
+            systemImage: "slider.horizontal.3", title: "No equalizer presets",
+            description: "Airwave normally ships five EQ presets. Import an EqualizerAPO .txt preset to add another profile."
+        ),
         dropLabel: "Drop EQ presets or config folders",
         manageHelp: "Reveal the managed Equalizer Presets folder",
         linkTitle: "Get more equalizer presets…",
         linkDestination: AirwaveResourceLinks.equalizer,
         linkHelp: "Open AutoEq",
         deleteHelp: "Delete the selected managed preset",
-        libraryFolderName: "Equalizer Presets",
-        showsCardBackground: true
+        libraryFolderName: "Equalizer Presets", isSpatial: false
     )
 }
 
-/// Drop target, import/manage/delete footer, and dialogs shared by every preset
-/// library. The row list and the
-/// selection semantics stay with the caller.
-struct PresetLibraryView<Preset: Identifiable & Equatable, Rows: View>: View {
-    @ObservedObject var coordinator: PresetLibraryCoordinator
+struct PresetLibraryView<Preset: Identifiable & Equatable>: View {
+    @StateObject private var coordinator: PresetLibraryCoordinator
     let chrome: PresetLibraryChrome
-    let selectedPreset: Preset?
+    let presets: [Preset]
+    let selectedID: Preset.ID?
     let presetName: (Preset) -> String
     let deletion: (Preset) -> PresetLibraryDeletion
-    var onDeleted: (Preset) -> Void = { _ in }
-    @ViewBuilder let rows: () -> Rows
+    let onSelect: (Preset?) -> Void
+    let onDeleted: (Preset) -> Void
+
+    init<Manager: PresetLibraryManaging>(
+        manager: Manager, chrome: PresetLibraryChrome, presets: [Preset], selectedID: Preset.ID?,
+        name: @escaping (Preset) -> String, onSelect: @escaping (Preset?) -> Void,
+        onDeleted: @escaping (Preset) -> Void = { _ in }
+    ) where Manager.Preset == Preset {
+        _coordinator = StateObject(wrappedValue: PresetLibraryCoordinator(manager: manager, configuration: chrome.configuration))
+        self.chrome = chrome
+        self.presets = presets
+        self.selectedID = selectedID
+        self.presetName = name
+        self.deletion = manager.libraryDeletion(for:)
+        self.onSelect = onSelect
+        self.onDeleted = onDeleted
+    }
+
+    private var selectedPreset: Preset? { presets.first { $0.id == selectedID } }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isTargeted = false
@@ -74,11 +97,7 @@ struct PresetLibraryView<Preset: Identifiable & Equatable, Rows: View>: View {
                 coordinator.receive(urls)
                 return true
             } isTargeted: { targeted in
-                if reduceMotion {
-                    isTargeted = targeted
-                } else {
-                    withAnimation(.easeOut(duration: 0.12)) { isTargeted = targeted }
-                }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { isTargeted = targeted }
             }
             .confirmationDialog(
                 coordinator.conflicts.count == 1
@@ -86,11 +105,7 @@ struct PresetLibraryView<Preset: Identifiable & Equatable, Rows: View>: View {
                     : "Replace \(coordinator.conflicts.count) existing presets?",
                 isPresented: Binding(
                     get: { !coordinator.conflicts.isEmpty },
-                    set: { isPresented in
-                        if !isPresented && !coordinator.conflicts.isEmpty {
-                            coordinator.resolveConflicts(.cancel)
-                        }
-                    }
+                    set: { if !$0 && !coordinator.conflicts.isEmpty { coordinator.resolveConflicts(.cancel) } }
                 )
             ) {
                 Button("Replace") { coordinator.resolveConflicts(.replace) }
@@ -138,25 +153,54 @@ struct PresetLibraryView<Preset: Identifiable & Equatable, Rows: View>: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
-            rows()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
+            Group {
+                if presets.isEmpty {
+                    chrome.empty
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(PresetLibraryRowModel.rows(presets: presets, selectedID: selectedID,
+                                                               name: presetName, sortedByName: chrome.isSpatial)) { row in
+                                if chrome.isSpatial {
+                                    button(row).accessibilityAddTraits(row.isSelected ? .isSelected : [])
+                                } else {
+                                    button(row).accessibilityValue(row.isSelected ? "Selected" : "Not selected")
+                                }
+                            }
+                        }
+                        .padding(6)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-
             footer
         }
-        .modifier(PresetLibraryCardBackground(isVisible: chrome.showsCardBackground))
+        .background(chrome.isSpatial ? .clear : AirwavePalette.raised, in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func button(_ row: PresetLibraryRow<Preset>) -> some View {
+        Button { onSelect(row.preset) } label: {
+            HStack(spacing: chrome.isSpatial ? nil : 8) {
+                Text(row.name).font(.callout).lineLimit(1)
+                Spacer(minLength: chrome.isSpatial ? nil : 4)
+                if row.isSelected { Image(systemName: "checkmark").font(.caption.weight(.semibold)) }
+            }
+            .padding(.horizontal, AirwaveLayout.rowHorizontalPadding)
+            .padding(.vertical, AirwaveLayout.rowVerticalPadding)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(row.isSelected ? AirwavePalette.hover : .clear, in: RoundedRectangle(cornerRadius: 6))
     }
 
     private var footer: some View {
         HStack(spacing: 8) {
             Button("Import…") { coordinator.presentImportPanel() }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(.borderedProminent).controlSize(.small)
             Button("Manage…") { coordinator.showInFinder() }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.bordered).controlSize(.small)
                 .help(chrome.manageHelp)
             Link(chrome.linkTitle, destination: chrome.linkDestination)
                 .buttonStyle(.plain)
@@ -167,26 +211,10 @@ struct PresetLibraryView<Preset: Identifiable & Equatable, Rows: View>: View {
             Button("Delete", role: .destructive) {
                 pendingDelete = selectedPreset
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.bordered).controlSize(.small)
             .disabled(selectedPreset == nil)
             .help(chrome.deleteHelp)
         }
         .padding(AirwaveLayout.cardPadding)
-    }
-}
-
-private struct PresetLibraryCardBackground: ViewModifier {
-    let isVisible: Bool
-
-    func body(content: Content) -> some View {
-        if isVisible {
-            content.background(
-                AirwavePalette.raised,
-                in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius)
-            )
-        } else {
-            content
-        }
     }
 }

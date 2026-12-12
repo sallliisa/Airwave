@@ -20,6 +20,8 @@ struct OutputDevice: Equatable {
         self.routing = routing
     }
 
+    var canRouteApps: Bool { routing?.isVirtual != true && routing?.isAggregate != true }
+
     var captureLayout: InputLayout? {
         guard let routing, case .resolved(let route) = OutputRoutingResolver.resolve(output: routing) else { return nil }
         return route.inputLayout
@@ -108,21 +110,32 @@ final class SystemAudioRoute {
         let id: AudioObjectID
         let description: CATapDescription
 
-        func setProcesses(_ processes: [AudioObjectID]) throws {
-            guard description.processes != processes else { return }
-            let previous = description.processes
-            description.processes = processes
+        private func writeDescription() -> OSStatus {
             var value = description
             var address = HAL.address(kAudioTapPropertyDescription)
-            do {
-                let status = withUnsafePointer(to: &value) {
-                    AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(MemoryLayout<CATapDescription>.size), $0)
-                }
-                try HAL.check(status, "Update app audio tap")
-            } catch {
+            return withUnsafePointer(to: &value) {
+                AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(MemoryLayout<CATapDescription>.size), $0)
+            }
+        }
+
+        func setProcesses(_ processes: [AudioObjectID]) throws {
+            let previous = description.processes
+            guard previous != processes else { return }
+            description.processes = processes
+            do { try HAL.check(writeDescription(), "Update app audio tap") }
+            catch {
                 description.processes = previous
                 throw error
             }
+        }
+
+        func unmute() -> Bool {
+            let previous = description.muteBehavior
+            guard previous != .unmuted else { return true }
+            description.muteBehavior = .unmuted
+            if SystemAudioRoute.released(writeDescription(), operation: "Restore native playback") { return true }
+            description.muteBehavior = previous
+            return false
         }
     }
 
@@ -337,19 +350,7 @@ final class SystemAudioRoute {
 
     private func restoreNativePlayback() -> Bool {
         var restored = true
-        for tap in taps where tap.description.muteBehavior != .unmuted {
-            let previous = tap.description.muteBehavior
-            tap.description.muteBehavior = .unmuted
-            var description = tap.description
-            var address = HAL.address(kAudioTapPropertyDescription)
-            let status = withUnsafePointer(to: &description) {
-                AudioObjectSetPropertyData(tap.id, &address, 0, nil, UInt32(MemoryLayout<CATapDescription>.size), $0)
-            }
-            if !Self.released(status, operation: "Restore native playback") {
-                tap.description.muteBehavior = previous
-                restored = false
-            }
-        }
+        for tap in taps where !tap.unmute() { restored = false }
         return restored
     }
 
@@ -500,6 +501,7 @@ final class SystemAudioRoute {
 
     private func addTap(_ description: CATapDescription) throws -> ProcessTap {
         var id = AudioObjectID(kAudioObjectUnknown)
+        guard AudioCapturePolicy.current.allowsProcessTaps else { throw SystemAudioRouteError.permissionDenied }
         try HAL.check(AudioHardwareCreateProcessTap(description, &id), "Create system audio tap")
         let tap = ProcessTap(id: id, description: description)
         taps.append(tap)
@@ -750,16 +752,9 @@ final class StereoIOBridge: @unchecked Sendable {
     private let storage = UnsafeMutablePointer<Float>.allocate(capacity: 4 * Int(SystemAudioRoute.maximumFrames))
     private var invalidCycles = 0
 
-    convenience init(tapInputs: [StereoTapInput], sampleRate: Double, outputLeft: BufferChannel, outputRight: BufferChannel,
-                     verification: Bool, render: @escaping StereoRender) {
-        self.init(tapInputs: tapInputs, sampleRate: sampleRate, outputLeft: outputLeft, outputRight: outputRight,
-                  verification: verification, wideInputs: [], inputLayout: nil,
-                  clearsUnusedOutputs: false, capturedRender: nil, render: render)
-    }
-
     init(tapInputs: [StereoTapInput], sampleRate: Double, outputLeft: BufferChannel, outputRight: BufferChannel,
-                     verification: Bool, wideInputs: [MultichannelTapInput], inputLayout: InputLayout?,
-                     clearsUnusedOutputs: Bool, capturedRender: CapturedRender?,
+                     verification: Bool, wideInputs: [MultichannelTapInput] = [], inputLayout: InputLayout? = nil,
+                     clearsUnusedOutputs: Bool = false, capturedRender: CapturedRender? = nil,
                      render: @escaping StereoRender) {
         self.tapInputs = tapInputs
         self.wideInputs = wideInputs
@@ -817,40 +812,32 @@ final class StereoIOBridge: @unchecked Sendable {
         let left = storage
         let right = storage.advanced(by: capacity)
         let bytes = frames * MemoryLayout<Float>.size
-        if let captureStorage {
+        var mixLeft = left
+        var mixRight = right
+        if let captureStorage, let channels = stereoCaptureChannels {
             for channel in capturePlanes.indices {
                 memset(captureStorage.advanced(by: channel * capacity), 0, bytes)
             }
             for tap in wideInputs {
-                guard tap.mix(from: inputs, into: captureStorage, channelStride: capacity, frames: frames, gainStep: gainStep) else {
-                    recordInvalidCycle()
-                    return
-                }
+                guard tap.mix(from: inputs, into: captureStorage, channelStride: capacity, frames: frames, gainStep: gainStep)
+                else { return recordInvalidCycle() }
             }
-            if let channels = stereoCaptureChannels {
-                let captureLeft = captureStorage.advanced(by: channels.left * capacity)
-                let captureRight = captureStorage.advanced(by: channels.right * capacity)
-                for tap in tapInputs {
-                    guard tap.mix(from: inputs, into: captureLeft, captureRight, frames: frames, gainStep: gainStep) else {
-                        recordInvalidCycle()
-                        return
-                    }
-                }
-            }
+            mixLeft = captureStorage.advanced(by: channels.left * capacity)
+            mixRight = captureStorage.advanced(by: channels.right * capacity)
+        } else {
+            memset(left, 0, bytes)
+            memset(right, 0, bytes)
+        }
+        for tap in tapInputs {
+            guard tap.mix(from: inputs, into: mixLeft, mixRight, frames: frames, gainStep: gainStep)
+            else { return recordInvalidCycle() }
+        }
+        if !capturePlanes.isEmpty {
             capturePlanes.withUnsafeBufferPointer { planes in
                 guard let base = planes.baseAddress else { return }
                 StereoDownmixGains.downmix(inputChannels: base, inputChannelCount: planes.count, inputOffset: 0,
                                           inputSpeakers: inputSpeakers, outputLeft: left, outputRight: right,
                                           frameCount: frames)
-            }
-        } else {
-            memset(left, 0, bytes)
-            memset(right, 0, bytes)
-            for tap in tapInputs {
-                guard tap.mix(from: inputs, into: left, right, frames: frames, gainStep: gainStep) else {
-                    recordInvalidCycle()
-                    return
-                }
             }
         }
         invalidCycles = 0
@@ -860,16 +847,12 @@ final class StereoIOBridge: @unchecked Sendable {
                 if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
             }
         }
-        if !verification, outputLeft.stride == 1, outputRight.stride == 1, outputLeft != outputRight {
-            processCapture(timestamp, left, right, leftData, rightData, UInt32(frames))
-            rendered.store(true, ordering: .relaxed)
-            return
-        }
-        let processedLeft = storage.advanced(by: 2 * capacity)
-        let processedRight = storage.advanced(by: 3 * capacity)
+        let direct = !verification && outputLeft.stride == 1 && outputRight.stride == 1 && outputLeft != outputRight
+        let processedLeft = direct ? leftData : storage.advanced(by: 2 * capacity)
+        let processedRight = direct ? rightData : storage.advanced(by: 3 * capacity)
         processCapture(timestamp, left, right, processedLeft, processedRight, UInt32(frames))
         rendered.store(true, ordering: .relaxed)
-        guard !verification else { return }
+        guard !verification, !direct else { return }
         if outputLeft == outputRight {
             for frame in 0..<frames {
                 leftData[frame * outputLeft.stride] = (processedLeft[frame] + processedRight[frame]) * 0.5
@@ -909,6 +892,30 @@ final class StereoIOBridge: @unchecked Sendable {
 }
 
 enum HAL {
+    final class Observation {
+        private let listener: AudioObjectPropertyListenerBlock
+        private let selectors: [AudioObjectPropertySelector]
+        private static let system = AudioObjectID(kAudioObjectSystemObject)
+
+        init(_ selectors: [AudioObjectPropertySelector], refresh: @escaping @MainActor () -> Void) {
+            let callback: AudioObjectPropertyListenerBlock = { _, _ in
+                MainActor.assumeIsolated { refresh() }
+            }
+            listener = callback
+            self.selectors = selectors.filter { selector in
+                var address = HAL.address(selector)
+                return AudioObjectAddPropertyListenerBlock(Self.system, &address, .main, callback) == noErr
+            }
+        }
+
+        deinit {
+            for selector in selectors {
+                var address = HAL.address(selector)
+                AudioObjectRemovePropertyListenerBlock(Self.system, &address, .main, listener)
+            }
+        }
+    }
+
     static func check(_ status: OSStatus, _ operation: String) throws {
         if status == kAudioDevicePermissionsError { throw SystemAudioRouteError.permissionDenied }
         guard status == noErr else { throw SystemAudioRouteError.operation(operation, status) }

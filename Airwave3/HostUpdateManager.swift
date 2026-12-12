@@ -67,9 +67,7 @@ final class HostUpdateManager: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func start() {
-        let environment = ProcessInfo.processInfo.environment
-        guard controller == nil, environment["XCTestConfigurationFilePath"] == nil,
-              environment["SYSTEM_AUDIO_HOST_TEST_PROFILE"] == nil,
+        guard controller == nil, !AudioCapturePolicy.current.isTestHost,
               HostUpdateConfiguration(bundle: bundle) != nil else { return }
 
         let updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)

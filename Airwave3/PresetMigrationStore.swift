@@ -56,18 +56,6 @@ struct PresetMigrationStore {
         }
     }
 
-    enum Failure: LocalizedError {
-        case invalidFile
-        case invalidName
-
-        var errorDescription: String? {
-            switch self {
-            case .invalidFile: "Choose a valid preset file."
-            case .invalidName: "Enter a name for the preset."
-            }
-        }
-    }
-
     static let filename = "Effect Presets.plist"
     static var defaultURL: URL {
         URL.applicationSupportDirectory.appending(path: "Airwave/\(filename)")
@@ -95,7 +83,7 @@ struct PresetMigrationStore {
         let additions = entries.filter { known.insert($0.key).inserted }
         guard !additions.isEmpty else { return }
         document.entries.append(contentsOf: additions)
-        try write(document)
+        try PlistFile.write(document, to: url)
     }
 
     static func legacyEntries(at library: URL) -> [Entry] {
@@ -107,17 +95,15 @@ struct PresetMigrationStore {
 
         return spatial.compactMap { decoded in
             guard let preset = decoded.value,
-                  let file = try? managedFile(preset.fileURL.lastPathComponent, in: spatialDirectory),
-                  let wav = try? readPreset(file, limit: WAVLoader.maximumFileSize),
-                  let name = try? checkedName(preset.name),
+                  let wav = readPreset(preset.fileURL.lastPathComponent, in: spatialDirectory, limit: WAVLoader.maximumFileSize),
+                  let name = checkedName(preset.name),
                   (try? validateWAV(wav)) != nil,
                   let state = try? spatialState(name: name, wav: wav) else { return nil }
             return Entry(id: preset.id, component: .airwaveSpatial, name: name, state: state)
         } + (equalizer?.presets ?? []).compactMap { decoded in
             guard let preset = decoded.value,
-                  let file = try? managedFile(preset.filename, in: equalizerDirectory),
-                  let data = try? readPreset(file, limit: EqualizerConfigFiles.maximumArchiveSize),
-                  let name = try? checkedName(preset.displayName) else { return nil }
+                  let data = readPreset(preset.filename, in: equalizerDirectory, limit: EqualizerConfigFiles.maximumArchiveSize),
+                  let name = checkedName(preset.displayName) else { return nil }
             let selection = EqualizerAUState.Preset(name: name, filename: preset.filename, data: data)
             guard (try? EqualizerConfigFiles.parseManagedDefinition(data: data, filename: preset.filename)) != nil,
                   let state = try? encode(EqualizerAUState.document(preset: selection, context: nil)) else { return nil }
@@ -126,26 +112,12 @@ struct PresetMigrationStore {
     }
 
     private func read() throws -> Document {
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return Document()
-        }
+        guard let data = try PlistFile.read(url) else { return Document() }
         return try PropertyListDecoder().decode(Document.self, from: data)
     }
 
-    private func write(_ document: Document) throws {
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        let data = try encoder.encode(document)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
-    }
-
     private static func legacyManifest<Value: Decodable>(_ name: String, in folder: URL) -> Value? {
-        guard isDirectory(folder), let file = try? managedFile(name, in: folder),
-              let bytes = try? readPreset(file, limit: 8 * 1_024 * 1_024) else { return nil }
+        guard isDirectory(folder), let bytes = readPreset(name, in: folder, limit: 8 * 1_024 * 1_024) else { return nil }
         return try? JSONDecoder().decode(Value.self, from: bytes)
     }
 
@@ -154,22 +126,17 @@ struct PresetMigrationStore {
         return metadata?.isDirectory == true && metadata?.isSymbolicLink != true
     }
 
-    private static func managedFile(_ filename: String, in folder: URL) throws -> URL {
+    private static func readPreset(_ filename: String, in folder: URL, limit: Int) -> Data? {
         guard !filename.isEmpty, filename != ".", filename != "..", !filename.contains("/"),
-              !filename.utf8.contains(0) else { throw Failure.invalidFile }
-        return folder.appending(path: filename, directoryHint: .notDirectory)
-    }
-
-    private static func readPreset(_ file: URL, limit: Int) throws -> Data {
-        let data = try EqualizerConfigFiles.readFile(at: file, limit: limit)
-        guard !data.isEmpty else { throw Failure.invalidFile }
+              !filename.utf8.contains(0) else { return nil }
+        let file = folder.appending(path: filename, directoryHint: .notDirectory)
+        guard let data = try? EqualizerConfigFiles.readFile(at: file, limit: limit), !data.isEmpty else { return nil }
         return data
     }
 
-    private static func checkedName(_ name: String) throws -> String {
+    private static func checkedName(_ name: String) -> String? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw Failure.invalidName }
-        return trimmed
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func encode(_ state: [String: Any]) throws -> Data {
@@ -185,7 +152,6 @@ struct PresetMigrationStore {
     }
 
     private static func validateWAV(_ wav: Data) throws {
-        guard !wav.isEmpty, wav.count <= WAVLoader.maximumFileSize else { throw Failure.invalidFile }
         let file = FileManager.default.temporaryDirectory
             .appending(path: UUID().uuidString + ".wav", directoryHint: .notDirectory)
         defer { try? FileManager.default.removeItem(at: file) }

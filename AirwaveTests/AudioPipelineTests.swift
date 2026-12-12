@@ -3,18 +3,21 @@ import os
 @testable import Airwave
 
 final class AudioPipelineTests: XCTestCase {
-    func testDefaultOutputFailureAcquiresNoResources() {
-        assertFailure(.defaultOutput, cleanup: [])
+    func testOfflineHostCannotOpenProcessTaps() {
+        XCTAssertTrue(AudioCapturePolicy.current.isTestHost)
+        if ProcessInfo.processInfo.environment["SYSTEM_AUDIO_HOST_LIVE"] != "1" {
+            XCTAssertFalse(AudioCapturePolicy.current.allowsProcessTaps)
+        }
     }
 
-    func testOwnProcessFailureAcquiresNoResources() {
-        assertFailure(.resolveOwnProcess, cleanup: [])
-    }
+    func testDefaultOutputFailureAcquiresNoResources() { assertFailure(.defaultOutput, cleanup: []) }
+
+    func testOwnProcessFailureAcquiresNoResources() { assertFailure(.resolveOwnProcess, cleanup: []) }
 
     func testSuccessfulLifecycleUsesStrictOrderAndRequiredTapConfiguration() throws {
         let platform = RecordingAudioPlatformClient()
-        let processor = PassthroughProcessor()
-        let pipeline = AudioPipeline(platform: platform, processor: processor)
+        let processor = RecordingProcessor()
+        let pipeline = platform.pipeline(processor: processor)
 
         try pipeline.start()
         try pipeline.stop()
@@ -38,12 +41,10 @@ final class AudioPipelineTests: XCTestCase {
 
     func testPipelineForwardsCaptureVerificationEvents() throws {
         let platform = RecordingAudioPlatformClient()
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
         let events = OSAllocatedUnfairLock<[AudioCaptureVerificationEvent]>(initialState: [])
 
-        try pipeline.start(on: platform.output) { event in
-            events.withLock { $0.append(event) }
-        }
+        try pipeline.start(on: platform.output) { event in events.withLock { $0.append(event) } }
         platform.verificationHandler?(.tapReady)
 
         XCTAssertEqual(events.withLock { $0 }, [.tapReady])
@@ -52,13 +53,9 @@ final class AudioPipelineTests: XCTestCase {
 
     func testUnmutedProbeReachesPlatformWithoutChangingLifecycle() throws {
         let platform = RecordingAudioPlatformClient()
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
 
-        try pipeline.start(
-            on: platform.output,
-            muteBehavior: .unmuted,
-            verificationHandler: { _ in }
-        )
+        try pipeline.start(on: platform.output, muteBehavior: .unmuted, verificationHandler: { _ in })
 
         XCTAssertEqual(platform.tapRequests.map(\.muteBehavior), [.unmuted])
         try pipeline.stop()
@@ -68,7 +65,7 @@ final class AudioPipelineTests: XCTestCase {
     func testExplicitVerificationIncludesOwnProcessAndWritesUnmutedSilence() throws {
         let platform = RecordingAudioPlatformClient()
         let processor = RecordingProcessor()
-        let pipeline = AudioPipeline(platform: platform, processor: processor)
+        let pipeline = platform.pipeline(processor: processor)
 
         try pipeline.start(on: platform.output, purpose: .verification(includeOwnProcess: true), verificationHandler: { _ in })
 
@@ -78,14 +75,9 @@ final class AudioPipelineTests: XCTestCase {
         var right = [Float](repeating: 8, count: 4)
         let inputLeft = [Float](repeating: 1, count: 4)
         let inputRight = [Float](repeating: 1, count: 4)
-        inputLeft.withUnsafeBufferPointer { inL in
-            inputRight.withUnsafeBufferPointer { inR in
-                left.withUnsafeMutableBufferPointer { outL in
-                    right.withUnsafeMutableBufferPointer { outR in
-                        var inputs: [UnsafePointer<Float>?] = [inL.baseAddress!, inR.baseAddress]
-                        platform.ioCallback?(&inputs, inputs.count, outL.baseAddress!, outR.baseAddress!, 4)
-                    }
-                }
+        inputLeft.withUnsafeBufferPointer { l in
+            inputRight.withUnsafeBufferPointer { r in
+                platform.ioCallback?([l.baseAddress, r.baseAddress], 2, &left, &right, 4)
             }
         }
         XCTAssertEqual(left, [0, 0, 0, 0])
@@ -96,7 +88,7 @@ final class AudioPipelineTests: XCTestCase {
 
     func testPassiveVerificationExcludesOwnProcess() throws {
         let platform = RecordingAudioPlatformClient()
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
 
         try pipeline.start(on: platform.output, purpose: .verification(includeOwnProcess: false), verificationHandler: { _ in })
 
@@ -107,12 +99,8 @@ final class AudioPipelineTests: XCTestCase {
     func testInterleavedTapIsAcceptedWhenAUHALCanConvertIt() throws {
         let platform = RecordingAudioPlatformClient()
         platform.tapStreamFormat = AudioStreamFormat(
-            sampleRate: 48_000,
-            channelCount: 2,
-            sampleType: .float32,
-            isInterleaved: true
-        )
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+            sampleRate: 48_000, channelCount: 2, sampleType: .float32, isInterleaved: true)
+        let pipeline = platform.pipeline()
 
         XCTAssertNoThrow(try pipeline.start())
         XCTAssertNoThrow(try pipeline.stop())
@@ -121,14 +109,11 @@ final class AudioPipelineTests: XCTestCase {
 
     func test44100BluetoothTapTargetsOutputAndCompletesLifecycle() throws {
         let platform = RecordingAudioPlatformClient()
-        platform.output = OutputDeviceDescriptor(
-            id: .init(2), uid: "bluetooth", name: "Bluetooth Output", transport: "bluetooth",
-            channelLabels: nil, outputChannelCount: 2, nominalSampleRate: 44_100,
-            isVirtual: false, isAggregate: false
-        )
+        platform.output = profileDevice(id: 2, uid: "bluetooth", name: "Bluetooth Output", transport: "bluetooth",
+                                        rate: 44_100)
         platform.tapStreamFormat = .stereo(sampleRate: 44_100)
         platform.aggregateStreamFormat = .stereo(sampleRate: 44_100)
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
 
         XCTAssertNoThrow(try pipeline.start(on: platform.output))
         XCTAssertNoThrow(try pipeline.stop())
@@ -139,14 +124,11 @@ final class AudioPipelineTests: XCTestCase {
 
     func testCrossRateTapAndOutputFailsBeforeAggregateCreation() {
         let platform = RecordingAudioPlatformClient()
-        platform.output = OutputDeviceDescriptor(
-            id: .init(2), uid: "bluetooth", name: "Bluetooth Output", transport: "bluetooth",
-            channelLabels: nil, outputChannelCount: 2, nominalSampleRate: 44_100,
-            isVirtual: false, isAggregate: false
-        )
+        platform.output = profileDevice(id: 2, uid: "bluetooth", name: "Bluetooth Output", transport: "bluetooth",
+                                        rate: 44_100)
         platform.tapStreamFormat = .stereo(sampleRate: 48_000)
         platform.aggregateStreamFormat = .stereo(sampleRate: 44_100)
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
 
         XCTAssertThrowsError(try pipeline.start(on: platform.output))
         XCTAssertFalse(platform.events.contains(where: { $0.hasPrefix("createAggregate") }))
@@ -156,14 +138,11 @@ final class AudioPipelineTests: XCTestCase {
     func testMatchingNativeRatesCompleteLifecycle() {
         for sampleRate in [44_100.0, 48_000.0, 88_200.0, 96_000.0] {
             let platform = RecordingAudioPlatformClient()
-            platform.output = OutputDeviceDescriptor(
-                id: .init(UInt64(sampleRate)), uid: "output-\(sampleRate)", name: "Output \(sampleRate)", transport: "built-in",
-                channelLabels: nil, outputChannelCount: 2, nominalSampleRate: sampleRate,
-                isVirtual: false, isAggregate: false
-            )
+            platform.output = profileDevice(id: UInt64(sampleRate), uid: "output-\(sampleRate)",
+                                            name: "Output \(sampleRate)", transport: "built-in", rate: sampleRate)
             platform.tapStreamFormat = .stereo(sampleRate: sampleRate)
             platform.aggregateStreamFormat = .stereo(sampleRate: sampleRate)
-            let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+            let pipeline = platform.pipeline()
 
             XCTAssertNoThrow(try pipeline.start(on: platform.output), "rate \(sampleRate)")
             XCTAssertNoThrow(try pipeline.stop(), "rate \(sampleRate)")
@@ -174,23 +153,17 @@ final class AudioPipelineTests: XCTestCase {
     func testUnsupportedTapSampleRateMismatchStillFailsAndCleansUp() {
         let platform = RecordingAudioPlatformClient()
         platform.tapStreamFormat = .stereo(sampleRate: 96_000)
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
 
         XCTAssertThrowsError(try pipeline.start())
         XCTAssertTrue(platform.hasNoLiveResources)
     }
 
-    func testFailureAfterTapUnwindsTap() {
-        assertFailure(.tapFormat, cleanup: ["destroyTap"])
-    }
+    func testFailureAfterTapUnwindsTap() { assertFailure(.tapFormat, cleanup: ["destroyTap"]) }
 
-    func testTapCreationFailureAcquiresNoResources() {
-        assertFailure(.createTap, cleanup: [])
-    }
+    func testTapCreationFailureAcquiresNoResources() { assertFailure(.createTap, cleanup: []) }
 
-    func testAggregateFailureUnwindsTap() {
-        assertFailure(.createAggregate, cleanup: ["destroyTap"])
-    }
+    func testAggregateFailureUnwindsTap() { assertFailure(.createAggregate, cleanup: ["destroyTap"]) }
 
     func testCallbackCreationFailureUnwindsAggregateThenTap() {
         assertFailure(.createIO, cleanup: ["destroyAggregate", "destroyTap"])
@@ -210,7 +183,7 @@ final class AudioPipelineTests: XCTestCase {
 
     func testRepeatedStopIsIdempotent() throws {
         let platform = RecordingAudioPlatformClient()
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
         try pipeline.start()
         try pipeline.stop()
         let events = platform.events
@@ -223,7 +196,7 @@ final class AudioPipelineTests: XCTestCase {
 
     func testDeinitCleansUpStartedPipeline() throws {
         let platform = RecordingAudioPlatformClient()
-        var pipeline: AudioPipeline? = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        var pipeline: AudioPipeline? = platform.pipeline()
         try pipeline?.start()
 
         pipeline = nil
@@ -234,15 +207,11 @@ final class AudioPipelineTests: XCTestCase {
 
     func testMultichannelDeviceCarriesWidthThroughTapRequestAndLifecycle() throws {
         let platform = RecordingAudioPlatformClient()
-        platform.output = OutputDeviceDescriptor(
-            id: .init(5), uid: "avr", name: "AVR", transport: "HDMI",
-            channelLabels: nil, outputChannelCount: 8, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        platform.output = profileDevice(id: 5, uid: "avr", name: "AVR", transport: "HDMI", channels: 8)
         let wide = AudioStreamFormat.capturing(channels: 8, sampleRate: 48_000)
         platform.tapStreamFormat = wide
         platform.aggregateStreamFormat = wide
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
 
         XCTAssertNoThrow(try pipeline.start(on: platform.output))
         XCTAssertEqual(platform.tapRequests[0].channelCount, 8)
@@ -252,16 +221,12 @@ final class AudioPipelineTests: XCTestCase {
 
     func testStereoCaptureUsesNativeTapWidthAndHardwareOutputWidthIndependently() throws {
         let platform = RecordingAudioPlatformClient()
-        platform.output = OutputDeviceDescriptor(
-            id: .init(7), uid: "four-channel", name: "Four channel", transport: "USB",
-            channelLabels: nil, outputChannelCount: 4, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false,
-            preferredStereoChannels: .init(left: 1, right: 2)
-        )
+        platform.output = profileDevice(id: 7, uid: "four-channel", name: "Four channel", transport: "USB",
+                                        channels: 4, preferredStereoChannels: .init(left: 1, right: 2))
         platform.tapStreamFormat = .init(sampleRate: 48_000, channelCount: 4, sampleType: .float32, isInterleaved: false)
         platform.aggregateStreamFormat = .init(sampleRate: 48_000, channelCount: 4, sampleType: .float32, isInterleaved: false)
         let routing = resolvedRoute(for: platform.output, channels: .init(left: 3, right: 4))
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
 
         try pipeline.start(on: routing, purpose: .processing, verificationHandler: { _ in })
 
@@ -283,12 +248,10 @@ final class AudioPipelineTests: XCTestCase {
             outputStreams: [
                 .init(streamIndex: 0, startingChannel: 1, channelCount: 2),
                 .init(streamIndex: 1, startingChannel: 3, channelCount: 2),
-            ],
-            preferredStereoChannels: .init(left: 3, right: 4)
-        )
+            ], preferredStereoChannels: .init(left: 3, right: 4))
         platform.tapStreamFormat = .stereo(sampleRate: 48_000)
         platform.aggregateStreamFormat = .init(sampleRate: 48_000, channelCount: 4, sampleType: .float32, isInterleaved: false)
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
         let routing = resolvedRoute(for: platform.output, channels: .init(left: 1, right: 2))
 
         try pipeline.start(on: routing, purpose: .processing, verificationHandler: { _ in })
@@ -304,12 +267,10 @@ final class AudioPipelineTests: XCTestCase {
     func testInvalidMultiStreamGeometryFailsBeforeResourceAcquisition() {
         let platform = RecordingAudioPlatformClient()
         platform.output = OutputDeviceDescriptor(
-            id: .init(8), uid: "bad-multi-stream", name: "Bad multi-stream", transport: "USB",
-            channelLabels: nil, outputChannelCount: 4, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false, outputStreamCount: 2,
-            outputStreams: [.init(streamIndex: 0, startingChannel: 1, channelCount: 2)]
-        )
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+            id: .init(8), uid: "bad-multi-stream", name: "Bad multi-stream", transport: "USB", channelLabels: nil,
+            outputChannelCount: 4, nominalSampleRate: 48_000, isVirtual: false, isAggregate: false,
+            outputStreamCount: 2, outputStreams: [.init(streamIndex: 0, startingChannel: 1, channelCount: 2)])
+        let pipeline = platform.pipeline()
 
         XCTAssertThrowsError(try pipeline.start(on: platform.output))
         XCTAssertTrue(platform.events.isEmpty)
@@ -319,21 +280,15 @@ final class AudioPipelineTests: XCTestCase {
     func testVirtualAndAggregateDevicesStayRejectedAtEveryWidth() {
         for width in [2, 8] {
             let virtual = RecordingAudioPlatformClient()
-            virtual.output = OutputDeviceDescriptor(
-                id: .init(9), uid: "virtual", name: "Virtual", transport: "virtual",
-                channelLabels: nil, outputChannelCount: width, nominalSampleRate: 48_000,
-                isVirtual: true, isAggregate: false
-            )
-            XCTAssertThrowsError(try AudioPipeline(platform: virtual, processor: PassthroughProcessor()).start(on: virtual.output))
+            virtual.output = profileDevice(id: 9, uid: "virtual", name: "Virtual", transport: "virtual", virtual: true,
+                                           channels: width)
+            XCTAssertThrowsError(try virtual.pipeline().start(on: virtual.output))
             XCTAssertFalse(virtual.events.contains("createTap"), "width \(width)")
 
             let aggregate = RecordingAudioPlatformClient()
-            aggregate.output = OutputDeviceDescriptor(
-                id: .init(10), uid: "aggregate", name: "Aggregate", transport: "aggregate",
-                channelLabels: nil, outputChannelCount: width, nominalSampleRate: 48_000,
-                isVirtual: false, isAggregate: true
-            )
-            XCTAssertThrowsError(try AudioPipeline(platform: aggregate, processor: PassthroughProcessor()).start(on: aggregate.output))
+            aggregate.output = profileDevice(id: 10, uid: "aggregate", name: "Aggregate", transport: "aggregate",
+                                             aggregate: true, channels: width)
+            XCTAssertThrowsError(try aggregate.pipeline().start(on: aggregate.output))
             XCTAssertFalse(aggregate.events.contains("createTap"), "width \(width)")
         }
     }
@@ -341,12 +296,9 @@ final class AudioPipelineTests: XCTestCase {
     func testCaptureWidthOutsideTwoToSixteenIsRejectedBeforeTapCreation() {
         for width in [1, 17] {
             let platform = RecordingAudioPlatformClient()
-            platform.output = OutputDeviceDescriptor(
-                id: .init(UInt64(width)), uid: "odd-\(width)", name: "Odd \(width)", transport: "USB",
-                channelLabels: nil, outputChannelCount: width, nominalSampleRate: 48_000,
-                isVirtual: false, isAggregate: false
-            )
-            XCTAssertThrowsError(try AudioPipeline(platform: platform, processor: PassthroughProcessor()).start(on: platform.output))
+            platform.output = profileDevice(id: UInt64(width), uid: "odd-\(width)", name: "Odd \(width)",
+                                            transport: "USB", channels: width)
+            XCTAssertThrowsError(try platform.pipeline().start(on: platform.output))
             XCTAssertFalse(platform.events.contains("createTap"), "width \(width)")
             XCTAssertTrue(platform.hasNoLiveResources, "width \(width)")
         }
@@ -354,12 +306,8 @@ final class AudioPipelineTests: XCTestCase {
 
     func testUnsupportedOutputNeverCreatesTap() {
         let platform = RecordingAudioPlatformClient()
-        platform.output = OutputDeviceDescriptor(
-            id: .init(99), uid: "virtual", name: "Virtual", transport: "virtual",
-            channelLabels: nil, outputChannelCount: 2, nominalSampleRate: 48_000,
-            isVirtual: true, isAggregate: false
-        )
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        platform.output = profileDevice(id: 99, uid: "virtual", name: "Virtual", transport: "virtual", virtual: true)
+        let pipeline = platform.pipeline()
 
         XCTAssertThrowsError(try pipeline.start())
         XCTAssertEqual(platform.events, ["defaultOutput"])
@@ -367,8 +315,8 @@ final class AudioPipelineTests: XCTestCase {
 
     func testStopFailurePreservesFullChainForRetry() throws {
         let platform = RecordingAudioPlatformClient()
-        let processor = PassthroughProcessor()
-        let pipeline = AudioPipeline(platform: platform, processor: processor)
+        let processor = RecordingProcessor()
+        let pipeline = platform.pipeline(processor: processor)
         try pipeline.start()
         platform.teardownFailuresRemaining["stopIO"] = 1
 
@@ -385,30 +333,21 @@ final class AudioPipelineTests: XCTestCase {
 
     func testIODestroyFailurePreservesIOAndDependenciesForRetry() throws {
         try assertRetryableTeardownFailure(
-            "destroyIO",
-            liveAfterFailure: [.tap, .aggregate, .io],
-            retryEvents: ["destroyIO", "destroyAggregate", "destroyTap"]
-        )
+            "destroyIO", liveAfterFailure: [.tap, .aggregate, .io],
+            retryEvents: ["destroyIO", "destroyAggregate", "destroyTap"])
     }
 
     func testAggregateDestroyFailurePreservesAggregateAndTapForRetry() throws {
         try assertRetryableTeardownFailure(
-            "destroyAggregate",
-            liveAfterFailure: [.tap, .aggregate],
-            retryEvents: ["destroyAggregate", "destroyTap"]
-        )
+            "destroyAggregate", liveAfterFailure: [.tap, .aggregate], retryEvents: ["destroyAggregate", "destroyTap"])
     }
 
     func testTapDestroyFailurePreservesTapForRetry() throws {
-        try assertRetryableTeardownFailure(
-            "destroyTap",
-            liveAfterFailure: [.tap],
-            retryEvents: ["destroyTap"]
-        )
+        try assertRetryableTeardownFailure("destroyTap", liveAfterFailure: [.tap], retryEvents: ["destroyTap"])
     }
 
     func testPlatformContractHasNoRouteVolumeOrGenericPropertyMutation() throws {
-        let source = try String(contentsOf: contractSourceURL, encoding: .utf8)
+        let source = try TestResources.source("AudioPlatformClient")
         let protocolSource = source.components(separatedBy: "protocol AudioPlatformClient").last ?? ""
         for forbidden in ["setDefault", "setVolume", "AudioObjectSetPropertyData", "selectOutput"] {
             XCTAssertFalse(protocolSource.contains(forbidden), "Forbidden platform capability: \(forbidden)")
@@ -418,7 +357,7 @@ final class AudioPipelineTests: XCTestCase {
     private func assertFailure(_ point: RecordingAudioPlatformClient.FailurePoint, cleanup: [String]) {
         let platform = RecordingAudioPlatformClient()
         platform.failurePoint = point
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
 
         XCTAssertThrowsError(try pipeline.start())
         if cleanup.isEmpty {
@@ -430,12 +369,10 @@ final class AudioPipelineTests: XCTestCase {
     }
 
     private func assertRetryableTeardownFailure(
-        _ event: String,
-        liveAfterFailure: Set<RecordingAudioPlatformClient.Resource>,
-        retryEvents: [String]
+        _ event: String, liveAfterFailure: Set<RecordingAudioPlatformClient.Resource>, retryEvents: [String]
     ) throws {
         let platform = RecordingAudioPlatformClient()
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
         try pipeline.start()
         platform.teardownFailuresRemaining[event] = 1
 
@@ -450,7 +387,7 @@ final class AudioPipelineTests: XCTestCase {
 
     func testPassthroughHoldHaltsIOImmediatelyAndDestroysOnceOrderedAfterWindow() throws {
         let platform = RecordingAudioPlatformClient()
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
         try pipeline.start()
         AudioPipeline.passthroughHoldInterval = 0.05
         defer { AudioPipeline.passthroughHoldInterval = 0.5 }
@@ -479,7 +416,7 @@ final class AudioPipelineTests: XCTestCase {
 
     func testNoUnmuteWhilePassthroughFadeIsPending() throws {
         let platform = RecordingAudioPlatformClient()
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
         try pipeline.start()
         AudioPipeline.passthroughHoldInterval = 60
         defer { AudioPipeline.passthroughHoldInterval = 0.5 }
@@ -500,8 +437,8 @@ final class AudioPipelineTests: XCTestCase {
 
     func testStopSuccessRunsDSPCleanupOnceAndReleasesStorage() throws {
         let platform = RecordingAudioPlatformClient()
-        let processor = PassthroughProcessor()
-        let pipeline = AudioPipeline(platform: platform, processor: processor)
+        let processor = RecordingProcessor()
+        let pipeline = platform.pipeline(processor: processor)
         try pipeline.start()
         try pipeline.stop()
         XCTAssertEqual(processor.cleanupCount, 1)
@@ -513,7 +450,7 @@ final class AudioPipelineTests: XCTestCase {
 
     func testFailedDeferredTeardownPreservesChainForSameObjectRetry() throws {
         let platform = RecordingAudioPlatformClient()
-        let pipeline = AudioPipeline(platform: platform, processor: PassthroughProcessor())
+        let pipeline = platform.pipeline()
         try pipeline.start()
         AudioPipeline.passthroughHoldInterval = 0.02
         defer { AudioPipeline.passthroughHoldInterval = 0.5 }
@@ -538,39 +475,25 @@ final class AudioPipelineTests: XCTestCase {
             return XCTFail("expected a deferred destroy sequence")
         }
         XCTAssertEqual(
-            Array(platform.events[destroyStart...]),
-            ["destroyIO", "destroyAggregate", "destroyTap", "destroyTap"]
-        )
+            Array(platform.events[destroyStart...]), ["destroyIO", "destroyAggregate", "destroyTap", "destroyTap"])
     }
 
     private func waitUntil(timeout: TimeInterval = 5, _ condition: @autoclosure () -> Bool) throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
-            if Date() > deadline { XCTFail("timed out waiting for deferred teardown") }
+            if Date() > deadline { return XCTFail("timed out waiting for deferred teardown") }
             // Pump the main queue so the deferred-teardown timer can fire;
             // synchronous XCTests execute on the main thread.
             RunLoop.main.run(until: Date().addingTimeInterval(0.005))
         }
     }
 
-    private var contractSourceURL: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Airwave/AudioPlatformClient.swift")
-    }
+
 }
 
-private final class PassthroughProcessor: StereoAudioProcessing {
+final class RecordingProcessor: StereoAudioProcessing {
     var cleanupCount = 0
-    func process(
-        inputChannels: UnsafePointer<UnsafePointer<Float>?>, inputChannelCount: Int,
-        outputLeft: UnsafeMutablePointer<Float>, outputRight: UnsafeMutablePointer<Float>, frameCount: Int
-    ) {}
     func cleanupAfterIOStopped() { cleanupCount += 1 }
-}
-
-private final class RecordingProcessor: StereoAudioProcessing {
     var callCount = 0
     func process(
         inputChannels: UnsafePointer<UnsafePointer<Float>?>, inputChannelCount: Int,
@@ -578,7 +501,7 @@ private final class RecordingProcessor: StereoAudioProcessing {
     ) { callCount += 1 }
 }
 
-private final class RecordingAudioPlatformClient: AudioPlatformClient {
+final class RecordingAudioPlatformClient: AudioPlatformClient {
     enum Resource: Hashable { case tap, aggregate, io }
     enum FailurePoint {
         case defaultOutput, resolveOwnProcess, createTap, tapFormat
@@ -586,22 +509,25 @@ private final class RecordingAudioPlatformClient: AudioPlatformClient {
     }
 
     let process = AudioProcessHandle(value: 10)
-    let tap = AudioTapHandle(value: 20)
-    let aggregate = PrivateAggregateHandle(value: 30)
-    let io = AudioIOHandle(value: 40)
-    var output = OutputDeviceDescriptor(
-        id: .init(1), uid: "builtin", name: "Built-in Output", transport: "built-in",
-        channelLabels: nil, outputChannelCount: 2, nominalSampleRate: 48_000,
-        isVirtual: false, isAggregate: false
-    )
+    var tapCreationCount: Int { tapRequests.count }
+    var aggregateCreationCount: Int { events.filter { $0.hasPrefix("createAggregate:") }.count }
+    var destroyTapCount: Int { events.filter { $0 == "destroyTap" }.count }
+    var destroyAggregateCount: Int { events.filter { $0 == "destroyAggregate" }.count }
+    var output = profileDevice(id: 1, uid: "builtin", name: "Built-in Output", transport: "built-in")
+    init(device: OutputDeviceDescriptor? = nil) { if let device { output = device } }
+
+    func pipeline(processor: RecordingProcessor = RecordingProcessor()) -> AudioPipeline {
+        AudioPipeline(platform: self, processor: processor)
+    }
+
     var failurePoint: FailurePoint?
     var teardownFailuresRemaining: [String: Int] = [:]
     var events: [String] = []
     var tapRequests: [GlobalStereoTapRequest] = []
     private(set) var createdAggregateRouting: ResolvedOutputRouting?
     private(set) var createdIORouting: ResolvedOutputRouting?
-    var tapStreamFormat = AudioStreamFormat.stereo(sampleRate: 48_000)
-    var aggregateStreamFormat = AudioStreamFormat.stereo(sampleRate: 48_000)
+    var tapStreamFormat: AudioStreamFormat?
+    var aggregateStreamFormat: AudioStreamFormat?
     private(set) var liveResources: Set<Resource> = []
     private(set) var verificationHandler: AudioCaptureVerificationHandler?
     private(set) var ioCallback: AudioIOCallback?
@@ -614,18 +540,24 @@ private final class RecordingAudioPlatformClient: AudioPlatformClient {
         if failurePoint == .defaultOutput { throw AudioRuntimeError.noOutputDevice }
         return output
     }
-    func observeDefaultOutput(_ handler: @escaping DefaultOutputChangeHandler) throws {}
-    func stopObservingDefaultOutput() {}
+    private var outputHandler: DefaultOutputChangeHandler?
+    func observeDefaultOutput(_ handler: @escaping DefaultOutputChangeHandler) throws { outputHandler = handler }
+    func stopObservingDefaultOutput() { outputHandler = nil }
+    func emit(_ device: OutputDeviceDescriptor?) {
+        if let device { output = device }
+        outputHandler?(device)
+    }
     func resolveOwnProcess() throws -> AudioProcessHandle {
         events.append("resolveOwnProcess")
         if failurePoint == .resolveOwnProcess { throw AudioRuntimeError.tapCreationFailed("process") }
         return process
     }
     func createGlobalStereoTap(_ request: GlobalStereoTapRequest) throws -> AudioTapHandle {
-        events.append("createTap"); tapRequests.append(request)
+        events.append("createTap")
+        tapRequests.append(request)
         if failurePoint == .createTap { throw AudioRuntimeError.tapCreationFailed("test") }
         liveResources.insert(.tap)
-        return tap
+        return AudioTapHandle(value: UInt64(tapCreationCount))
     }
     func destroyTap(_ tap: AudioTapHandle) throws { try teardown("destroyTap") }
     func createPrivateAggregate(tap: AudioTapHandle, routing: ResolvedOutputRouting) throws -> PrivateAggregateHandle {
@@ -633,23 +565,21 @@ private final class RecordingAudioPlatformClient: AudioPlatformClient {
         if failurePoint == .createAggregate { throw AudioRuntimeError.aggregateCreationFailed("test") }
         liveResources.insert(.aggregate)
         createdAggregateRouting = routing
-        return aggregate
+        return PrivateAggregateHandle(value: UInt64(aggregateCreationCount))
     }
     func destroyPrivateAggregate(_ aggregate: PrivateAggregateHandle) throws { try teardown("destroyAggregate") }
     func streamFormat(for tap: AudioTapHandle) throws -> AudioStreamFormat {
         events.append("tapFormat")
         if failurePoint == .tapFormat { throw AudioRuntimeError.deviceLost }
-        return tapStreamFormat
+        return tapStreamFormat ?? .stereo(sampleRate: output.nominalSampleRate)
     }
     func streamFormat(for aggregate: PrivateAggregateHandle) throws -> AudioStreamFormat {
         events.append("aggregateFormat")
         if failurePoint == .aggregateFormat { throw AudioRuntimeError.deviceLost }
-        return aggregateStreamFormat
+        return aggregateStreamFormat ?? .stereo(sampleRate: output.nominalSampleRate)
     }
     func createIO(
-        aggregate: PrivateAggregateHandle,
-        routing: ResolvedOutputRouting,
-        callback: @escaping AudioIOCallback,
+        aggregate: PrivateAggregateHandle, routing: ResolvedOutputRouting, callback: @escaping AudioIOCallback,
         verificationHandler: @escaping AudioCaptureVerificationHandler
     ) throws -> AudioIOHandle {
         events.append("createIO")
@@ -659,7 +589,7 @@ private final class RecordingAudioPlatformClient: AudioPlatformClient {
         createdIORouting = routing
         self.ioCallback = callback
         self.verificationHandler = verificationHandler
-        return io
+        return AudioIOHandle(value: UInt64(aggregateCreationCount))
     }
     func startIO(_ io: AudioIOHandle) throws {
         events.append("startIO")
@@ -677,8 +607,7 @@ private final class RecordingAudioPlatformClient: AudioPlatformClient {
             throw AudioRuntimeError.cleanupFailed(event)
         }
         switch event {
-        case "stopIO":
-            ioIsStarted = false
+        case "stopIO": ioIsStarted = false
         case "destroyIO":
             precondition(!ioIsStarted)
             liveResources.remove(.io)
@@ -688,16 +617,14 @@ private final class RecordingAudioPlatformClient: AudioPlatformClient {
         case "destroyTap":
             precondition(!liveResources.contains(.aggregate))
             liveResources.remove(.tap)
-        default:
-            break
+        default: break
         }
     }
 }
 
-private func resolvedRoute(
-    for output: OutputDeviceDescriptor,
-    channels: StereoOutputChannels? = nil
-) -> ResolvedOutputRouting {
+private func resolvedRoute(for output: OutputDeviceDescriptor, channels: StereoOutputChannels? = nil)
+    -> ResolvedOutputRouting
+{
     guard case .resolved(let route) = OutputRoutingResolver.resolve(output: output, channels: channels) else {
         preconditionFailure("Test output must resolve to a route")
     }

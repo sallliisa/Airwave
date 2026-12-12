@@ -4,14 +4,7 @@ import XCTest
 
 final class HRIRChannelMapTests: XCTestCase {
     private let standardSpeakers: [(speaker: VirtualSpeaker, left: Int, right: Int)] = [
-        (.FL, 0, 1),
-        (.FR, 1, 0),
-        (.FC, 6, 6),
-        (.LFE, 6, 6),
-        (.SL, 2, 3),
-        (.SR, 3, 2),
-        (.BL, 4, 5),
-        (.BR, 5, 4),
+        (.FL, 0, 1), (.FR, 1, 0), (.FC, 6, 6), (.LFE, 6, 6), (.SL, 2, 3), (.SR, 3, 2), (.BL, 4, 5), (.BR, 5, 4),
     ]
 
     func testHeSuViSevenChannelMapsAllStandardSpeakers() {
@@ -31,10 +24,7 @@ final class HRIRChannelMapTests: XCTestCase {
         let speakers: [VirtualSpeaker] = [.SR, .FC, .FL, .BL]
         let map = HRIRChannelMap.hesuvi7Channel(speakers: speakers)
         let expected: [(speaker: VirtualSpeaker, left: Int, right: Int)] = [
-            (.SR, 3, 2),
-            (.FC, 6, 6),
-            (.FL, 0, 1),
-            (.BL, 4, 5),
+            (.SR, 3, 2), (.FC, 6, 6), (.FL, 0, 1), (.BL, 4, 5),
         ]
 
         for (speaker, expectedLeft, expectedRight) in expected {
@@ -60,13 +50,7 @@ final class HRIRChannelMapTests: XCTestCase {
     func testHeSuViFourteenChannelMappingContractRemainsUnchanged() {
         let map = HRIRChannelMap.hesuvi14Channel(speakers: standardSpeakers.map { $0.speaker })
         let expected: [(speaker: VirtualSpeaker, left: Int, right: Int)] = [
-            (.FL, 0, 1),
-            (.FR, 8, 7),
-            (.FC, 6, 13),
-            (.LFE, 6, 13),
-            (.SL, 2, 3),
-            (.SR, 10, 9),
-            (.BL, 4, 5),
+            (.FL, 0, 1), (.FR, 8, 7), (.FC, 6, 13), (.LFE, 6, 13), (.SL, 2, 3), (.SR, 10, 9), (.BL, 4, 5),
             (.BR, 12, 11),
         ]
 
@@ -84,30 +68,21 @@ final class HRIRChannelMapTests: XCTestCase {
 final class InputLayoutResolutionTests: XCTestCase {
     func testDetectEightChannelsYieldsStandardSevenOneOrder() {
         // Order is a contract: it is the fallback mapping for unlabeled devices.
-        XCTAssertEqual(
-            InputLayout.detect(channelCount: 8).channels,
-            [.FL, .FR, .FC, .LFE, .BL, .BR, .SL, .SR]
-        )
+        XCTAssertEqual(InputLayout.detect(channelCount: 8).channels, [.FL, .FR, .FC, .LFE, .BL, .BR, .SL, .SR])
     }
 
     func testLabeledSevenOneDeviceResolvesInLabelOrder() {
         // Raw kAudioChannelLabel values: L, R, C, LFE, Rls, Rrs, Lrs, Rrs.
         let labels: [UInt32] = [1, 2, 3, 4, 10, 11, 10, 11]
         let layout = InputLayoutResolver.layout(channelLabels: labels, channelCount: 8)
-        XCTAssertEqual(
-            layout.channels,
-            [.FL, .FR, .FC, .LFE, .BL, .BR, .BL, .BR]
-        )
+        XCTAssertEqual(layout.channels, [.FL, .FR, .FC, .LFE, .BL, .BR, .BL, .BR])
         XCTAssertEqual(layout.name, "Device layout")
     }
 
     func testLabeledFiveOneDeviceResolvesInLabelOrder() {
         let labels: [UInt32] = [3, 1, 2, 4, 10, 11]
         let layout = InputLayoutResolver.layout(channelLabels: labels, channelCount: 6)
-        XCTAssertEqual(
-            layout.channels,
-            [.FC, .FL, .FR, .LFE, .BL, .BR]
-        )
+        XCTAssertEqual(layout.channels, [.FC, .FL, .FR, .LFE, .BL, .BR])
     }
 
     func testUnknownLabelFallsBackToCountDetection() {
@@ -117,10 +92,7 @@ final class InputLayoutResolutionTests: XCTestCase {
             return XCTFail("unknown label must stay unsupported, not mono fold-down")
         }
         let layout = InputLayoutResolver.layout(channelLabels: labels, channelCount: 3)
-        XCTAssertEqual(
-            layout.channels,
-            [.custom("Ch0"), .custom("Ch1"), .custom("Ch2")]
-        )
+        XCTAssertEqual(layout.channels, [.custom("Ch0"), .custom("Ch1"), .custom("Ch2")])
     }
 
     func testAllUnknownOrUnusedStereoLabelsFallBackToStereo() {
@@ -132,23 +104,14 @@ final class InputLayoutResolutionTests: XCTestCase {
         for labels in [[UInt32]([0xFFFF_FFFF, 0xFFFF_FFFF]), [UInt32]([0, 0])] {
             let resolved = InputLayoutResolver.resolve(channelLabels: labels, channelCount: 2)
             XCTAssertEqual(resolved, .supported(.stereo), "labels \(labels) must fall back to stereo")
-            XCTAssertEqual(
-                InputLayoutResolver.layout(channelLabels: labels, channelCount: 2).channels,
-                [.FL, .FR]
-            )
-            let descriptor = OutputDeviceDescriptor(
-                id: .init(44), uid: "builtin-stereo", name: "Built-in", transport: "Built-in",
-                channelLabels: labels, outputChannelCount: 2, nominalSampleRate: 48_000,
-                isVirtual: false, isAggregate: false
-            )
+            XCTAssertEqual(InputLayoutResolver.layout(channelLabels: labels, channelCount: 2).channels, [.FL, .FR])
+            let descriptor = profileDevice(
+                id: 44, uid: "builtin-stereo", name: "Built-in", transport: "Built-in", channelLabels: labels)
             XCTAssertTrue(descriptor.isSupportedProfileOutput)
             XCTAssertNil(descriptor.unsupportedProfileReason)
         }
-        let mixed = OutputDeviceDescriptor(
-            id: .init(43), uid: "mixed", name: "Mixed", transport: "Built-in",
-            channelLabels: [1, 0xFFFF_FFFF], outputChannelCount: 2, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let mixed = profileDevice(id: 43, uid: "mixed", name: "Mixed", transport: "Built-in",
+                                  channelLabels: [1, 0xFFFF_FFFF])
         XCTAssertFalse(mixed.isSupportedProfileOutput)
         XCTAssertNotNil(mixed.unsupportedProfileReason)
     }
@@ -173,31 +136,21 @@ final class InputLayoutResolutionTests: XCTestCase {
             return XCTFail("matrix quad duplicates FL/FR counts; must stay unsupported")
         }
         let mono = InputLayoutResolver.resolve(channelLabels: [42, 42], channelCount: 2)
-        guard case .supported(let monoLayout) = mono else {
-            return XCTFail("dual-mono labels must stay supported")
-        }
+        guard case .supported(let monoLayout) = mono else { return XCTFail("dual-mono labels must stay supported") }
         XCTAssertEqual(monoLayout.channels, [.FC, .FC])
     }
 
     func testLabelCountMismatchIsUnsupportedBeforePipelineAcquisition() {
         let labels: [UInt32] = [1, 2]
         let resolved = InputLayoutResolver.resolve(channelLabels: labels, channelCount: 8)
-        guard case .unsupported = resolved else {
-            return XCTFail("wrong-length labels must stay unsupported")
-        }
+        guard case .unsupported = resolved else { return XCTFail("wrong-length labels must stay unsupported") }
         let layout = InputLayoutResolver.layout(channelLabels: labels, channelCount: 8)
-        XCTAssertEqual(
-            layout.channels,
-            [.FL, .FR, .FC, .LFE, .BL, .BR, .SL, .SR]
-        )
+        XCTAssertEqual(layout.channels, [.FL, .FR, .FC, .LFE, .BL, .BR, .SL, .SR])
     }
 
     func testNilLabelsFallBackToCountDetection() {
         let layout = InputLayoutResolver.layout(channelLabels: nil, channelCount: 6)
-        XCTAssertEqual(
-            layout.channels,
-            [.FL, .FR, .FC, .LFE, .BL, .BR]
-        )
+        XCTAssertEqual(layout.channels, [.FL, .FR, .FC, .LFE, .BL, .BR])
     }
 
     func testStereoDeviceKeepsStereoLayout() {
@@ -225,39 +178,23 @@ final class InputLayoutResolutionTests: XCTestCase {
     }
 
     func testDuplicateStereoPairDescriptorIsUnsupportedAtAllConsumers() {
-        let output = OutputDeviceDescriptor(
-            id: .init(38), uid: "dual-stereo", name: "Dual Stereo", transport: "USB",
-            channelLabels: [1, 2, 1, 2], outputChannelCount: 4, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let output = profileDevice(id: 38, uid: "dual-stereo", name: "Dual Stereo", transport: "USB", channels: 4,
+                                   channelLabels: [1, 2, 1, 2])
         XCTAssertFalse(output.isSupportedProfileOutput)
         XCTAssertNotNil(output.unsupportedProfileReason)
     }
 
     func testDecisionTableCoversAbsentValidUnknownDuplicateWrongLength() {
         // 2ch absent/unlabeled stays supported stereo.
-        XCTAssertEqual(
-            InputLayoutResolver.resolve(channelLabels: nil, channelCount: 2),
-            .supported(.stereo)
-        )
+        XCTAssertEqual(InputLayoutResolver.resolve(channelLabels: nil, channelCount: 2), .supported(.stereo))
         // 4ch valid distinct labels resolve to device order.
         XCTAssertEqual(
             InputLayoutResolver.resolve(channelLabels: [1, 2, 5, 6], channelCount: 4),
-            .supported(InputLayout(channels: [.FL, .FR, .SL, .SR], name: "Device layout"))
-        )
+            .supported(InputLayout(channels: [.FL, .FR, .SL, .SR], name: "Device layout")))
         // 6/8/12 unlabeled keep the standard fallback orders.
-        XCTAssertEqual(
-            InputLayoutResolver.resolve(channelLabels: nil, channelCount: 6),
-            .supported(.surround51)
-        )
-        XCTAssertEqual(
-            InputLayoutResolver.resolve(channelLabels: nil, channelCount: 8),
-            .supported(.surround71)
-        )
-        XCTAssertEqual(
-            InputLayoutResolver.resolve(channelLabels: nil, channelCount: 12),
-            .supported(.atmos714)
-        )
+        XCTAssertEqual(InputLayoutResolver.resolve(channelLabels: nil, channelCount: 6), .supported(.surround51))
+        XCTAssertEqual(InputLayoutResolver.resolve(channelLabels: nil, channelCount: 8), .supported(.surround71))
+        XCTAssertEqual(InputLayoutResolver.resolve(channelLabels: nil, channelCount: 12), .supported(.atmos714))
         // 16ch unlabeled stays supported through count detection.
         guard case .supported = InputLayoutResolver.resolve(channelLabels: nil, channelCount: 16) else {
             return XCTFail("unlabeled 16ch must stay supported")
@@ -278,16 +215,10 @@ final class InputLayoutResolutionTests: XCTestCase {
     }
 
     func testSameDescriptorYieldsSameDecisionAtAllConsumers() {
-        let supported = OutputDeviceDescriptor(
-            id: .init(41), uid: "avr", name: "AVR", transport: "HDMI",
-            channelLabels: [1, 2, 3, 4, 5, 6], outputChannelCount: 6, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
-        let rejected = OutputDeviceDescriptor(
-            id: .init(42), uid: "odd", name: "Odd", transport: "USB",
-            channelLabels: [1, 2, 999], outputChannelCount: 3, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let supported = profileDevice(id: 41, uid: "avr", name: "AVR", transport: "HDMI", channels: 6,
+                                      channelLabels: [1, 2, 3, 4, 5, 6])
+        let rejected = profileDevice(id: 42, uid: "odd", name: "Odd", transport: "USB", channels: 3,
+                                     channelLabels: [1, 2, 999])
         // Discovery, persistence, and runtime share isSupportedProfileOutput
         // and InputLayoutResolver.resolve; assert both objects agree here.
         XCTAssertTrue(supported.isSupportedProfileOutput)
@@ -333,30 +264,22 @@ final class InputLayoutResolutionTests: XCTestCase {
         let empty: [AudioChannelDescription] = []
         let emptyResult = empty.withUnsafeBufferPointer { pointer in
             CoreAudioPlatformClient.NativeChannelLayoutReader.labelsFromDescriptions(
-                count: 0,
-                descriptions: pointer.baseAddress!,
-                capacityBytes: 0
-            )
+                count: 0, descriptions: pointer.baseAddress!, capacityBytes: 0)
         }
         XCTAssertNil(emptyResult)
         let over = [AudioChannelDescription](
-            repeating: AudioChannelDescription(mChannelLabel: 1, mChannelFlags: .init(rawValue: 0), mCoordinates: (0, 0, 0)),
-            count: 1
-        )
+            repeating: AudioChannelDescription(
+                mChannelLabel: 1, mChannelFlags: .init(rawValue: 0), mCoordinates: (0, 0, 0)), count: 1)
         let overResult = over.withUnsafeBufferPointer { pointer in
             CoreAudioPlatformClient.NativeChannelLayoutReader.labelsFromDescriptions(
-                count: 2,
-                descriptions: pointer.baseAddress!,
-                capacityBytes: MemoryLayout<AudioChannelDescription>.stride
-            )
+                count: 2, descriptions: pointer.baseAddress!,
+                capacityBytes: MemoryLayout<AudioChannelDescription>.stride)
         }
         XCTAssertNil(overResult)
         let hugeResult = over.withUnsafeBufferPointer { pointer in
             CoreAudioPlatformClient.NativeChannelLayoutReader.labelsFromDescriptions(
-                count: 65,
-                descriptions: pointer.baseAddress!,
-                capacityBytes: 65 * MemoryLayout<AudioChannelDescription>.stride
-            )
+                count: 65, descriptions: pointer.baseAddress!,
+                capacityBytes: 65 * MemoryLayout<AudioChannelDescription>.stride)
         }
         XCTAssertNil(hugeResult)
     }
@@ -404,32 +327,18 @@ final class InputLayoutResolutionTests: XCTestCase {
         XCTAssertEqual(StereoDownmixGains.gains(for: .custom("Ch7")).right, 0.354, accuracy: 1e-6)
     }
 
+    private func downmix(_ left: [Float], _ right: [Float], as speakers: [VirtualSpeaker]) -> StereoSamples {
+        withStereoInputs(left, right) { inputs, l, r in
+            let channels = inputs + Array(repeating: nil, count: speakers.count - inputs.count)
+            StereoDownmixGains.downmix(inputChannels: channels, inputChannelCount: channels.count, inputOffset: 0,
+                                       inputSpeakers: speakers, outputLeft: l, outputRight: r, frameCount: left.count)
+        }
+    }
+
     func testStereoDownmixOperationKeepsPlainStereoByteExact() {
         let left = [Float(1).nextDown, 0.5]
         let right = [Float(2).nextUp, -0.25]
-        var outputLeft = [Float](repeating: .nan, count: left.count)
-        var outputRight = [Float](repeating: .nan, count: right.count)
-
-        left.withUnsafeBufferPointer { leftPointer in
-            right.withUnsafeBufferPointer { rightPointer in
-                let channels: [UnsafePointer<Float>?] = [leftPointer.baseAddress!, rightPointer.baseAddress!]
-                channels.withUnsafeBufferPointer { channelPointers in
-                    outputLeft.withUnsafeMutableBufferPointer { leftOutput in
-                        outputRight.withUnsafeMutableBufferPointer { rightOutput in
-                            StereoDownmixGains.downmix(
-                                inputChannels: channelPointers.baseAddress!,
-                                inputChannelCount: 2,
-                                inputOffset: 0,
-                                inputSpeakers: [.FL, .FR],
-                                outputLeft: leftOutput.baseAddress!,
-                                outputRight: rightOutput.baseAddress!,
-                                frameCount: left.count
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        let (outputLeft, outputRight) = downmix(left, right, as: [.FL, .FR])
 
         XCTAssertEqual(outputLeft, left)
         XCTAssertEqual(outputRight, right)
@@ -443,21 +352,9 @@ final class InputLayoutResolutionTests: XCTestCase {
         input.withUnsafeMutableBufferPointer { inputBuffer in
             let base = UnsafePointer(inputBuffer.baseAddress!)
             let channels: [UnsafePointer<Float>?] = (0..<6).map { base.advanced(by: $0 * frames) }
-            channels.withUnsafeBufferPointer { channelPointers in
-                outputLeft.withUnsafeMutableBufferPointer { leftOutput in
-                    outputRight.withUnsafeMutableBufferPointer { rightOutput in
-                        StereoDownmixGains.downmix(
-                            inputChannels: channelPointers.baseAddress!,
-                            inputChannelCount: 6,
-                            inputOffset: 0,
-                            inputSpeakers: [.FL, .FR, .FC, .LFE, .BL, .BR],
-                            outputLeft: leftOutput.baseAddress!,
-                            outputRight: rightOutput.baseAddress!,
-                            frameCount: frames
-                        )
-                    }
-                }
-            }
+            StereoDownmixGains.downmix(inputChannels: channels, inputChannelCount: channels.count, inputOffset: 0,
+                                       inputSpeakers: [.FL, .FR, .FC, .LFE, .BL, .BR],
+                                       outputLeft: &outputLeft, outputRight: &outputRight, frameCount: frames)
         }
 
         for (actual, expected) in zip(outputLeft, [Float(1.914), 1.914]) {
@@ -471,28 +368,7 @@ final class InputLayoutResolutionTests: XCTestCase {
     func testStereoDownmixOperationTreatsNilChannelsAsSilence() {
         let left = [Float(1), 2]
         let right = [Float(3), 4]
-        var outputLeft = [Float](repeating: 9, count: left.count)
-        var outputRight = [Float](repeating: 9, count: right.count)
-        left.withUnsafeBufferPointer { leftPointer in
-            right.withUnsafeBufferPointer { rightPointer in
-                let channels: [UnsafePointer<Float>?] = [leftPointer.baseAddress!, rightPointer.baseAddress!, nil]
-                channels.withUnsafeBufferPointer { channelPointers in
-                    outputLeft.withUnsafeMutableBufferPointer { leftOutput in
-                        outputRight.withUnsafeMutableBufferPointer { rightOutput in
-                            StereoDownmixGains.downmix(
-                                inputChannels: channelPointers.baseAddress!,
-                                inputChannelCount: 3,
-                                inputOffset: 0,
-                                inputSpeakers: [.FL, .FR, .FC],
-                                outputLeft: leftOutput.baseAddress!,
-                                outputRight: rightOutput.baseAddress!,
-                                frameCount: left.count
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        let (outputLeft, outputRight) = downmix(left, right, as: [.FL, .FR, .FC])
 
         for (actual, expected) in zip(outputLeft, [Float(0.707), 1.414]) {
             XCTAssertEqual(actual, expected, accuracy: 1e-4)
@@ -507,28 +383,7 @@ final class InputLayoutResolutionTests: XCTestCase {
         // right speaker (0.707 right) and right input is the left speaker.
         let leftInput = [Float(1), 2]
         let rightInput = [Float(4), 8]
-        var outputLeft = [Float](repeating: .nan, count: 2)
-        var outputRight = [Float](repeating: .nan, count: 2)
-        leftInput.withUnsafeBufferPointer { leftPointer in
-            rightInput.withUnsafeBufferPointer { rightPointer in
-                let channels: [UnsafePointer<Float>?] = [leftPointer.baseAddress!, rightPointer.baseAddress!]
-                channels.withUnsafeBufferPointer { channelPointers in
-                    outputLeft.withUnsafeMutableBufferPointer { leftOutput in
-                        outputRight.withUnsafeMutableBufferPointer { rightOutput in
-                            StereoDownmixGains.downmix(
-                                inputChannels: channelPointers.baseAddress!,
-                                inputChannelCount: 2,
-                                inputOffset: 0,
-                                inputSpeakers: [.FR, .FL],
-                                outputLeft: leftOutput.baseAddress!,
-                                outputRight: rightOutput.baseAddress!,
-                                frameCount: 2
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        let (outputLeft, outputRight) = downmix(leftInput, rightInput, as: [.FR, .FL])
 
         let gain = Float(0.707)
         XCTAssertEqual(outputLeft[0], 4 * gain, accuracy: 1e-4)
@@ -541,28 +396,7 @@ final class InputLayoutResolutionTests: XCTestCase {
         // [.FL, .FC]: left keeps the FL gain, right input folds center.
         let first = [Float(2), 4]
         let second = [Float(8), 16]
-        var outputLeft = [Float](repeating: .nan, count: 2)
-        var outputRight = [Float](repeating: .nan, count: 2)
-        first.withUnsafeBufferPointer { firstPointer in
-            second.withUnsafeBufferPointer { secondPointer in
-                let channels: [UnsafePointer<Float>?] = [firstPointer.baseAddress!, secondPointer.baseAddress!]
-                channels.withUnsafeBufferPointer { channelPointers in
-                    outputLeft.withUnsafeMutableBufferPointer { leftOutput in
-                        outputRight.withUnsafeMutableBufferPointer { rightOutput in
-                            StereoDownmixGains.downmix(
-                                inputChannels: channelPointers.baseAddress!,
-                                inputChannelCount: 2,
-                                inputOffset: 0,
-                                inputSpeakers: [.FL, .FC],
-                                outputLeft: leftOutput.baseAddress!,
-                                outputRight: rightOutput.baseAddress!,
-                                frameCount: 2
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        let (outputLeft, outputRight) = downmix(first, second, as: [.FL, .FC])
 
         let gain = Float(0.707)
         XCTAssertEqual(outputLeft[0], 2 * gain + 8 * gain, accuracy: 1e-4)
@@ -579,64 +413,26 @@ final class InputLayoutResolutionTests: XCTestCase {
         let right = [Float(3)]
         right.withUnsafeBufferPointer { rightPointer in
             let channels: [UnsafePointer<Float>?] = [nil, rightPointer.baseAddress!]
-            channels.withUnsafeBufferPointer { channelPointers in
-                outputLeft.withUnsafeMutableBufferPointer { leftOutput in
-                    outputRight.withUnsafeMutableBufferPointer { rightOutput in
-                        StereoDownmixGains.downmix(
-                            inputChannels: channelPointers.baseAddress!,
-                            inputChannelCount: 2,
-                            inputOffset: 0,
-                            inputSpeakers: [.FL, .FR],
-                            outputLeft: leftOutput.baseAddress!,
-                            outputRight: rightOutput.baseAddress!,
-                            frameCount: frames
-                        )
-                    }
-                }
-            }
+            StereoDownmixGains.downmix(inputChannels: channels, inputChannelCount: 2, inputOffset: 0,
+                                       inputSpeakers: [.FL, .FR], outputLeft: &outputLeft,
+                                       outputRight: &outputRight, frameCount: frames)
         }
         XCTAssertEqual(outputLeft[0], 0, accuracy: 1e-6)
         XCTAssertEqual(outputRight[0], 3, accuracy: 1e-6)
 
         // Both missing: right duplicates left (which is silence here).
-        let bothMissing: [UnsafePointer<Float>?] = [nil, nil]
-        bothMissing.withUnsafeBufferPointer { channelPointers in
-            outputLeft.withUnsafeMutableBufferPointer { leftOutput in
-                outputRight.withUnsafeMutableBufferPointer { rightOutput in
-                    StereoDownmixGains.downmix(
-                        inputChannels: channelPointers.baseAddress!,
-                        inputChannelCount: 2,
-                        inputOffset: 0,
-                        inputSpeakers: [.FL, .FR],
-                        outputLeft: leftOutput.baseAddress!,
-                        outputRight: rightOutput.baseAddress!,
-                        frameCount: frames
-                    )
-                }
-            }
-        }
+        StereoDownmixGains.downmix(inputChannels: [nil, nil], inputChannelCount: 2, inputOffset: 0,
+                                   inputSpeakers: [.FL, .FR], outputLeft: &outputLeft,
+                                   outputRight: &outputRight, frameCount: frames)
         XCTAssertEqual(outputLeft[0], 0, accuracy: 1e-6)
         XCTAssertEqual(outputRight[0], 0, accuracy: 1e-6)
 
         // Zero frames: outputs stay canaries.
         var canaryLeft = [Float(11)]
         var canaryRight = [Float(13)]
-        let bothMissingAgain: [UnsafePointer<Float>?] = [nil, nil]
-        bothMissingAgain.withUnsafeBufferPointer { channelPointers in
-            canaryLeft.withUnsafeMutableBufferPointer { leftOutput in
-                canaryRight.withUnsafeMutableBufferPointer { rightOutput in
-                    StereoDownmixGains.downmix(
-                        inputChannels: channelPointers.baseAddress!,
-                        inputChannelCount: 2,
-                        inputOffset: 0,
-                        inputSpeakers: [.FL, .FR],
-                        outputLeft: leftOutput.baseAddress!,
-                        outputRight: rightOutput.baseAddress!,
-                        frameCount: 0
-                    )
-                }
-            }
-        }
+        StereoDownmixGains.downmix(inputChannels: [nil, nil], inputChannelCount: 2, inputOffset: 0,
+                                   inputSpeakers: [.FL, .FR], outputLeft: &canaryLeft,
+                                   outputRight: &canaryRight, frameCount: 0)
         XCTAssertEqual(canaryLeft, [11])
         XCTAssertEqual(canaryRight, [13])
 
@@ -647,21 +443,9 @@ final class InputLayoutResolutionTests: XCTestCase {
         var offsetRight = [Float](repeating: .nan, count: 2)
         wide.withUnsafeBufferPointer { widePointer in
             let channels: [UnsafePointer<Float>?] = [widePointer.baseAddress!, widePointer.baseAddress!]
-            channels.withUnsafeBufferPointer { channelPointers in
-                offsetLeft.withUnsafeMutableBufferPointer { leftOutput in
-                    offsetRight.withUnsafeMutableBufferPointer { rightOutput in
-                        StereoDownmixGains.downmix(
-                            inputChannels: channelPointers.baseAddress!,
-                            inputChannelCount: 2,
-                            inputOffset: 2,
-                            inputSpeakers: [.FR, .FL],
-                            outputLeft: leftOutput.baseAddress!,
-                            outputRight: rightOutput.baseAddress!,
-                            frameCount: 2
-                        )
-                    }
-                }
-            }
+            StereoDownmixGains.downmix(inputChannels: channels, inputChannelCount: 2, inputOffset: 2,
+                                       inputSpeakers: [.FR, .FL], outputLeft: &offsetLeft,
+                                       outputRight: &offsetRight, frameCount: 2)
         }
         XCTAssertEqual(offsetLeft[0], 5 * offsetGain, accuracy: 1e-4)
         XCTAssertEqual(offsetLeft[1], 9 * offsetGain, accuracy: 1e-4)

@@ -20,12 +20,12 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
     let outputChannelCount: Int
     /// Actual output AudioStream count when readable. ABL buffer count is used
     /// only as a safe transient-metadata fallback for existing descriptors.
-    let outputStreamCount: Int
+    private(set) var outputStreamCount: Int
     /// Ranges reported by the device's actual output AudioStreams. Empty means
     /// Core Audio could not provide usable stream metadata.
-    let outputStreams: [OutputStreamDescriptor]
+    private(set) var outputStreams: [OutputStreamDescriptor]
     /// Read-only Core Audio stereo preference in one-based device channels.
-    let preferredStereoChannels: StereoOutputChannels?
+    private(set) var preferredStereoChannels: StereoOutputChannels?
     let nominalSampleRate: Double
     let isVirtual: Bool
     let isAggregate: Bool
@@ -51,10 +51,7 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
         self.channelLabels = channelLabels
         self.outputChannelCount = outputChannelCount
         self.outputStreamCount = outputStreamCount
-        // Existing descriptor fixtures predate per-AudioStream metadata. Keep
-        // their explicitly single-stream shape usable in pure route tests;
-        // production passes [] when Core Audio metadata is absent and never
-        // fabricates ranges from the device's aggregate buffer count.
+        // The production reader passes [] for unavailable metadata. An omitted list denotes one full-width stream.
         self.outputStreams = outputStreams ?? (outputStreamCount == 1 && outputChannelCount > 0
             ? [OutputStreamDescriptor(streamIndex: 0, startingChannel: 1, channelCount: outputChannelCount)]
             : [])
@@ -64,25 +61,7 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
         self.isAggregate = isAggregate
     }
 
-    /// Existing pipeline-startup support policy. Device configuration uses
-    /// `isConfigurationEligible` separately until route resolution is wired
-    /// into the runtime in the following plan steps.
-    /// Layout shape comes from InputLayoutResolver.resolve: unlabeled
-    /// 2/6/8/12 use the standard fallback order, unlabeled 4 uses the generic
-    /// quad fallback (not verified identity), and other widths need a
-    /// complete usable label mapping. Duplicate explicit stereo pairs stay
-    /// unsupported (ambiguous; needs separate pair selection).
-    var isSupportedProfileOutput: Bool {
-        guard !uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !isVirtual, !isAggregate, outputStreamCount == 1,
-              (2...16).contains(outputChannelCount)
-        else { return false }
-        if case .supported = InputLayoutResolver.resolve(
-            channelLabels: channelLabels,
-            channelCount: outputChannelCount
-        ) { return true }
-        return false
-    }
+    var isSupportedProfileOutput: Bool { unsupportedProfileReason == nil }
 
     var unsupportedProfileReason: String? {
         if uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -106,16 +85,8 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
         return nil
     }
 
-    /// Device inventory and output configuration intentionally have a wider
-    /// eligibility boundary than pipeline startup. Ambiguous speaker labels
-    /// do not prevent a user from assigning physical stereo destinations;
-    /// route resolution still decides whether the capture feed is safe.
-    var isConfigurationEligible: Bool {
-        !uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !isVirtual
-            && !isAggregate
-            && (2...16).contains(outputChannelCount)
-    }
+    // A configurable destination can still require explicit channel selection.
+    var isConfigurationEligible: Bool { configurationEligibilityReason == nil }
 
     var configurationEligibilityReason: String? {
         if uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -136,27 +107,13 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
     func retainingMissingRoutingMetadata(from previous: Self) -> Self {
         guard uid == previous.uid,
               outputChannelCount == previous.outputChannelCount else { return self }
-        let missingStreams = outputStreams.isEmpty
-        let streams = missingStreams ? previous.outputStreams : outputStreams
-        let streamCount = missingStreams ? previous.outputStreamCount : outputStreamCount
-        let preferred = preferredStereoChannels ?? previous.preferredStereoChannels
-        guard streams != outputStreams
-                || streamCount != outputStreamCount
-                || preferred != preferredStereoChannels else { return self }
-        return Self(
-            id: id,
-            uid: uid,
-            name: name,
-            transport: transport,
-            channelLabels: channelLabels,
-            outputChannelCount: outputChannelCount,
-            nominalSampleRate: nominalSampleRate,
-            isVirtual: isVirtual,
-            isAggregate: isAggregate,
-            outputStreamCount: streamCount,
-            outputStreams: streams,
-            preferredStereoChannels: preferred
-        )
+        var result = self
+        if outputStreams.isEmpty {
+            result.outputStreams = previous.outputStreams
+            result.outputStreamCount = previous.outputStreamCount
+        }
+        result.preferredStereoChannels = preferredStereoChannels ?? previous.preferredStereoChannels
+        return result
     }
 }
 
@@ -184,7 +141,7 @@ nonisolated struct AudioStreamFormat: Equatable, Sendable {
     let isInterleaved: Bool
 
     static func stereo(sampleRate: Double) -> Self {
-        Self(sampleRate: sampleRate, channelCount: 2, sampleType: .float32, isInterleaved: false)
+        capturing(channels: 2, sampleRate: sampleRate)
     }
 
     /// Expected capture format for a device stream of the given width.
@@ -197,11 +154,8 @@ nonisolated struct AudioStreamFormat: Equatable, Sendable {
     /// Width follows the tapped device stream; the binaural output stays stereo.
     func isFloat32CaptureCompatible(with expected: Self) -> Bool {
         (1...16).contains(channelCount)
-            && (1...16).contains(expected.channelCount)
-            && channelCount == expected.channelCount
-            && sampleType == .float32
-            && expected.sampleType == .float32
-            && AudioSampleRateCompatibility.matches(sampleRate, with: expected.sampleRate)
+            && sampleType == .float32 && expected.sampleType == .float32
+            && matchesChannelCountAndSampleRate(of: expected)
     }
 
     /// Match the physical aggregate output independently from the narrower
@@ -336,13 +290,9 @@ nonisolated enum AUHALChannelMapBuilder {
     ) throws -> Int {
         guard (1...16).contains(tapNativeWidth),
               physicalInputStreamChannelCounts.count <= 64,
-              aggregateInputStreamChannelCounts.count <= 65,
               physicalInputStreamChannelCounts.allSatisfy({ $0 >= 0 }),
-              aggregateInputStreamChannelCounts.allSatisfy({ $0 >= 0 }),
-              aggregateInputStreamChannelCounts.count == physicalInputStreamChannelCounts.count + 1,
-              Array(aggregateInputStreamChannelCounts.prefix(physicalInputStreamChannelCounts.count))
-                == physicalInputStreamChannelCounts,
-              aggregateInputStreamChannelCounts.last == tapNativeWidth else {
+              aggregateInputStreamChannelCounts.last == tapNativeWidth,
+              aggregateInputStreamChannelCounts.dropLast().elementsEqual(physicalInputStreamChannelCounts) else {
             throw AUHALChannelMapError.aggregateInputDoesNotEndWithTap
         }
         var offset = 0
@@ -388,16 +338,8 @@ nonisolated struct CaptureSignalPolicy: Equatable, Sendable {
     private var observedFrames = 0
     private var activeFrames = 0
 
-    /// Observe one channel. Returns whether a complete window has accepted
-    /// a signal; the result latches, so later calls keep returning true.
-    /// The one-shot event itself lives in the caller (see
-    /// `CoreAudioIOVerificationState`).
-    mutating func observe(
-        channel: UnsafePointer<Float>,
-        frameCount: Int
-    ) -> Bool {
-        guard !detected else { return true }
-        guard frameCount > 0 else { return false }
+    mutating func observe(channel: UnsafePointer<Float>, frameCount: Int) -> Bool {
+        guard !detected, frameCount > 0 else { return detected }
         for index in 0..<frameCount {
             let sample = channel[index]
             observeSample(active: sample.isFinite && abs(sample) >= Self.sampleThreshold)
@@ -406,22 +348,21 @@ nonisolated struct CaptureSignalPolicy: Equatable, Sendable {
         return false
     }
 
-    /// Advance this channel through an unobserved gap with inactive frames,
-    /// so a partial window never bridges the gap as if it were continuous.
-    /// A gap can still complete a pending window when earlier frames in
-    /// that same window already qualify it.
+    // Only the current partial window can qualify during a run of silence.
     mutating func observeMissing(frameCount: Int) -> Bool {
-        guard !detected else { return true }
-        guard frameCount > 0 else { return false }
-        for _ in 0..<frameCount {
-            observeSample(active: false)
-            if detected { return true }
+        guard !detected, frameCount > 0 else { return detected }
+        let remaining = Self.windowFrames - observedFrames
+        if frameCount < remaining {
+            observedFrames += frameCount
+        } else {
+            detected = activeFrames >= Self.minimumActiveFrames
+            observedFrames = detected ? 0 : (frameCount - remaining) % Self.windowFrames
+            activeFrames = 0
         }
-        return false
+        return detected
     }
 
     private mutating func observeSample(active: Bool) {
-        guard !detected else { return }
         if active { activeFrames += 1 }
         observedFrames += 1
         guard observedFrames >= Self.windowFrames else { return }
@@ -484,7 +425,7 @@ nonisolated protocol OutputDeviceDiscovering: AnyObject {
     func stopObservingAvailableOutputs()
 }
 
-extension OutputDeviceDescriptor {
+nonisolated extension OutputDeviceDescriptor {
     /// Processing and route changes for the same device. Identity
     /// (id/uid/name/transport) is excluded.
     func hasProcessingFormatChange(from other: Self) -> Bool {

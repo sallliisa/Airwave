@@ -3,12 +3,7 @@ import Combine
 import OSLog
 import ServiceManagement
 
-enum ShellPage: Equatable {
-    case setup
-    case effects
-    case mixer
-    case settings
-}
+enum ShellPage: Equatable { case setup, effects, mixer, settings }
 
 @MainActor
 protocol HostLoginItem: AnyObject {
@@ -23,8 +18,8 @@ extension SMAppService: HostLoginItem {}
 final class ShellModel: ObservableObject {
     @Published var page: ShellPage
     @Published private(set) var setupCompleted: Bool
-    @Published var setupCheckpoint: String {
-        didSet { defaults.set(setupCheckpoint, forKey: Self.setupCheckpointKey) }
+    @Published var setupCheckpoint: HostSetupStep {
+        didSet { defaults.set(setupCheckpoint.rawValue, forKey: Self.setupCheckpointKey) }
     }
     @Published private(set) var showsMenuBar: Bool
     @Published private(set) var launchesAtLogin = false
@@ -47,8 +42,7 @@ final class ShellModel: ObservableObject {
             : defaults.bool(forKey: Self.setupCompletedKey)
         setupCompleted = complete
         page = complete ? .effects : .setup
-        let checkpoint = defaults.string(forKey: Self.setupCheckpointKey)
-        setupCheckpoint = ["welcome", "capture", "effect", "finish"].first { $0 == checkpoint } ?? "welcome"
+        setupCheckpoint = defaults.string(forKey: Self.setupCheckpointKey).flatMap(HostSetupStep.init(rawValue:)) ?? .welcome
         showsMenuBar = defaults.object(forKey: Self.menuBarKey) as? Bool ?? !complete
         refreshLoginItem()
     }
@@ -56,7 +50,7 @@ final class ShellModel: ObservableObject {
     func showSetup() {
         if setupCompleted, page != .setup {
             setupReturnPage = page
-            setupCheckpoint = "welcome"
+            setupCheckpoint = .welcome
         }
         page = .setup
     }
@@ -186,33 +180,21 @@ final class HostWindowLifecycle: NSObject {
     static let settingsID = NSUserInterfaceItemIdentifier("com.southneuhof.SystemAudioHost.settings")
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "SystemAudioHost", category: "Windows")
 
-    private enum SpaceFocus {
-        case idle
-        case leaving
-        case away
-    }
-
-    private weak var departingWindow: NSWindow?
-    private var focus = SpaceFocus.idle
-    private var focusTimeout: Task<Void, Never>?
+    private let focus = WindowFocus()
 
     func start() {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: nil)
         center.addObserver(self, selector: #selector(windowMiniaturized(_:)), name: NSWindow.didMiniaturizeNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self,
-            selector: #selector(activeSpaceChanged),
-            name: NSWorkspace.activeSpaceDidChangeNotification,
-            object: nil
-        )
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activeSpaceChanged),
+                                                          name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         updateActivationPolicy()
     }
 
     func stop() {
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
-        clearSpaceFocus()
+        focus.clear()
     }
 
     static func activationPolicy(windowIsOpen: Bool) -> NSApplication.ActivationPolicy {
@@ -227,20 +209,20 @@ final class HostWindowLifecycle: NSObject {
     func front(_ window: NSWindow) {
         apply(.regular)
         if window.isMiniaturized { window.deminiaturize(nil) }
-        focusWindow(window)
+        window.takeFocus()
         Task { @MainActor [weak window] in
             await Task.yield()
             guard let window, window.isVisible, !window.isMiniaturized else { return }
-            self.focusWindow(window)
+            window.takeFocus()
         }
     }
 
     func closeMenuBarPopover() {
-        NSApp.windows.first(where: Self.isMenuBarPopover)?.close()
+        NSApp.windows.first(where: \.isMenuBarPopover)?.close()
     }
 
     func closeUserWindows() {
-        NSApp.windows.filter { Self.isUserWindow($0) || Self.isMenuBarPopover($0) }.forEach { $0.close() }
+        NSApp.windows.filter { Self.isUserWindow($0) || $0.isMenuBarPopover }.forEach { $0.close() }
         apply(.accessory)
     }
 
@@ -248,32 +230,14 @@ final class HostWindowLifecycle: NSObject {
         guard let window = NSApp.keyWindow, window.identifier == Self.settingsID, !window.isMiniaturized else {
             return
         }
-        clearSpaceFocus()
-        departingWindow = window
-        focus = .leaving
-        focusTimeout = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) }
-            catch { return }
-            guard let self, self.focus == .leaving else { return }
-            self.clearSpaceFocus()
-        }
+        focus.leaving(window)
     }
 
     @objc private func activeSpaceChanged() {
-        guard let window = departingWindow, window.isVisible, !window.isMiniaturized else {
-            clearSpaceFocus()
-            return
-        }
-        switch (focus, window.isOnActiveSpace) {
-        case (.leaving, false):
-            focus = .away
-            focusTimeout?.cancel()
-            focusTimeout = nil
-        case (.away, true):
-            clearSpaceFocus()
+        if let window = focus.returningWindow(onActiveSpace: {
+            $0.isVisible && !$0.isMiniaturized ? $0.isOnActiveSpace : nil
+        }) {
             front(window)
-        default:
-            break
         }
     }
 
@@ -286,14 +250,7 @@ final class HostWindowLifecycle: NSObject {
     }
 
     @objc private func windowMiniaturized(_ notification: Notification) {
-        if notification.object as? NSWindow === departingWindow { clearSpaceFocus() }
-    }
-
-    private func clearSpaceFocus() {
-        departingWindow = nil
-        focus = .idle
-        focusTimeout?.cancel()
-        focusTimeout = nil
+        if let window = notification.object as? NSWindow { focus.invalidate(window) }
     }
 
     private func apply(_ policy: NSApplication.ActivationPolicy) {
@@ -301,21 +258,9 @@ final class HostWindowLifecycle: NSObject {
         if !NSApp.setActivationPolicy(policy) { Self.logger.error("Could not change the activation policy") }
     }
 
-    private func focusWindow(_ window: NSWindow) {
-        NSApp.activate(ignoringOtherApps: true)
-        window.orderFrontRegardless()
-        window.makeKeyAndOrderFront(nil)
-    }
-
     private static func isUserWindow(_ window: NSWindow) -> Bool {
-        guard window.isVisible || window.isMiniaturized, !isMenuBarPopover(window) else { return false }
+        guard window.isVisible || window.isMiniaturized, !window.isMenuBarPopover else { return false }
         return window.identifier == settingsID
             || (window.canBecomeMain && window.styleMask.contains(.titled) && !window.title.isEmpty)
-    }
-
-    static func isMenuBarPopover(_ window: NSWindow) -> Bool {
-        guard window.isVisible else { return false }
-        let name = window.className.lowercased()
-        return name.contains("menubar") || name.contains("popover")
     }
 }

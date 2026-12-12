@@ -9,10 +9,6 @@ nonisolated final class EqualizerRuntimeEffect: AudioEqualizerEffect {
     private var controlContext: EqualizerConfigContext?
     private var audioThreadProcessor: ParametricEqualizerProcessor?
     private(set) var hasConfiguredEffect = false
-    #if DEBUG
-    // No owned probe array. Each ParametricEqualizerProcessor carries its
-    // own DEBUG probe (see destructionProbe). Never touch probes here.
-    #endif
 
     var isBypassed: Bool { audioThreadProcessor?.isBypassed ?? true }
 
@@ -127,11 +123,7 @@ nonisolated final class EqualizerRuntimeEffect: AudioEqualizerEffect {
         }
         guard let processor else {
             memcpy(outputLeft, inputLeft, frameCount * MemoryLayout<Float>.size)
-            if let inputRight {
-                memcpy(outputRight, inputRight, frameCount * MemoryLayout<Float>.size)
-            } else {
-                memcpy(outputRight, inputLeft, frameCount * MemoryLayout<Float>.size)
-            }
+            memcpy(outputRight, inputRight ?? inputLeft, frameCount * MemoryLayout<Float>.size)
             return
         }
         processor.process(
@@ -142,21 +134,6 @@ nonisolated final class EqualizerRuntimeEffect: AudioEqualizerEffect {
             frameCount: frameCount
         )
     }
-
-    #if DEBUG
-    /// DEBUG-only control helper. Tag a fresh processor with its identity
-    /// probe. Call only from test or control code, never from the callback.
-    /// Production `prepare` tags its own processors; tests use this for
-    /// processors built directly.
-    func tagProcessorForDestructionTest(_ processor: ParametricEqualizerProcessor) {
-        processor.destructionProbe = ParametricEqualizerProcessor.DestructionProbe(
-            id: ObjectIdentifier(processor as AnyObject).hashValue,
-            kind: "processor",
-            recorder: ParametricEqualizerProcessor.destructionRecorder,
-            audioKey: ParametricEqualizerProcessor.destructionAudioKey
-        )
-    }
-    #endif
 
     private func map(
         _ error: ParametricEqualizerPreparationError,

@@ -222,25 +222,14 @@ final class AudioApplicationCatalog {
     }
 
     private var clients: [AudioObjectID: Client] = [:]
-    private var processListListener: AudioObjectPropertyListenerBlock?
+    private var observation: HAL.Observation?
 
     func startWatching(_ refresh: @escaping @MainActor () -> Void) {
-        guard processListListener == nil else { return }
-        var address = HAL.address(kAudioHardwarePropertyProcessObjectList)
-        let listener: AudioObjectPropertyListenerBlock = { _, _ in
-            MainActor.assumeIsolated { refresh() }
-        }
-        if AudioObjectAddPropertyListenerBlock(Self.system, &address, .main, listener) == noErr {
-            processListListener = listener
-        }
+        guard observation == nil else { return }
+        observation = HAL.Observation([kAudioHardwarePropertyProcessObjectList], refresh: refresh)
     }
 
-    func stopWatching() {
-        guard let processListListener else { return }
-        var address = HAL.address(kAudioHardwarePropertyProcessObjectList)
-        AudioObjectRemovePropertyListenerBlock(Self.system, &address, .main, processListListener)
-        self.processListListener = nil
-    }
+    func stopWatching() { observation = nil }
 
     func scan(output: OutputDevice?) -> [AppMixerApplication]? {
         guard let ids = try? HAL.readIDs(kAudioHardwarePropertyProcessObjectList, of: Self.system,

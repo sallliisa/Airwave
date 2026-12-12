@@ -6,10 +6,6 @@ nonisolated enum ResamplerError: Error { case invalidRate, outputTooLarge, conve
 nonisolated enum Resampler {
     static let maximumOutputFrames = 96_000
 
-    static func resample(input: [Float], fromRate: Double, toRate: Double) throws -> [Float] {
-        try resampleHighQuality(input: input, fromRate: fromRate, toRate: toRate)
-    }
-
     static func resampleHighQuality(input: [Float], fromRate: Double, toRate: Double) throws -> [Float] {
         guard fromRate.isFinite, toRate.isFinite, fromRate > 0, toRate > 0 else { throw ResamplerError.invalidRate }
         guard !input.isEmpty else { return [] }

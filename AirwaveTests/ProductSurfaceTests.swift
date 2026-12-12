@@ -3,107 +3,40 @@ import XCTest
 
 @MainActor
 final class ProductSurfaceTests: XCTestCase {
-    func testLoginItemLaunchNeverPresentsWindow() {
-        for showsMenuBar in [false, true] {
-            for setupIsComplete in [false, true] {
-                XCTAssertEqual(
-                    LaunchWindowPolicy.action(
-                        for: .loginItemLaunch,
-                        setupIsComplete: setupIsComplete,
-                        showsMenuBar: showsMenuBar
-                    ),
-                    .none
-                )
-            }
-        }
+    private func checkLaunch(_ event: LaunchWindowEvent, initial: LaunchWindowAction, completed: LaunchWindowAction,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(LaunchWindowPolicy.action(for: event, setupIsComplete: false), initial, file: file, line: line)
+        XCTAssertEqual(LaunchWindowPolicy.action(for: event, setupIsComplete: true), completed, file: file, line: line)
     }
 
+    func testLoginItemLaunchNeverPresentsWindow() { checkLaunch(.loginItemLaunch, initial: .none, completed: .none) }
+
     func testExplicitColdLaunchPresentsSetupOrSettingsRegardlessOfMenuBar() {
-        for showsMenuBar in [false, true] {
-            XCTAssertEqual(
-                LaunchWindowPolicy.action(
-                    for: .userColdOpen,
-                    setupIsComplete: false,
-                    showsMenuBar: showsMenuBar
-                ),
-                .setup
-            )
-            XCTAssertEqual(
-                LaunchWindowPolicy.action(
-                    for: .userColdOpen,
-                    setupIsComplete: true,
-                    showsMenuBar: showsMenuBar
-                ),
-                .settings
-            )
-        }
+        checkLaunch(.userColdOpen, initial: .setup, completed: .settings)
     }
 
     func testSubsequentOpenPresentsSetupOrSettingsRegardlessOfMenuBar() {
-        for showsMenuBar in [false, true] {
-            XCTAssertEqual(
-                LaunchWindowPolicy.action(
-                    for: .userReopen,
-                    setupIsComplete: false,
-                    showsMenuBar: showsMenuBar
-                ),
-                .setup
-            )
-            XCTAssertEqual(
-                LaunchWindowPolicy.action(
-                    for: .userReopen,
-                    setupIsComplete: true,
-                    showsMenuBar: showsMenuBar
-                ),
-                .settings
-            )
-        }
+        checkLaunch(.userReopen, initial: .setup, completed: .settings)
     }
 
     func testAppleEventDescriptorRoutingUsesMarkerAndTrustedSenderPrecedence() {
-        let event = NSAppleEventDescriptor(
-            eventClass: AEEventClass(kCoreEventClass),
-            eventID: AEEventID(kAEOpenApplication),
-            targetDescriptor: nil,
-            returnID: AEReturnID(kAutoGenerateReturnID),
-            transactionID: AETransactionID(kAnyTransactionID)
-        )
-        event.setParam(
-            NSAppleEventDescriptor(boolean: true),
-            forKeyword: AEKeyword(keyAELaunchedAsLogInItem)
-        )
+        let event = applicationEvent(id: kAEOpenApplication, loginItem: true)
 
         XCTAssertEqual(LaunchWindowAppleEventClassifier.event(for: event), .loginItemLaunch)
-        XCTAssertEqual(
-            LaunchWindowAppleEventClassifier.event(
-                for: applicationEvent(id: kAEOpenApplication),
-                senderBundleIdentifier: LaunchWindowAppleEventClassifier.loginWindowBundleIdentifier
-            ),
-            .loginItemLaunch
-        )
-        XCTAssertEqual(
-            LaunchWindowAppleEventClassifier.event(
-                for: applicationEvent(id: kAEReopenApplication),
-                senderBundleIdentifier: LaunchWindowAppleEventClassifier.loginWindowBundleIdentifier
-            ),
-            .loginItemLaunch
-        )
+        let login = LaunchWindowAppleEventClassifier.loginWindowBundleIdentifier
+        for id in [kAEOpenApplication, kAEReopenApplication] {
+            XCTAssertEqual(LaunchWindowAppleEventClassifier.event(for: applicationEvent(id: id),
+                                                                  senderBundleIdentifier: login), .loginItemLaunch)
+        }
         for sender in [String?("com.apple.finder"), "com.apple.dock", "com.apple.Spotlight", nil] {
             XCTAssertEqual(
                 LaunchWindowAppleEventClassifier.event(
-                    for: applicationEvent(id: kAEOpenApplication),
-                    senderBundleIdentifier: sender
-                ),
-                .userColdOpen
-            )
+                    for: applicationEvent(id: kAEOpenApplication), senderBundleIdentifier: sender), .userColdOpen)
         }
         XCTAssertEqual(
             LaunchWindowAppleEventClassifier.event(
-                for: applicationEvent(id: kAEReopenApplication),
-                senderBundleIdentifier: "com.apple.finder"
-            ),
-            .userReopen
-        )
+                for: applicationEvent(id: kAEReopenApplication), senderBundleIdentifier: "com.apple.finder"),
+            .userReopen)
     }
 
     func testAppDelegateResolvesSenderOnceBeforeClassifying() {
@@ -116,82 +49,47 @@ final class ProductSurfaceTests: XCTestCase {
 
         XCTAssertEqual(resolver.resolutionCount, 1)
         XCTAssertEqual(
-            LaunchWindowAppleEventClassifier.event(
-                for: event,
-                senderBundleIdentifier: resolver.bundleIdentifier
-            ),
-            .loginItemLaunch
-        )
+            LaunchWindowAppleEventClassifier.event(for: event, senderBundleIdentifier: resolver.bundleIdentifier),
+            .loginItemLaunch)
     }
 
     func testSystemSenderResolverReturnsNilWhenSenderPIDIsMissing() {
         XCTAssertNil(SystemAppleEventSenderResolver().bundleIdentifier(for: applicationEvent(id: kAEOpenApplication)))
     }
 
+    private func makeWindow() -> NSWindow {
+        NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                 styleMask: [.titled, .closable], backing: .buffered, defer: true)
+    }
+
+    private typealias Focus = ApplicationLifecycleCoordinator.FocusWindowState
+    private let focused = Focus(isKeyWindow: true, isMiniaturized: false, isOnActiveSpace: true)
+    private let inactive = Focus(isKeyWindow: false, isMiniaturized: false, isOnActiveSpace: true)
+    private let offSpace = Focus(isKeyWindow: false, isMiniaturized: false, isOnActiveSpace: false)
+
     func testSpaceReturnRestoresTheExactTrackedWindowThatLeft() {
-        let settingsWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: true
-        )
+        let settingsWindow = makeWindow()
         settingsWindow.identifier = SettingsWindowPresenter.windowIdentifier
-        let secondaryWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: true
-        )
+        let secondaryWindow = makeWindow()
 
         let settingsID = ObjectIdentifier(settingsWindow)
         let secondaryID = ObjectIdentifier(secondaryWindow)
-        let visible = ApplicationLifecycleCoordinator.FocusWindowState(
-            isKeyWindow: false,
-            isMiniaturized: false,
-            isOnActiveSpace: true
-        )
-        var states = [
-            settingsID: ApplicationLifecycleCoordinator.FocusWindowState(
-                isKeyWindow: true,
-                isMiniaturized: false,
-                isOnActiveSpace: true
-            ),
-            secondaryID: ApplicationLifecycleCoordinator.FocusWindowState(
-                isKeyWindow: true,
-                isMiniaturized: false,
-                isOnActiveSpace: true
-            )
-        ]
         let application = ApplicationLifecycleApplicationFake()
+        application.states = [settingsID: focused, secondaryID: focused]
         application.windows = [secondaryWindow, settingsWindow]
         var restoredWindows: [NSWindow] = []
         var activationCount = 0
         let coordinator = ApplicationLifecycleCoordinator(
-            application: application,
-            observeWindows: false,
-            focusWindowState: { states[ObjectIdentifier($0)] ?? visible },
-            activateApplication: { activationCount += 1 },
-            restoreWindow: { restoredWindows.append($0) }
-        )
+            application: application, observeWindows: false,
+            focusWindowState: { [inactive] in application.states[ObjectIdentifier($0)] ?? inactive },
+            activateApplication: { activationCount += 1 }, restoreWindow: { restoredWindows.append($0) })
 
         coordinator.applicationWillResignActive()
-        states[settingsID] = .init(
-            isKeyWindow: false,
-            isMiniaturized: false,
-            isOnActiveSpace: false
-        )
-        states[secondaryID] = .init(
-            isKeyWindow: true,
-            isMiniaturized: false,
-            isOnActiveSpace: true
-        )
+        application.states[settingsID] = offSpace
+        application.states[secondaryID] = focused
         coordinator.handleActiveSpaceDidChange()
 
-        states[settingsID] = .init(
-            isKeyWindow: false,
-            isMiniaturized: false,
-            isOnActiveSpace: true
-        )
+        application.states[settingsID] = inactive
         coordinator.handleActiveSpaceDidChange()
 
         XCTAssertEqual(restoredWindows.map(ObjectIdentifier.init), [settingsID])
@@ -199,59 +97,26 @@ final class ProductSurfaceTests: XCTestCase {
     }
 
     func testSpaceReturnDoesNotRestoreAnotherWindowAfterDepartingWindowCloses() {
-        let settingsWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: true
-        )
+        let settingsWindow = makeWindow()
         settingsWindow.identifier = SettingsWindowPresenter.windowIdentifier
-        let secondaryWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: true
-        )
+        let secondaryWindow = makeWindow()
 
         let settingsID = ObjectIdentifier(settingsWindow)
         let secondaryID = ObjectIdentifier(secondaryWindow)
-        var states = [
-            settingsID: ApplicationLifecycleCoordinator.FocusWindowState(
-                isKeyWindow: true,
-                isMiniaturized: false,
-                isOnActiveSpace: true
-            ),
-            secondaryID: ApplicationLifecycleCoordinator.FocusWindowState(
-                isKeyWindow: true,
-                isMiniaturized: false,
-                isOnActiveSpace: true
-            )
-        ]
         let application = ApplicationLifecycleApplicationFake()
+        application.states = [settingsID: focused, secondaryID: focused]
         application.windows = [secondaryWindow, settingsWindow]
         var restoredWindows: [NSWindow] = []
         let coordinator = ApplicationLifecycleCoordinator(
-            application: application,
-            observeWindows: false,
-            focusWindowState: { states[ObjectIdentifier($0)]! },
-            activateApplication: {},
-            restoreWindow: { restoredWindows.append($0) }
-        )
+            application: application, observeWindows: false, focusWindowState: { application.states[ObjectIdentifier($0)]! },
+            activateApplication: {}, restoreWindow: { restoredWindows.append($0) })
 
         coordinator.applicationWillResignActive()
-        states[settingsID] = .init(
-            isKeyWindow: false,
-            isMiniaturized: false,
-            isOnActiveSpace: false
-        )
+        application.states[settingsID] = offSpace
         coordinator.handleActiveSpaceDidChange()
         coordinator.handleTrackedWindowInvalidation(settingsWindow)
 
-        states[secondaryID] = .init(
-            isKeyWindow: true,
-            isMiniaturized: false,
-            isOnActiveSpace: true
-        )
+        application.states[secondaryID] = focused
         coordinator.handleActiveSpaceDidChange()
 
         XCTAssertTrue(restoredWindows.isEmpty)
@@ -296,46 +161,27 @@ final class ProductSurfaceTests: XCTestCase {
     }
 
     func testLoginWindowEventsNeverPresentAndUserReopenPresentsOnce() {
-        for event in [
-            applicationEvent(id: kAEOpenApplication),
-            applicationEvent(id: kAEReopenApplication)
-        ] {
+        for event in [applicationEvent(id: kAEOpenApplication), applicationEvent(id: kAEReopenApplication)] {
             let intent = LaunchWindowAppleEventClassifier.event(
-                for: event,
-                senderBundleIdentifier: LaunchWindowAppleEventClassifier.loginWindowBundleIdentifier
-            )
+                for: event, senderBundleIdentifier: LaunchWindowAppleEventClassifier.loginWindowBundleIdentifier)
             XCTAssertEqual(intent, .loginItemLaunch)
-            XCTAssertEqual(
-                LaunchWindowPolicy.action(for: intent!, setupIsComplete: true, showsMenuBar: true),
-                .none
-            )
+            XCTAssertEqual(LaunchWindowPolicy.action(for: intent!, setupIsComplete: true), .none)
         }
         let explicitReopen = LaunchWindowAppleEventClassifier.event(
-            for: applicationEvent(id: kAEReopenApplication),
-            senderBundleIdentifier: "com.apple.finder"
-        )
+            for: applicationEvent(id: kAEReopenApplication), senderBundleIdentifier: "com.apple.finder")
         XCTAssertEqual(explicitReopen, .userReopen)
         XCTAssertEqual(
-            LaunchWindowPolicy.action(for: explicitReopen!, setupIsComplete: true, showsMenuBar: true),
-            .settings
-        )
+            LaunchWindowPolicy.action(for: explicitReopen!, setupIsComplete: true), .settings)
     }
 
     func testAppleEventDescriptorWithoutMarkerRemainsColdForNonLoginSender() {
         XCTAssertEqual(
             LaunchWindowAppleEventClassifier.event(
-                for: applicationEvent(id: kAEOpenApplication),
-                senderBundleIdentifier: "com.apple.Terminal"
-            ),
-            .userColdOpen
-        )
+                for: applicationEvent(id: kAEOpenApplication), senderBundleIdentifier: "com.apple.Terminal"),
+            .userColdOpen)
         XCTAssertEqual(
             LaunchWindowAppleEventClassifier.event(
-                for: applicationEvent(id: kAEReopenApplication),
-                senderBundleIdentifier: nil
-            ),
-            .userReopen
-        )
+                for: applicationEvent(id: kAEReopenApplication), senderBundleIdentifier: nil), .userReopen)
     }
 
     func testAppleEventRegistrationUsesOpenAndReopenHandlers() {
@@ -360,28 +206,14 @@ final class ProductSurfaceTests: XCTestCase {
         let loginEvent = applicationEvent(id: kAEOpenApplication, loginItem: true)
         let reopenEvent = applicationEvent(id: kAEReopenApplication)
 
+        let events: [(LaunchWindowEvent, NSAppleEventDescriptor)] = [(.loginItemLaunch, loginEvent), (.userReopen, reopenEvent)]
+        for (intent, event) in events {
+            let action = coordinator.action(for: intent, setupIsComplete: true,
+                                            isReady: false, deliveryToken: .init(event: event))
+            XCTAssertEqual(action, .none)
+        }
         XCTAssertEqual(
-            coordinator.action(
-                for: .loginItemLaunch,
-                setupIsComplete: true,
-                showsMenuBar: true,
-                isReady: false,
-                deliveryToken: AppleEventDeliveryToken(event: loginEvent)
-            ),
-            .none
-        )
-        XCTAssertEqual(
-            coordinator.action(
-                for: .userReopen,
-                setupIsComplete: true,
-                showsMenuBar: true,
-                isReady: false,
-                deliveryToken: AppleEventDeliveryToken(event: reopenEvent)
-            ),
-            .none
-        )
-        XCTAssertEqual(
-            coordinator.drainPendingActions(setupIsComplete: true, showsMenuBar: true),
+            coordinator.drainPendingActions(setupIsComplete: true),
             [
                 LaunchWindowPendingAction(event: .loginItemLaunch, action: .none),
                 LaunchWindowPendingAction(event: .userReopen, action: .settings)
@@ -394,81 +226,26 @@ final class ProductSurfaceTests: XCTestCase {
         let coldOpen = applicationEvent(id: kAEOpenApplication)
         let reopen = applicationEvent(id: kAEReopenApplication)
         let laterReopen = NSAppleEventDescriptor(
-            eventClass: AEEventClass(kCoreEventClass),
-            eventID: AEEventID(kAEReopenApplication),
-            targetDescriptor: nil,
-            returnID: 7,
-            transactionID: 8
-        )
+            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication), targetDescriptor: nil,
+            returnID: 7, transactionID: 8)
 
-        XCTAssertEqual(
-            coordinator.action(
-                for: .userColdOpen,
-                setupIsComplete: false,
-                showsMenuBar: false,
-                deliveryToken: AppleEventDeliveryToken(event: coldOpen)
-            ),
-            .setup
-        )
-        XCTAssertEqual(
-            coordinator.action(
-                for: .userColdOpen,
-                setupIsComplete: false,
-                showsMenuBar: false,
-                deliveryToken: AppleEventDeliveryToken(event: coldOpen)
-            ),
-            .none
-        )
-        XCTAssertEqual(
-            coordinator.action(
-                for: .userReopen,
-                setupIsComplete: true,
-                showsMenuBar: true,
-                deliveryToken: AppleEventDeliveryToken(event: reopen)
-            ),
-            .settings
-        )
-        XCTAssertEqual(
-            coordinator.action(
-                for: .userReopen,
-                setupIsComplete: true,
-                showsMenuBar: true,
-                deliveryToken: AppleEventDeliveryToken(event: reopen)
-            ),
-            .none
-        )
-        XCTAssertEqual(
-            coordinator.action(
-                for: .userReopen,
-                setupIsComplete: false,
-                showsMenuBar: false,
-                deliveryToken: AppleEventDeliveryToken(event: laterReopen)
-            ),
-            .setup
-        )
-        XCTAssertEqual(
-            coordinator.action(
-                for: .userReopen,
-                setupIsComplete: true,
-                showsMenuBar: true,
-                deliveryToken: AppleEventDeliveryToken(event: laterReopen)
-            ),
-            .none
-        )
+        let deliveries: [(LaunchWindowEvent, NSAppleEventDescriptor, Bool, LaunchWindowAction)] = [
+            (.userColdOpen, coldOpen, false, .setup),
+            (.userColdOpen, coldOpen, false, .none),
+            (.userReopen, reopen, true, .settings),
+            (.userReopen, reopen, true, .none),
+            (.userReopen, laterReopen, false, .setup),
+            (.userReopen, laterReopen, true, .none)
+        ]
+        for (intent, event, complete, expected) in deliveries {
+            let action = coordinator.action(for: intent, setupIsComplete: complete,
+                                            deliveryToken: .init(event: event))
+            XCTAssertEqual(action, expected, "return ID \(event.returnID) with setup complete \(complete)")
+        }
     }
 
     func testUnknownAppleEventsProduceNoIntent() {
-        let event = NSAppleEventDescriptor(
-            eventClass: AEEventClass(kCoreEventClass),
-            eventID: AEEventID(kAEOpenDocuments),
-            targetDescriptor: nil,
-            returnID: AEReturnID(kAutoGenerateReturnID),
-            transactionID: AETransactionID(kAnyTransactionID)
-        )
-        event.setParam(
-            NSAppleEventDescriptor(boolean: true),
-            forKeyword: AEKeyword(keyAELaunchedAsLogInItem)
-        )
+        let event = applicationEvent(id: kAEOpenDocuments, loginItem: true)
 
         XCTAssertNil(LaunchWindowAppleEventClassifier.event(for: event))
     }
@@ -480,19 +257,9 @@ final class ProductSurfaceTests: XCTestCase {
     }
 
     func testConfigureOutputSurfaceHasOnlyTheTwoChannelPickersAndActions() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let view = try String(
-            contentsOf: root.appendingPathComponent("Airwave/ConfigureOutputView.swift"),
-            encoding: .utf8
-        )
-        let management = try String(
-            contentsOf: root.appendingPathComponent("Airwave/DeviceManagementView.swift"),
-            encoding: .utf8
-        )
-        let presentation = try String(
-            contentsOf: root.appendingPathComponent("Airwave/ConfigureOutputPopoverCoordinator.swift"),
-            encoding: .utf8
-        )
+        let view = try TestResources.source("ConfigureOutputView")
+        let management = try TestResources.source("DeviceManagementView")
+        let presentation = try TestResources.source("ConfigureOutputPopoverCoordinator")
 
         XCTAssertEqual(view.components(separatedBy: "Picker(title, selection:").count - 1, 1)
         XCTAssertEqual(view.components(separatedBy: "title: \"Left output\"").count - 1, 1)
@@ -513,64 +280,33 @@ final class ProductSurfaceTests: XCTestCase {
         XCTAssertFalse(view.localizedCaseInsensitiveContains("test tone"))
     }
 
-    // MARK: Deliberate layout-regression pins
-    // These assert source structure because the guarded bugs were visual
-    // regressions (truncated text) with no behavioral seam to test.
-    // Update them together with intentional layout changes only.
     func testOnboardingHRIRDescriptionCanWrap() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let source = try String(contentsOf: root.appendingPathComponent("Airwave/OnboardingView.swift"), encoding: .utf8)
-
+        let source = try TestResources.source("OnboardingView")
         XCTAssertTrue(source.contains(".frame(maxWidth: .infinity, alignment: .leading)"))
         XCTAssertTrue(source.contains(".fixedSize(horizontal: false, vertical: true)"))
         XCTAssertTrue(source.contains(".frame(height: 260, alignment: .top)"))
     }
 
     func testCapturePresentationUsesTruthfulStatesAndActions() {
-        XCTAssertEqual(
-            OnboardingReadinessPresentation.make(
-                captureAccess: .permissionRequired,
-                hasPreset: false,
-                runtimeStatus: .needsPermission,
-                isReady: false
-            ).actionStep,
-            .systemAudio
-        )
-        let unknown = OnboardingReadinessPresentation.make(
-            captureAccess: .unverified,
-            hasPreset: false,
-            runtimeStatus: .inactive,
-            isReady: false
-        )
+        func presentation(_ access: CaptureAccessPresentation, status: AudioRuntimeState.Status, ready: Bool = false)
+            -> OnboardingReadinessPresentation
+        { .make(captureAccess: access, hasPreset: ready, runtimeStatus: status, isReady: ready) }
+
+        XCTAssertEqual(presentation(.permissionRequired, status: .needsPermission).actionStep, .systemAudio)
+        let unknown = presentation(.unverified, status: .inactive)
         XCTAssertFalse(unknown.isAttention)
         XCTAssertEqual(unknown.title, "Capture not confirmed")
         XCTAssertEqual(unknown.actionTitle, "Test System Audio Capture")
 
-        let checking = OnboardingReadinessPresentation.make(
-            captureAccess: .checking,
-            hasPreset: false,
-            runtimeStatus: .starting,
-            isReady: false
-        )
+        let checking = presentation(.checking, status: .starting)
         XCTAssertFalse(checking.isAttention)
         XCTAssertNil(checking.actionStep)
 
-        let failed = OnboardingReadinessPresentation.make(
-            captureAccess: .failed(reason: "Capture test timed out."),
-            hasPreset: false,
-            runtimeStatus: .nativePassthrough(reason: "Capture test timed out."),
-            isReady: false
-        )
+        let reason = "Capture test timed out."
+        let failed = presentation(.failed(reason: reason), status: .nativePassthrough(reason: reason))
         XCTAssertTrue(failed.isAttention)
         XCTAssertEqual(failed.actionTitle, "Review Capture")
-        XCTAssertNil(
-            OnboardingReadinessPresentation.make(
-                captureAccess: .verified,
-                hasPreset: true,
-                runtimeStatus: .processing,
-                isReady: true
-            ).actionStep
-        )
+        XCTAssertNil(presentation(.verified, status: .processing, ready: true).actionStep)
     }
 
     func testCaptureFailureGuidanceAppearsOnlyForFailedCaptureStates() {
@@ -590,56 +326,38 @@ final class ProductSurfaceTests: XCTestCase {
         XCTAssertTrue(failureGuidance?.suggestions.contains("Use a physical output with a resolvable source feed; virtual and aggregate outputs are unsupported.") == true)
     }
 
-    func testCompletedSetupDoesNotRequireFreshCaptureWhenInactiveWithoutEffect() {
+    private func onboarding(_ status: AudioRuntimeState.Status, capture: AudioRuntimeState.CaptureAccess,
+                            completed: Bool = false, connected: Bool = true) -> OnboardingViewModel {
         let persistence = PersistenceFake()
-        persistence.isComplete = true
-        let runtime = AudioRuntimeState(status: .inactive, captureAccess: .unverified)
-        let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
+        persistence.isComplete = completed
+        let runtime = AudioRuntimeState(status: status, currentOutput: connected ? output() : nil, captureAccess: capture)
+        return OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
+    }
 
+    func testCompletedSetupDoesNotRequireFreshCaptureWhenInactiveWithoutEffect() {
+        let viewModel = onboarding(.inactive, capture: .unverified, completed: true, connected: false)
         XCTAssertFalse(viewModel.needsSetupAttention)
     }
 
     func testCompletedSetupUnknownCaptureDoesNotShowAttention() {
-        let persistence = PersistenceFake()
-        persistence.isComplete = true
-        let runtime = AudioRuntimeState(status: .starting, captureAccess: .checking)
-        let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
-
+        let viewModel = onboarding(.starting, capture: .checking, completed: true, connected: false)
         XCTAssertFalse(viewModel.needsSetupAttention)
     }
 
     func testVerifiedCaptureCanCompleteWhileRuntimeIsNotYetSteadyState() {
-        let persistence = PersistenceFake()
-        let runtime = AudioRuntimeState(
-            status: .starting,
-            currentOutput: output(),
-            captureAccess: .verified
-        )
-        let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
-
+        let viewModel = onboarding(.starting, capture: .verified)
         XCTAssertTrue(viewModel.canComplete(allowingUnknownCapture: false))
     }
 
     func testInitialSetupUnknownCaptureCannotCompleteButSubsequentSetupCan() {
-        let persistence = PersistenceFake()
-        let runtime = AudioRuntimeState(
-            status: .inactive,
-            currentOutput: output(),
-            captureAccess: .unverified
-        )
-        let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
-
+        let viewModel = onboarding(.inactive, capture: .unverified)
         XCTAssertFalse(viewModel.canComplete(allowingUnknownCapture: false))
         XCTAssertTrue(viewModel.canComplete(allowingUnknownCapture: true))
     }
 
     func testCompleteUsesSetupEntryContext() {
         let persistence = PersistenceFake()
-        let runtime = AudioRuntimeState(
-            status: .inactive,
-            currentOutput: output(),
-            captureAccess: .unverified
-        )
+        let runtime = AudioRuntimeState(status: .inactive, currentOutput: output(), captureAccess: .unverified)
         let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
 
         XCTAssertFalse(viewModel.complete(allowingUnknownCapture: false))
@@ -649,29 +367,15 @@ final class ProductSurfaceTests: XCTestCase {
     }
 
     func testSubsequentSetupCheckingCaptureCannotComplete() {
-        let persistence = PersistenceFake()
-        let runtime = AudioRuntimeState(
-            status: .starting,
-            currentOutput: output(),
-            captureAccess: .checking
-        )
-        let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
-
+        let viewModel = onboarding(.starting, capture: .checking)
         XCTAssertFalse(viewModel.canComplete(allowingUnknownCapture: true))
     }
 
     func testKnownFailuresAndUnsupportedCaptureCannotCompleteInEitherSetupContext() {
         let persistence = PersistenceFake()
 
-        for captureAccess in [
-            AudioRuntimeState.CaptureAccess.permissionRequired,
-            .failed(reason: "capture failed")
-        ] {
-            let runtime = AudioRuntimeState(
-                status: .processing,
-                currentOutput: output(),
-                captureAccess: captureAccess
-            )
+        for captureAccess in [AudioRuntimeState.CaptureAccess.permissionRequired, .failed(reason: "capture failed")] {
+            let runtime = AudioRuntimeState(status: .processing, currentOutput: output(), captureAccess: captureAccess)
             let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
 
             XCTAssertFalse(viewModel.canComplete(allowingUnknownCapture: false), "Unexpectedly allowed initial completion for \(captureAccess)")
@@ -679,15 +383,9 @@ final class ProductSurfaceTests: XCTestCase {
         }
 
         let unsupportedRuntime = AudioRuntimeState(
-            status: .processing,
-            currentOutput: output(channels: 1),
-            captureAccess: .verified
-        )
+            status: .processing, currentOutput: output(channels: 1), captureAccess: .verified)
         let unsupportedViewModel = OnboardingViewModel(
-            runtime: unsupportedRuntime,
-            actions: ActionsFake(),
-            persistence: persistence
-        )
+            runtime: unsupportedRuntime, actions: ActionsFake(), persistence: persistence)
 
         XCTAssertFalse(unsupportedViewModel.canComplete(allowingUnknownCapture: false))
         XCTAssertFalse(unsupportedViewModel.canComplete(allowingUnknownCapture: true))
@@ -696,11 +394,8 @@ final class ProductSurfaceTests: XCTestCase {
     func testLiveHealthIssueBlocksSubsequentUnknownCaptureCompletion() {
         let persistence = PersistenceFake()
         let runtime = AudioRuntimeState(
-            status: .inactive,
-            currentOutput: output(),
-            captureAccess: .unverified,
-            healthIssues: [.captureTestFailed(reason: "current timeout")]
-        )
+            status: .inactive, currentOutput: output(), captureAccess: .unverified,
+            healthIssues: [.captureTestFailed(reason: "current timeout")])
         let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
 
         XCTAssertFalse(viewModel.canComplete(allowingUnknownCapture: true))
@@ -710,8 +405,7 @@ final class ProductSurfaceTests: XCTestCase {
         let actions = ActionsFake()
         let focus = FocusFake()
         let viewModel = OnboardingViewModel(
-            runtime: AudioRuntimeState(), actions: actions, persistence: PersistenceFake(), focusRestorer: focus
-        )
+            runtime: AudioRuntimeState(), actions: actions, persistence: PersistenceFake(), focusRestorer: focus)
 
         viewModel.requestPermission()
         XCTAssertEqual(actions.requestCount, 1)
@@ -721,10 +415,8 @@ final class ProductSurfaceTests: XCTestCase {
     func testCaptureFailureGuidanceActionsDelegateToExistingActions() {
         let actions = ActionsFake()
         let viewModel = OnboardingViewModel(
-            runtime: AudioRuntimeState(captureAccess: .failed(reason: "silent")),
-            actions: actions,
-            persistence: PersistenceFake()
-        )
+            runtime: AudioRuntimeState(captureAccess: .failed(reason: "silent")), actions: actions,
+            persistence: PersistenceFake())
 
         viewModel.openPermissionSettings()
         viewModel.requestPermission()
@@ -736,11 +428,7 @@ final class ProductSurfaceTests: XCTestCase {
     func testCaptureFailureGuidanceTracksOnlyLiveCaptureState() {
         let runtime = AudioRuntimeState(captureAccess: .failed(reason: "first failure"))
         let persistence = PersistenceFake()
-        let viewModel = OnboardingViewModel(
-            runtime: runtime,
-            actions: ActionsFake(),
-            persistence: persistence
-        )
+        let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
 
         XCTAssertEqual(viewModel.captureFailureGuidance?.reason, "first failure")
 
@@ -798,10 +486,8 @@ final class ProductSurfaceTests: XCTestCase {
         let persistence = PersistenceFake()
         persistence.isComplete = true
         let runtime = AudioRuntimeState(
-            currentOutput: output(),
-            captureAccess: .verified,
-            healthIssues: [.equalizerFailed(reason: "invalid filter")]
-        )
+            currentOutput: output(), captureAccess: .verified,
+            healthIssues: [.equalizerFailed(reason: "invalid filter")])
 
         let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
 
@@ -812,10 +498,8 @@ final class ProductSurfaceTests: XCTestCase {
 
     func testEveryHealthIssueHasCategorySpecificRecoveryPresentation() {
         let cases: [(RuntimeHealthIssue, RuntimeHealthRecoveryAction)] = [
-            (.permissionRequired, .reviewCapture),
-            (.captureTestFailed(reason: "timeout"), .reviewCapture),
-            (.noUsableOutput, .retry),
-            (.unsupportedOutput(reason: "virtual"), .retry),
+            (.permissionRequired, .reviewCapture), (.captureTestFailed(reason: "timeout"), .reviewCapture),
+            (.noUsableOutput, .retry), (.unsupportedOutput(reason: "virtual"), .retry),
             (.invalidOutputRouting(reason: "channels unavailable"), .retry),
             (.audioPipelineFailed(reason: "format"), .retry),
             (.resourceRecovery(reason: "cleanup"), .retry),
@@ -839,10 +523,7 @@ final class ProductSurfaceTests: XCTestCase {
 
         let loginItem = LoginItemAdapterFake()
         let launchAtLogin = LaunchAtLoginManager(adapter: loginItem)
-        let migrated = try SettingsSchemaV2Migrator(
-            defaults: defaults,
-            launchAtLogin: launchAtLogin
-        ).migrateIfNeeded()
+        let migrated = try SettingsSchemaV2Migrator(defaults: defaults, launchAtLogin: launchAtLogin).migrateIfNeeded()
         let menuVisibility = MenuBarVisibilityManager(defaults: defaults, visibilityDidChange: {})
 
         XCTAssertTrue(migrated)
@@ -864,22 +545,15 @@ final class ProductSurfaceTests: XCTestCase {
     }
 
     private func output(channels: Int = 2) -> OutputDeviceDescriptor {
-        OutputDeviceDescriptor(
-            id: .init(1), uid: "built-in", name: "Built-in Output", transport: "Built-in",
-            channelLabels: nil, outputChannelCount: channels, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        profileDevice(id: 1, uid: "built-in", name: "Built-in Output", transport: "Built-in", channels: channels)
     }
 
-    // MARK: Multichannel support routing (plan 043 step 1)
+    // MARK: Multichannel support routing
 
     func testVoluntaryEntryUsesSharedSupportResultForStereo() {
         let persistence = PersistenceFake()
         let runtime = AudioRuntimeState(
-            status: .inactive,
-            currentOutput: device(channels: 2),
-            captureAccess: .unverified
-        )
+            status: .inactive, currentOutput: device(channels: 2), captureAccess: .unverified)
         let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
 
         XCTAssertTrue(runtime.currentOutput?.isSupportedProfileOutput == true)
@@ -890,10 +564,7 @@ final class ProductSurfaceTests: XCTestCase {
         // Unlabeled 6ch resolves via the shared plan-038 rule; width alone must not route to health.
         let persistence = PersistenceFake()
         let runtime = AudioRuntimeState(
-            status: .inactive,
-            currentOutput: device(channels: 6),
-            captureAccess: .unverified
-        )
+            status: .inactive, currentOutput: device(channels: 6), captureAccess: .unverified)
         let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
 
         XCTAssertTrue(runtime.currentOutput?.isSupportedProfileOutput == true)
@@ -903,10 +574,7 @@ final class ProductSurfaceTests: XCTestCase {
     func testVoluntaryEntryAcceptsDuplicateStereoInterfaceAsRoutable() {
         let persistence = PersistenceFake()
         let runtime = AudioRuntimeState(
-            status: .inactive,
-            currentOutput: device(channels: 4, labels: [1, 2, 1, 2]),
-            captureAccess: .unverified
-        )
+            status: .inactive, currentOutput: device(channels: 4, labels: [1, 2, 1, 2]), captureAccess: .unverified)
         let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
 
         XCTAssertFalse(runtime.currentOutput?.isSupportedProfileOutput == true)
@@ -922,11 +590,7 @@ final class ProductSurfaceTests: XCTestCase {
             device(channels: 1)
         ] {
             let persistence = PersistenceFake()
-            let runtime = AudioRuntimeState(
-                status: .inactive,
-                currentOutput: currentOutput,
-                captureAccess: .unverified
-            )
+            let runtime = AudioRuntimeState(status: .inactive, currentOutput: currentOutput, captureAccess: .unverified)
             let viewModel = OnboardingViewModel(runtime: runtime, actions: ActionsFake(), persistence: persistence)
 
             XCTAssertFalse(currentOutput.isSupportedProfileOutput)
@@ -937,49 +601,34 @@ final class ProductSurfaceTests: XCTestCase {
     func testVoluntaryEntryKeepsPermissionAndSetupOrdering() {
         // Capture failure outranks even an unsupported output; permission status does too.
         let failedRuntime = AudioRuntimeState(
-            status: .inactive,
-            currentOutput: device(channels: 4, labels: [1, 2, 1, 2]),
-            captureAccess: .failed(reason: "capture failed")
-        )
+            status: .inactive, currentOutput: device(channels: 4, labels: [1, 2, 1, 2]),
+            captureAccess: .failed(reason: "capture failed"))
         XCTAssertEqual(
-            OnboardingViewModel(runtime: failedRuntime, actions: ActionsFake(), persistence: PersistenceFake()).recommendedVoluntaryEntryStep,
-            .systemAudio
-        )
+            OnboardingViewModel(runtime: failedRuntime, actions: ActionsFake(), persistence: PersistenceFake())
+                .recommendedVoluntaryEntryStep, .systemAudio)
         let permissionRuntime = AudioRuntimeState(
-            status: .needsPermission,
-            currentOutput: device(channels: 4, labels: [1, 2, 1, 2]),
-            captureAccess: .unverified
-        )
+            status: .needsPermission, currentOutput: device(channels: 4, labels: [1, 2, 1, 2]),
+            captureAccess: .unverified)
         XCTAssertEqual(
-            OnboardingViewModel(runtime: permissionRuntime, actions: ActionsFake(), persistence: PersistenceFake()).recommendedVoluntaryEntryStep,
-            .systemAudio
-        )
+            OnboardingViewModel(runtime: permissionRuntime, actions: ActionsFake(), persistence: PersistenceFake())
+                .recommendedVoluntaryEntryStep, .systemAudio)
     }
 
     func testResolvedMultichannelCanCompleteWhileUnresolvedCannot() {
         let persistence = PersistenceFake()
         let supported = AudioRuntimeState(
-            status: .processing,
-            currentOutput: device(channels: 8),
-            captureAccess: .verified
-        )
+            status: .processing, currentOutput: device(channels: 8), captureAccess: .verified)
         XCTAssertTrue(
-            OnboardingViewModel(runtime: supported, actions: ActionsFake(), persistence: persistence)
-                .canComplete(allowingUnknownCapture: false)
-        )
+            OnboardingViewModel(runtime: supported, actions: ActionsFake(), persistence: persistence).canComplete(
+                allowingUnknownCapture: false))
         let unresolved = AudioRuntimeState(
-            status: .processing,
-            currentOutput: device(channels: 3, labels: [1, 2, 99]),
-            captureAccess: .verified
-        )
+            status: .processing, currentOutput: device(channels: 3, labels: [1, 2, 99]), captureAccess: .verified)
         XCTAssertFalse(
-            OnboardingViewModel(runtime: unresolved, actions: ActionsFake(), persistence: persistence)
-                .canComplete(allowingUnknownCapture: false)
-        )
+            OnboardingViewModel(runtime: unresolved, actions: ActionsFake(), persistence: persistence).canComplete(
+                allowingUnknownCapture: false))
         XCTAssertFalse(
-            OnboardingViewModel(runtime: unresolved, actions: ActionsFake(), persistence: persistence)
-                .canComplete(allowingUnknownCapture: true)
-        )
+            OnboardingViewModel(runtime: unresolved, actions: ActionsFake(), persistence: persistence).canComplete(
+                allowingUnknownCapture: true))
     }
 
     func testUnsupportedOutputPresentationDescribesSourceResolution() {
@@ -1003,8 +652,7 @@ final class ProductSurfaceTests: XCTestCase {
 
     func testInvalidSavedOutputRouteHasRepairGuidance() {
         let presentation = RuntimeHealthIssuePresentation.make(
-            for: .invalidOutputRouting(reason: "Choose two distinct output channels available on this device.")
-        )
+            for: .invalidOutputRouting(reason: "Choose two distinct output channels available on this device."))
 
         XCTAssertEqual(presentation.title, "Output routing needs repair")
         XCTAssertTrue(presentation.detail.contains("distinct output channels"))
@@ -1020,36 +668,19 @@ final class ProductSurfaceTests: XCTestCase {
     }
 
     private func device(
-        channels: Int,
-        labels: [UInt32]? = nil,
-        streams: Int = 1,
-        virtual: Bool = false,
-        aggregate: Bool = false
+        channels: Int, labels: [UInt32]? = nil, streams: Int = 1, virtual: Bool = false, aggregate: Bool = false
     ) -> OutputDeviceDescriptor {
-        OutputDeviceDescriptor(
-            id: .init(99), uid: "plan043-device", name: "Plan 043 Device", transport: "HDMI",
-            channelLabels: labels, outputChannelCount: channels, nominalSampleRate: 48_000,
-            isVirtual: virtual, isAggregate: aggregate, outputStreamCount: streams
-        )
+        profileDevice(id: 99, uid: "plan043-device", name: "Plan 043 Device", transport: "HDMI", virtual: virtual,
+                      aggregate: aggregate, channels: channels, streamCount: streams, channelLabels: labels)
     }
 }
 
-private func applicationEvent(
-    id: AEEventID,
-    loginItem: Bool = false
-) -> NSAppleEventDescriptor {
+private func applicationEvent(id: AEEventID, loginItem: Bool = false) -> NSAppleEventDescriptor {
     let event = NSAppleEventDescriptor(
-        eventClass: AEEventClass(kCoreEventClass),
-        eventID: id,
-        targetDescriptor: nil,
-        returnID: AEReturnID(kAutoGenerateReturnID),
-        transactionID: AETransactionID(kAnyTransactionID)
-    )
+        eventClass: AEEventClass(kCoreEventClass), eventID: id, targetDescriptor: nil,
+        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
     if loginItem {
-        event.setParam(
-            NSAppleEventDescriptor(boolean: true),
-            forKeyword: AEKeyword(keyAELaunchedAsLogInItem)
-        )
+        event.setParam(NSAppleEventDescriptor(boolean: true), forKeyword: AEKeyword(keyAELaunchedAsLogInItem))
     }
     return event
 }
@@ -1064,12 +695,7 @@ private final class AppleEventRouterFake: ApplicationAppleEventRouting {
 
     private(set) var registrations: [Registration] = []
 
-    func register(
-        target: NSObject,
-        selector: Selector,
-        eventClass: AEEventClass,
-        eventID: AEEventID
-    ) {
+    func register(target: NSObject, selector: Selector, eventClass: AEEventClass, eventID: AEEventID) {
         registrations.append(Registration(selector: selector, eventClass: eventClass, eventID: eventID))
     }
 
@@ -1079,16 +705,13 @@ private final class AppleEventRouterFake: ApplicationAppleEventRouting {
 @MainActor
 private final class ApplicationLifecycleApplicationFake: ApplicationLifecycleApplication {
     var windows: [NSWindow] = []
+    var states: [ObjectIdentifier: ApplicationLifecycleCoordinator.FocusWindowState] = [:]
     private(set) var terminateCallCount = 0
 
     @discardableResult
-    func setActivationPolicy(_ activationPolicy: NSApplication.ActivationPolicy) -> Bool {
-        true
-    }
+    func setActivationPolicy(_ activationPolicy: NSApplication.ActivationPolicy) -> Bool { true }
 
-    func terminate(_ sender: Any?) {
-        terminateCallCount += 1
-    }
+    func terminate(_ sender: Any?) { terminateCallCount += 1 }
 }
 
 @MainActor
@@ -1096,9 +719,7 @@ private final class AppleEventSenderResolverFake: AppleEventSenderResolving {
     var bundleIdentifier: String?
     private(set) var resolutionCount = 0
 
-    init(bundleIdentifier: String?) {
-        self.bundleIdentifier = bundleIdentifier
-    }
+    init(bundleIdentifier: String?) { self.bundleIdentifier = bundleIdentifier }
 
     func bundleIdentifier(for event: NSAppleEventDescriptor) -> String? {
         resolutionCount += 1
@@ -1116,9 +737,7 @@ private final class LoginItemAdapterFake: LoginItemAdapting {
         isEnabled = true
     }
 
-    func unregister() throws {
-        isEnabled = false
-    }
+    func unregister() throws { isEnabled = false }
 }
 
 @MainActor

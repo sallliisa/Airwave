@@ -2,12 +2,17 @@ import XCTest
 @testable import Airwave
 
 final class AudioEffectGraphTests: XCTestCase {
+    private func makeGraph(
+        spatial: AudioSpatialEffect = SpatialEffectSpy(isReady: false, processResult: false),
+        equalizer: AudioEqualizerEffect = EqualizerEffectSpy(), frames: Int
+    ) -> AudioEffectGraph {
+        AudioEffectGraph(spatial: spatial, equalizer: equalizer, maxFramesPerCallback: frames)
+    }
+
     func testDeviceExcludedPresetLeavesPassthroughSamplesUnchanged() throws {
         let definition = try EqualizerAPOParser.parse(
-            data: Data("Device: Other Output\nPreamp: -6 dB".utf8), filename: "Other.txt"
-        )
-        let graph = AudioEffectGraph(spatial: SpatialEffectSpy(isReady: false, processResult: false),
-                                     equalizer: EqualizerRuntimeEffect(), maxFramesPerCallback: 4096)
+            data: Data("Device: Other Output\nPreamp: -6 dB".utf8), filename: "Other.txt")
+        let graph = makeGraph(equalizer: EqualizerRuntimeEffect(), frames: 4096)
 
         let result = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: definition)
         XCTAssertNil(result.equalizerWarning)
@@ -25,8 +30,7 @@ final class AudioEffectGraphTests: XCTestCase {
             Filter: ON IIR Order 1 Coefficients 0.25 0 1 0
         EndIf:
         """.utf8), filename: "Custom.txt")
-        let graph = AudioEffectGraph(spatial: SpatialEffectSpy(isReady: false, processResult: false),
-                                     equalizer: EqualizerRuntimeEffect(), maxFramesPerCallback: 4096)
+        let graph = makeGraph(equalizer: EqualizerRuntimeEffect(), frames: 4096)
         for (rate, gain) in [(48_000.0, Float(0.5)), (96_000.0, Float(0.25))] {
             let result = graph.prepare(for: deviceOutput(sampleRate: rate), equalizerDefinition: definition)
             XCTAssertNil(result.equalizerWarning)
@@ -36,8 +40,7 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     func testPresetPublishedDuringBypassFadeStillPlays() throws {
-        let graph = AudioEffectGraph(spatial: SpatialEffectSpy(isReady: false, processResult: false),
-                                     equalizer: EqualizerRuntimeEffect(), maxFramesPerCallback: 4096)
+        let graph = makeGraph(equalizer: EqualizerRuntimeEffect(), frames: 4096)
         let a = EqualizerDefinition(preampDB: -6.020599913)
         let b = EqualizerDefinition(preampDB: -12.041199826)
         _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: a)
@@ -64,8 +67,7 @@ final class AudioEffectGraphTests: XCTestCase {
             Preamp: -3 dB
         EndIf:
         """.utf8), filename: "Portable.txt")
-        let graph = AudioEffectGraph(spatial: SpatialEffectSpy(isReady: false, processResult: false),
-                                     equalizer: EqualizerRuntimeEffect(), maxFramesPerCallback: 4096)
+        let graph = makeGraph(equalizer: EqualizerRuntimeEffect(), frames: 4096)
         for (rate, gain) in [(48_000.0, Float(0.5)), (96_000.0, Float(0.25))] {
             let result = graph.prepare(for: deviceOutput(sampleRate: rate), equalizerDefinition: definition)
             XCTAssertNil(result.equalizerWarning)
@@ -75,8 +77,7 @@ final class AudioEffectGraphTests: XCTestCase {
         }
 
         let invalid = try EqualizerAPOParser.parse(
-            data: Data("Eval: gain = readRegString(\"Windows\", \"value\")".utf8), filename: "Registry.txt"
-        )
+            data: Data("Eval: gain = readRegString(\"Windows\", \"value\")".utf8), filename: "Registry.txt")
         let warning = graph.updateEqualizer(definition: invalid).equalizerWarning
         XCTAssertEqual(warning?.filterLine, 1)
         XCTAssertTrue(warning?.reason.contains("Windows registry") == true)
@@ -86,15 +87,8 @@ final class AudioEffectGraphTests: XCTestCase {
     func testBundledPresetSpatialOutputStaysWithinHeadroomAfterWarmup() throws {
         for presetName in ["NeutralSH1.0", "RoomSH1.0", "StageSH1.0"] {
             let spatial = try bundledSpatialEffect(named: presetName)
-            let graph = AudioEffectGraph(
-                spatial: spatial,
-                equalizer: EqualizerEffectSpy(),
-                maxFramesPerCallback: 512
-            )
-            let preparation = graph.prepare(
-                for: deviceOutput(sampleRate: 48_000),
-                equalizerDefinition: nil
-            )
+            let graph = makeGraph(spatial: spatial, frames: 512)
+            let preparation = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
             XCTAssertEqual(preparation.runnableEffects, [.spatial], "preset \(presetName)")
 
             var sampleOffset = 0
@@ -108,18 +102,12 @@ final class AudioEffectGraphTests: XCTestCase {
                         measuredPeak,
                         max(
                             result.left.reduce(Float.zero) { max($0, abs($1)) },
-                            result.right.reduce(Float.zero) { max($0, abs($1)) }
-                        )
-                    )
+                            result.right.reduce(Float.zero) { max($0, abs($1)) }))
                 }
                 sampleOffset += input.count
             }
 
-            XCTAssertLessThanOrEqual(
-                measuredPeak,
-                0.98,
-                "\(presetName) final graph peak was \(measuredPeak)"
-            )
+            XCTAssertLessThanOrEqual(measuredPeak, 0.98, "\(presetName) final graph peak was \(measuredPeak)")
         }
     }
 
@@ -127,11 +115,7 @@ final class AudioEffectGraphTests: XCTestCase {
         for presetName in ["NeutralSH1.0", "RoomSH1.0", "StageSH1.0"] {
             let reference = try bundledProcessor(named: presetName)
             let spatial = try bundledSpatialEffect(named: presetName)
-            let graph = AudioEffectGraph(
-                spatial: spatial,
-                equalizer: EqualizerEffectSpy(),
-                maxFramesPerCallback: 512
-            )
+            let graph = makeGraph(spatial: spatial, frames: 512)
             _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
 
             var sampleOffset = 0
@@ -139,7 +123,7 @@ final class AudioEffectGraphTests: XCTestCase {
             var maximumDifference: Float = 0
             for callback in 0..<48 {
                 let input = sine(amplitude: 0.6, frameCount: 512, startFrame: sampleOffset)
-                let expected = process(reference, left: input, right: input)
+                let expected = reference.render(left: input, right: input)
                 let actual = process(graph, left: input, right: input)
                 assertFiniteAndSized(actual, frameCount: input.count)
                 if callback >= 24 {
@@ -147,15 +131,9 @@ final class AudioEffectGraphTests: XCTestCase {
                         referencePeak,
                         max(
                             expected.left.reduce(Float.zero) { max($0, abs($1)) },
-                            expected.right.reduce(Float.zero) { max($0, abs($1)) }
-                        )
-                    )
-                    let leftDifference = zip(expected.left, actual.left)
-                        .map { abs($0 - $1) }
-                        .max() ?? 0
-                    let rightDifference = zip(expected.right, actual.right)
-                        .map { abs($0 - $1) }
-                        .max() ?? 0
+                            expected.right.reduce(Float.zero) { max($0, abs($1)) }))
+                    let leftDifference = zip(expected.left, actual.left).map { abs($0 - $1) }.max() ?? 0
+                    let rightDifference = zip(expected.right, actual.right).map { abs($0 - $1) }.max() ?? 0
                     maximumDifference = max(maximumDifference, max(leftDifference, rightDifference))
                 }
                 sampleOffset += input.count
@@ -163,20 +141,13 @@ final class AudioEffectGraphTests: XCTestCase {
 
             XCTAssertLessThan(referencePeak, 0.98, "\(presetName) reference peak was \(referencePeak)")
             XCTAssertLessThanOrEqual(
-                maximumDifference,
-                1e-6,
-                "\(presetName) changed below-ceiling output by \(maximumDifference)"
-            )
+                maximumDifference, 1e-6, "\(presetName) changed below-ceiling output by \(maximumDifference)")
         }
     }
 
     func testSpatialOutputBelowCeilingRemainsUnchanged() throws {
         let spatial = SpatialEffectSpy(isReady: true, multiplier: 1.2)
-        let graph = AudioEffectGraph(
-            spatial: spatial,
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 128
-        )
+        let graph = makeGraph(spatial: spatial, frames: 128)
         _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
         let input = sine(amplitude: 0.6, frameCount: 96)
 
@@ -191,11 +162,7 @@ final class AudioEffectGraphTests: XCTestCase {
 
     func testSpatialOverloadScalesWholeCallbackWithoutClippingPeaks() throws {
         let spatial = SpatialEffectSpy(isReady: true, multiplier: 2)
-        let graph = AudioEffectGraph(
-            spatial: spatial,
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 128
-        )
+        let graph = makeGraph(spatial: spatial, frames: 128)
         _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
         let input = sine(amplitude: 0.8, frameCount: 96)
 
@@ -214,11 +181,7 @@ final class AudioEffectGraphTests: XCTestCase {
 
     func testSpatialOverloadUsesOneLinkedGainForDifferentStereoSignals() throws {
         let spatial = SpatialEffectSpy(isReady: true, multiplier: 2)
-        let graph = AudioEffectGraph(
-            spatial: spatial,
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 128
-        )
+        let graph = makeGraph(spatial: spatial, frames: 128)
         _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
         let leftInput = sine(amplitude: 0.8, frameCount: 96)
         let rightInput = (0..<96).map { Float(0.4 * cos(2 * Double.pi * 1_000 * Double($0) / 48_000)) }
@@ -235,11 +198,7 @@ final class AudioEffectGraphTests: XCTestCase {
 
     func testHeadroomRecoveryUsesElapsedFramesAcrossMixedCallbackSizes() throws {
         let spatial = SpatialEffectSpy(isReady: true, multiplier: 2)
-        let graph = AudioEffectGraph(
-            spatial: spatial,
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 4_096
-        )
+        let graph = makeGraph(spatial: spatial, frames: 4_096)
         _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
 
         let callbackSizes = [64, 128, 300, 512, 513, 4_096]
@@ -248,20 +207,15 @@ final class AudioEffectGraphTests: XCTestCase {
         for (callback, amplitude) in amplitudes.enumerated() {
             let frameCount = callbackSizes[callback % callbackSizes.count]
             let result = process(
-                graph,
-                left: [Float](repeating: amplitude, count: frameCount),
-                right: [Float](repeating: amplitude, count: frameCount)
-            )
+                graph, left: [Float](repeating: amplitude, count: frameCount),
+                right: [Float](repeating: amplitude, count: frameCount))
             let processedPeak = amplitude * 2
             let safeGain = processedPeak > 0.98 ? Float(0.98).nextDown / processedPeak : 1
             let reducing = safeGain < previousGain
             let expectedStartGain = reducing ? safeGain : previousGain
-            let expectedTargetGain = reducing
-                ? safeGain
-                : min(safeGain, previousGain + Float(frameCount) / 4_800)
-            let expectedLastGain = expectedStartGain
-                + (expectedTargetGain - expectedStartGain)
-                * Float(frameCount - 1) / Float(frameCount)
+            let expectedTargetGain = reducing ? safeGain : min(safeGain, previousGain + Float(frameCount) / 4_800)
+            let expectedLastGain =
+                expectedStartGain + (expectedTargetGain - expectedStartGain) * Float(frameCount - 1) / Float(frameCount)
             let measuredStartGain = result.left[0] / processedPeak
             let measuredLastGain = result.left[frameCount - 1] / processedPeak
 
@@ -275,11 +229,7 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     func testHeadroomRecoveryRemainsSmoothAcrossCallbackBoundaries() throws {
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: true, multiplier: 2),
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 4_096
-        )
+        let graph = makeGraph(spatial: SpatialEffectSpy(isReady: true, multiplier: 2), frames: 4_096)
         _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
 
         let overloadInput = [Float](repeating: 0.8, count: 512)
@@ -297,17 +247,11 @@ final class AudioEffectGraphTests: XCTestCase {
 
             assertFiniteAndSized(result, frameCount: frameCount)
             XCTAssertEqual(
-                measuredGains[0],
-                previousStartGain,
-                accuracy: 1e-5,
-                "recovery did not continue at the start of a \(frameCount)-frame callback"
-            )
+                measuredGains[0], previousStartGain, accuracy: 1e-5,
+                "recovery did not continue at the start of a \(frameCount)-frame callback")
             XCTAssertEqual(
-                measuredGains[0] - previousLastGain,
-                previousGainStep,
-                accuracy: 1e-5,
-                "callback boundary gain step differed from the preceding frame step"
-            )
+                measuredGains[0] - previousLastGain, previousGainStep, accuracy: 1e-5,
+                "callback boundary gain step differed from the preceding frame step")
             for index in measuredGains.indices {
                 let expectedGain = previousStartGain + gainStep * Float(index)
                 XCTAssertEqual(measuredGains[index], expectedGain, accuracy: 1e-5)
@@ -320,11 +264,7 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     func testStopCleanupClearsPreviousHeadroomReduction() throws {
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: true, multiplier: 2),
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 8
-        )
+        let graph = makeGraph(spatial: SpatialEffectSpy(isReady: true, multiplier: 2), frames: 8)
         _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
 
         let overloaded = processConstant(graph, frameCount: 8, value: 0.8)
@@ -340,11 +280,7 @@ final class AudioEffectGraphTests: XCTestCase {
 
     func testNoEffectPassthroughClearsReductionAndKeepsInputBits() throws {
         let spatial = SpatialEffectSpy(isReady: true, multiplier: 2)
-        let graph = AudioEffectGraph(
-            spatial: spatial,
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 8
-        )
+        let graph = makeGraph(spatial: spatial, frames: 8)
         _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
         _ = processConstant(graph, frameCount: 8, value: 0.8)
         spatial.processResult = false
@@ -364,11 +300,7 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     func testNeitherEffectCopiesStereoAndDuplicatesMono() throws {
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: false, processResult: false),
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 8
-        )
+        let graph = makeGraph(frames: 8)
         let output = deviceOutput(sampleRate: 48_000)
         let preparation = graph.prepare(for: output, equalizerDefinition: nil)
 
@@ -383,17 +315,9 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     func testRoutingOnlyExplicitPairKeepsStereoSamplesBitExact() throws {
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: false, processResult: false),
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 8
-        )
-        let output = OutputDeviceDescriptor(
-            id: .init(9), uid: "interface", name: "Interface", transport: "USB",
-            channelLabels: [1, 2, 1, 2], outputChannelCount: 4, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false,
-            preferredStereoChannels: .init(left: 1, right: 2)
-        )
+        let graph = makeGraph(frames: 8)
+        let output = profileDevice(id: 9, uid: "interface", name: "Interface", transport: "USB", channels: 4,
+                                   channelLabels: [1, 2, 1, 2], preferredStereoChannels: .init(left: 1, right: 2))
         let pair = StereoOutputChannels(left: 4, right: 2)
         guard case .resolved(let routing) = OutputRoutingResolver.resolve(output: output, channels: pair) else {
             return XCTFail("expected the explicit headphone destinations to resolve")
@@ -409,27 +333,20 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     func testTwoChannelPreferredStereoPairControlsSourceOrderIndependentlyOfDestination() throws {
-        func output(
-            preferred: StereoOutputChannels?,
-            streams: [OutputStreamDescriptor]? = nil
-        ) -> OutputDeviceDescriptor {
+        func output(preferred: StereoOutputChannels?, streams: [OutputStreamDescriptor]? = nil)
+            -> OutputDeviceDescriptor
+        {
             OutputDeviceDescriptor(
-                id: .init(29), uid: "stereo-device", name: "Stereo Device", transport: "USB",
-                channelLabels: nil, outputChannelCount: 2, nominalSampleRate: 48_000,
-                isVirtual: false, isAggregate: false,
-                outputStreamCount: streams?.count ?? 1,
-                outputStreams: streams,
-                preferredStereoChannels: preferred
-            )
+                id: .init(29), uid: "stereo-device", name: "Stereo Device", transport: "USB", channelLabels: nil,
+                outputChannelCount: 2, nominalSampleRate: 48_000, isVirtual: false, isAggregate: false,
+                outputStreamCount: streams?.count ?? 1, outputStreams: streams, preferredStereoChannels: preferred)
         }
 
         let explicitDestination = StereoOutputChannels(left: 1, right: 2)
-        guard case .resolved(let reversed) = OutputRoutingResolver.resolve(
-            output: output(preferred: .init(left: 2, right: 1)),
-            channels: explicitDestination
-        ) else {
-            return XCTFail("expected the reversed preferred source and explicit destination to resolve")
-        }
+        guard
+            case .resolved(let reversed) = OutputRoutingResolver.resolve(
+                output: output(preferred: .init(left: 2, right: 1)), channels: explicitDestination)
+        else { return XCTFail("expected the reversed preferred source and explicit destination to resolve") }
         XCTAssertEqual(reversed.sourceChannelIndices, [1, 0])
         XCTAssertEqual(reversed.outputChannels, explicitDestination)
         XCTAssertEqual(reversed.inputLayout, .stereo)
@@ -455,11 +372,7 @@ final class AudioEffectGraphTests: XCTestCase {
         }
         XCTAssertTrue(reason.contains("span multiple output streams"))
 
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: false, processResult: false),
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 8
-        )
+        let graph = makeGraph(frames: 8)
         let preparation = graph.prepare(for: reversed, equalizerDefinition: nil)
         XCTAssertTrue(preparation.noEffectCanRun)
         let result = process(graph, left: [0.25, -0.5], right: [0.75, -1])
@@ -483,7 +396,7 @@ final class AudioEffectGraphTests: XCTestCase {
 
     func testCallbackUsesSpatialOutputWhenControlReadinessIsFalse() throws {
         let spatial = SpatialEffectSpy(isReady: false, offset: 10, processResult: true)
-        let graph = AudioEffectGraph(spatial: spatial, equalizer: EqualizerEffectSpy(), maxFramesPerCallback: 8)
+        let graph = makeGraph(spatial: spatial, frames: 8)
         let preparation = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
 
         XCTAssertTrue(preparation.noEffectCanRun)
@@ -496,7 +409,7 @@ final class AudioEffectGraphTests: XCTestCase {
 
     func testCallbackUsesFallbackWhenControlReadinessIsTrueButSpatialWritesNothing() throws {
         let spatial = SpatialEffectSpy(isReady: true, processResult: false)
-        let graph = AudioEffectGraph(spatial: spatial, equalizer: EqualizerEffectSpy(), maxFramesPerCallback: 8)
+        let graph = makeGraph(spatial: spatial, frames: 8)
         let preparation = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
 
         XCTAssertEqual(preparation.runnableEffects, [.spatial])
@@ -524,17 +437,9 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     func testWideDeviceFoldsDownThroughGainTableWhenSpatialInactive() throws {
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: false, processResult: false),
-            equalizer: EqualizerEffectSpy(),
-            maxFramesPerCallback: 8
-        )
+        let graph = makeGraph(frames: 8)
         // 5.1 device: FL, FR, FC, LFE, BL, BR.
-        let output = OutputDeviceDescriptor(
-            id: .init(3), uid: "avr", name: "AVR", transport: "HDMI",
-            channelLabels: nil, outputChannelCount: 6, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let output = profileDevice(id: 3, uid: "avr", name: "AVR", transport: "HDMI", channels: 6)
         _ = graph.prepare(for: output, equalizerDefinition: nil)
 
         // Channels carry 1.0; expected fold-down per the gain table:
@@ -546,7 +451,7 @@ final class AudioEffectGraphTests: XCTestCase {
 
     func testPlainStereoPassthroughStaysByteExactMemcpy() throws {
         let spatial = SpatialEffectSpy(isReady: false, processResult: false)
-        let graph = AudioEffectGraph(spatial: spatial, equalizer: EqualizerEffectSpy(), maxFramesPerCallback: 8)
+        let graph = makeGraph(spatial: spatial, frames: 8)
         _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: nil)
 
         let leftInput = [Float(1).nextDown, 0.5]
@@ -558,16 +463,8 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     func testEqualizerRunsAfterWideFoldDown() throws {
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: false, processResult: false),
-            equalizer: EqualizerEffectSpy(multiplier: 2),
-            maxFramesPerCallback: 8
-        )
-        let output = OutputDeviceDescriptor(
-            id: .init(4), uid: "avr", name: "AVR", transport: "HDMI",
-            channelLabels: nil, outputChannelCount: 6, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let graph = makeGraph(equalizer: EqualizerEffectSpy(multiplier: 2), frames: 8)
+        let output = profileDevice(id: 4, uid: "avr", name: "AVR", transport: "HDMI", channels: 6)
         _ = graph.prepare(for: output, equalizerDefinition: EqualizerDefinition(preampDB: 3))
 
         let result = process(graph, channels: [Float](repeating: 1, count: 6))
@@ -580,9 +477,7 @@ final class AudioEffectGraphTests: XCTestCase {
         let equalizer = EqualizerEffectSpy(multiplier: 2)
         let graph = AudioEffectGraph(spatial: spatial, equalizer: equalizer, maxFramesPerCallback: 8)
         let preparation = graph.prepare(
-            for: deviceOutput(sampleRate: 96_000),
-            equalizerDefinition: EqualizerDefinition(preampDB: 3)
-        )
+            for: deviceOutput(sampleRate: 96_000), equalizerDefinition: EqualizerDefinition(preampDB: 3))
 
         XCTAssertEqual(preparation.runnableEffects, [.spatial, .equalizer])
         let result = process(graph, left: [1], right: [2])
@@ -601,8 +496,7 @@ final class AudioEffectGraphTests: XCTestCase {
 
         let preparation = graph.prepare(
             for: deviceOutput(sampleRate: 44_100),
-            equalizerDefinition: EqualizerDefinition(filters: [testFilter(line: 17)])
-        )
+            equalizerDefinition: EqualizerDefinition(filters: [testFilter(line: 17)]))
 
         XCTAssertEqual(preparation.runnableEffects, [.spatial])
         XCTAssertFalse(preparation.noEffectCanRun)
@@ -611,35 +505,23 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     func testProductionEqualizerPreparationUsesOutputRateAndRejectsNyquist() throws {
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: false, processResult: false),
-            equalizer: EqualizerRuntimeEffect(),
-            maxFramesPerCallback: 8
-        )
+        let graph = makeGraph(equalizer: EqualizerRuntimeEffect(), frames: 8)
         let invalid = EqualizerDefinition(filters: [testFilter(line: 31, frequency: 23_000)])
 
-        let invalidResult = graph.prepare(
-            for: deviceOutput(sampleRate: 44_100),
-            equalizerDefinition: invalid
-        )
+        let invalidResult = graph.prepare(for: deviceOutput(sampleRate: 44_100), equalizerDefinition: invalid)
 
         XCTAssertTrue(invalidResult.noEffectCanRun)
         XCTAssertEqual(invalidResult.equalizerWarning?.filterLine, 31)
 
         let validResult = graph.prepare(
             for: deviceOutput(sampleRate: 96_000),
-            equalizerDefinition: EqualizerDefinition(preampDB: 3, filters: [testFilter(line: 31, frequency: 23_000)])
-        )
+            equalizerDefinition: EqualizerDefinition(preampDB: 3, filters: [testFilter(line: 31, frequency: 23_000)]))
         XCTAssertEqual(validResult.runnableEffects, [.equalizer])
         XCTAssertNil(validResult.equalizerWarning)
     }
 
     func testProductionEqualizerCanReenableAfterNoneSelection() throws {
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: false, processResult: false),
-            equalizer: EqualizerRuntimeEffect(),
-            maxFramesPerCallback: 4_096
-        )
+        let graph = makeGraph(equalizer: EqualizerRuntimeEffect(), frames: 4_096)
         let output = deviceOutput(sampleRate: 48_000)
         let presetA = EqualizerDefinition(preampDB: 6)
         let presetB = EqualizerDefinition(preampDB: -6)
@@ -651,60 +533,43 @@ final class AudioEffectGraphTests: XCTestCase {
         XCTAssertEqual(graph.prepare(for: output, equalizerDefinition: presetA).runnableEffects, [.equalizer])
         XCTAssertEqual(
             processConstant(graph, frameCount: transitionFrames, value: inputLevel).left.last!,
-            inputLevel * positiveGain,
-            accuracy: 1e-5
-        )
+            inputLevel * positiveGain, accuracy: 1e-5)
 
         let noneResult = graph.updateEqualizer(definition: nil)
         XCTAssertTrue(noneResult.noEffectCanRun)
         XCTAssertEqual(
-            processConstant(graph, frameCount: transitionFrames, value: inputLevel).left.last!,
-            inputLevel,
-            accuracy: 1e-5
-        )
+            processConstant(graph, frameCount: transitionFrames, value: inputLevel).left.last!, inputLevel,
+            accuracy: 1e-5)
 
         XCTAssertEqual(graph.updateEqualizer(definition: presetA).runnableEffects, [.equalizer])
         XCTAssertEqual(
             processConstant(graph, frameCount: transitionFrames, value: inputLevel).left.last!,
-            inputLevel * positiveGain,
-            accuracy: 1e-5
-        )
+            inputLevel * positiveGain, accuracy: 1e-5)
 
         _ = graph.updateEqualizer(definition: nil)
         _ = processConstant(graph, frameCount: transitionFrames, value: inputLevel)
         XCTAssertEqual(graph.prepare(for: output, equalizerDefinition: presetA).runnableEffects, [.equalizer])
         XCTAssertEqual(
             processConstant(graph, frameCount: transitionFrames, value: inputLevel).left.last!,
-            inputLevel * positiveGain,
-            accuracy: 1e-5
-        )
+            inputLevel * positiveGain, accuracy: 1e-5)
 
         XCTAssertEqual(graph.updateEqualizer(definition: presetB).runnableEffects, [.equalizer])
         XCTAssertEqual(
             processConstant(graph, frameCount: transitionFrames, value: inputLevel).left.last!,
-            inputLevel * negativeGain,
-            accuracy: 1e-5
-        )
+            inputLevel * negativeGain, accuracy: 1e-5)
     }
 
     func testInvalidLiveTargetKeepsEqualizerInCallbackForUnityCrossfade() throws {
         let equalizer = EqualizerEffectSpy(multiplier: 2)
         let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: true),
-            equalizer: equalizer,
-            maxFramesPerCallback: 8
-        )
-        _ = graph.prepare(
-            for: deviceOutput(sampleRate: 48_000),
-            equalizerDefinition: EqualizerDefinition(preampDB: 3)
-        )
+            spatial: SpatialEffectSpy(isReady: true), equalizer: equalizer, maxFramesPerCallback: 8)
+        _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: EqualizerDefinition(preampDB: 3))
         _ = process(graph, left: [1], right: [1])
         XCTAssertEqual(equalizer.processCount, 1)
 
         equalizer.setTargetError = .invalidFilter(line: 31, reason: "frequency is above Nyquist")
         let result = graph.updateEqualizer(
-            definition: EqualizerDefinition(filters: [testFilter(line: 31, frequency: 30_000)])
-        )
+            definition: EqualizerDefinition(filters: [testFilter(line: 31, frequency: 30_000)]))
 
         XCTAssertTrue(result.noEffectCanRun == false)
         XCTAssertEqual(result.runnableEffects, [.spatial, .equalizer])
@@ -719,11 +584,7 @@ final class AudioEffectGraphTests: XCTestCase {
         // keep the old gain. An empty status would stop an EQ-only pipeline
         // that still has audible output.
         let equalizer = EqualizerRuntimeEffect()
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: false, processResult: false),
-            equalizer: equalizer,
-            maxFramesPerCallback: 4_096
-        )
+        let graph = makeGraph(equalizer: equalizer, frames: 4_096)
         let output = deviceOutput(sampleRate: 48_000)
         let working = EqualizerDefinition(preampDB: 6)
         let workingGain = Float(pow(10.0, 6.0 / 20.0))
@@ -734,10 +595,7 @@ final class AudioEffectGraphTests: XCTestCase {
         // holds the working target through the fade, so the check below reads
         // the retained gain, not a mid-ramp sample.
         _ = processConstant(graph, frameCount: 960, value: 0.25)
-        XCTAssertEqual(
-            process(graph, left: [0.25], right: [0.25]).left,
-            [0.25 * workingGain]
-        )
+        XCTAssertEqual(process(graph, left: [0.25], right: [0.25]).left, [0.25 * workingGain])
 
         let invalid = EqualizerDefinition(filters: [testFilter(line: 31, frequency: 30_000)])
         let rejected = graph.updateEqualizer(definition: invalid)
@@ -745,47 +603,30 @@ final class AudioEffectGraphTests: XCTestCase {
         XCTAssertEqual(rejected.runnableEffects, [.equalizer])
         XCTAssertFalse(rejected.noEffectCanRun)
         XCTAssertEqual(rejected.equalizerWarning?.filterLine, 31)
-        XCTAssertEqual(
-            process(graph, left: [0.25], right: [0.25]).left,
-            [0.25 * workingGain]
-        )
+        XCTAssertEqual(process(graph, left: [0.25], right: [0.25]).left, [0.25 * workingGain])
     }
 
     func testStopCleanupReleasesRetiredEQProcessor() throws {
         let effect = EqualizerRuntimeEffect()
         try effect.prepare(definition: EqualizerDefinition(preampDB: 6), sampleRate: 48_000)
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: false, processResult: false),
-            equalizer: effect,
-            maxFramesPerCallback: 8
-        )
-        _ = graph.prepare(
-            for: deviceOutput(sampleRate: 48_000),
-            equalizerDefinition: EqualizerDefinition(preampDB: 6)
-        )
+        let graph = makeGraph(equalizer: effect, frames: 8)
+        _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: EqualizerDefinition(preampDB: 6))
         // Drive one callback so the audio side adopts the processor, then
         // replace the sample-rate processor and drive again so the old one
         // retires. Stop cleanup must release every audio reference.
-        _ = process(graph, left: [Float](repeating: 0.25, count: 8), right: [Float](repeating: 0.25, count: 8))
+        _ = processConstant(graph, frameCount: 8, value: 0.25)
         try effect.prepare(definition: EqualizerDefinition(preampDB: -6), sampleRate: 44_100)
-        _ = process(graph, left: [Float](repeating: 0.25, count: 8), right: [Float](repeating: 0.25, count: 8))
+        _ = processConstant(graph, frameCount: 8, value: 0.25)
         graph.cleanupAfterIOStopped()
         // Post-stop processing with no published EQ must passthrough.
-        let result = process(graph, left: [Float](repeating: 0.25, count: 8), right: [Float](repeating: 0.25, count: 8))
+        let result = processConstant(graph, frameCount: 8, value: 0.25)
         XCTAssertEqual(result.left, [Float](repeating: 0.25, count: 8))
     }
 
     func testNewEqualizerTargetWinsRaceWithBypassCompletion() {
         let equalizer = EqualizerEffectSpy(multiplier: 2)
-        let graph = AudioEffectGraph(
-            spatial: SpatialEffectSpy(isReady: false, processResult: false),
-            equalizer: equalizer,
-            maxFramesPerCallback: 8
-        )
-        _ = graph.prepare(
-            for: deviceOutput(sampleRate: 48_000),
-            equalizerDefinition: EqualizerDefinition(preampDB: 3)
-        )
+        let graph = makeGraph(equalizer: equalizer, frames: 8)
+        _ = graph.prepare(for: deviceOutput(sampleRate: 48_000), equalizerDefinition: EqualizerDefinition(preampDB: 3))
         equalizer.bypassed = true
         equalizer.onBypassRead = {
             equalizer.bypassed = false
@@ -799,91 +640,27 @@ final class AudioEffectGraphTests: XCTestCase {
         XCTAssertEqual(equalizer.processCount, 2)
     }
 
-    private func process(
-        _ graph: AudioEffectGraph,
-        left: [Float],
-        right: [Float]?
-    ) -> (left: [Float], right: [Float]) {
-        var outputLeft = [Float](repeating: .nan, count: left.count)
-        var outputRight = [Float](repeating: .nan, count: left.count)
-        left.withUnsafeBufferPointer { leftPointer in
-            if let right {
-                right.withUnsafeBufferPointer { rightPointer in
-                    render(graph, leftPointer: leftPointer, rightPointer: rightPointer, outputLeft: &outputLeft, outputRight: &outputRight)
-                }
-            } else {
-                render(graph, leftPointer: leftPointer, rightPointer: nil, outputLeft: &outputLeft, outputRight: &outputRight)
-            }
-        }
-        return (outputLeft, outputRight)
-    }
-
-    private func process(
-        _ graph: AudioEffectGraph,
-        channels: [Float],
-        frameCount: Int? = nil
-    ) -> (left: [Float], right: [Float]) {
-        let frames = frameCount ?? 1
-        var outputLeft = [Float](repeating: .nan, count: frames)
-        var outputRight = [Float](repeating: .nan, count: frames)
-        var storage = channels
-        if storage.count < 2 { storage.append(contentsOf: repeatElement(0, count: 2 - storage.count)) }
-        let channelCount = storage.count
-        storage.withUnsafeMutableBufferPointer { storageBuffer in
-            let base = UnsafePointer(storageBuffer.baseAddress!)
-            let pointers: [UnsafePointer<Float>?] = (0..<channelCount).map {
-                base.advanced(by: $0 * frames)
-            }
-            pointers.withUnsafeBufferPointer { channelPointers in
-                outputLeft.withUnsafeMutableBufferPointer { leftOutput in
-                    outputRight.withUnsafeMutableBufferPointer { rightOutput in
-                        graph.process(
-                            inputChannels: channelPointers.baseAddress!,
-                            inputChannelCount: channelCount,
-                            outputLeft: leftOutput.baseAddress!,
-                            outputRight: rightOutput.baseAddress!,
-                            frameCount: frames
-                        )
-                    }
-                }
-            }
-        }
-        return (outputLeft, outputRight)
-    }
-
-    private func render(
-        _ graph: AudioEffectGraph,
-        leftPointer: UnsafeBufferPointer<Float>,
-        rightPointer: UnsafeBufferPointer<Float>?,
-        outputLeft: inout [Float],
-        outputRight: inout [Float]
-    ) {
-        outputLeft.withUnsafeMutableBufferPointer { leftOutput in
-            outputRight.withUnsafeMutableBufferPointer { rightOutput in
-                let channels: [UnsafePointer<Float>?] = [leftPointer.baseAddress!, rightPointer?.baseAddress]
-                channels.withUnsafeBufferPointer { channelPointers in
-                    graph.process(
-                        inputChannels: channelPointers.baseAddress!,
-                        inputChannelCount: 2,
-                        outputLeft: leftOutput.baseAddress!,
-                        outputRight: rightOutput.baseAddress!,
-                        frameCount: leftPointer.count
-                    )
-                }
-            }
+    private func process(_ graph: AudioEffectGraph, left: [Float], right: [Float]?) -> StereoSamples {
+        withStereoInputs(left, right) { channels, l, r in
+            graph.process(inputChannels: channels, inputChannelCount: 2, outputLeft: l,
+                          outputRight: r, frameCount: left.count)
         }
     }
 
-    private func processConstant(
-        _ graph: AudioEffectGraph,
-        frameCount: Int,
-        value: Float = 1
-    ) -> (left: [Float], right: [Float]) {
-        process(
-            graph,
-            left: [Float](repeating: value, count: frameCount),
-            right: [Float](repeating: value, count: frameCount)
-        )
+    private func process(_ graph: AudioEffectGraph, channels: [Float]) -> StereoSamples {
+        var left = [Float.nan]
+        var right = [Float.nan]
+        channels.withUnsafeBufferPointer { samples in
+            let inputs: [UnsafePointer<Float>?] = samples.indices.map { samples.baseAddress! + $0 }
+            graph.process(inputChannels: inputs, inputChannelCount: inputs.count, outputLeft: &left,
+                          outputRight: &right, frameCount: 1)
+        }
+        return (left, right)
+    }
+
+    private func processConstant(_ graph: AudioEffectGraph, frameCount: Int, value: Float = 1) -> StereoSamples {
+        let samples = [Float](repeating: value, count: frameCount)
+        return process(graph, left: samples, right: samples)
     }
 
     private func sine(amplitude: Float, frameCount: Int, startFrame: Int = 0) -> [Float] {
@@ -893,10 +670,7 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     private func assertFiniteAndSized(
-        _ result: (left: [Float], right: [Float]),
-        frameCount: Int,
-        file: StaticString = #filePath,
-        line: UInt = #line
+        _ result: (left: [Float], right: [Float]), frameCount: Int, file: StaticString = #filePath, line: UInt = #line
     ) {
         XCTAssertEqual(result.left.count, frameCount, file: file, line: line)
         XCTAssertEqual(result.right.count, frameCount, file: file, line: line)
@@ -909,24 +683,14 @@ final class AudioEffectGraphTests: XCTestCase {
     }
 
     private func bundledProcessor(named presetName: String) throws -> RealtimeAudioProcessor {
-        let root = URL(fileURLWithPath: #filePath)
-            .standardizedFileURL
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let presetURL = root.appendingPathComponent("assets/hrtf/\(presetName).wav")
+        let presetURL = try TestResources.hrir(presetName)
         let wav = try WAVLoader.load(from: presetURL)
         XCTAssertEqual(wav.channelCount, 14)
 
-        let frontLeft = try XCTUnwrap(StereoConvolutionEngine(
-            leftEarHRIR: wav.audioData[0],
-            rightEarHRIR: wav.audioData[1],
-            blockSize: 512
-        ))
-        let frontRight = try XCTUnwrap(StereoConvolutionEngine(
-            leftEarHRIR: wav.audioData[8],
-            rightEarHRIR: wav.audioData[7],
-            blockSize: 512
-        ))
+        let frontLeft = try XCTUnwrap(
+            StereoConvolutionEngine(leftEarHRIR: wav.audioData[0], rightEarHRIR: wav.audioData[1], blockSize: 512))
+        let frontRight = try XCTUnwrap(
+            StereoConvolutionEngine(leftEarHRIR: wav.audioData[8], rightEarHRIR: wav.audioData[7], blockSize: 512))
         let processor = RealtimeAudioProcessor(
             renderers: [
                 VirtualSpeakerRenderer(speaker: .FL, convolver: frontLeft),
@@ -940,34 +704,6 @@ final class AudioEffectGraphTests: XCTestCase {
         return processor
     }
 
-    private func process(
-        _ processor: RealtimeAudioProcessor,
-        left: [Float],
-        right: [Float]
-    ) -> (left: [Float], right: [Float]) {
-        var outputLeft = [Float](repeating: .nan, count: left.count)
-        var outputRight = [Float](repeating: .nan, count: left.count)
-        left.withUnsafeBufferPointer { leftPointer in
-            right.withUnsafeBufferPointer { rightPointer in
-                outputLeft.withUnsafeMutableBufferPointer { leftOutput in
-                    outputRight.withUnsafeMutableBufferPointer { rightOutput in
-                        let channels: [UnsafePointer<Float>?] = [leftPointer.baseAddress!, rightPointer.baseAddress!]
-                        channels.withUnsafeBufferPointer { channelPointers in
-                            processor.process(
-                                inputChannels: channelPointers.baseAddress!,
-                                inputChannelCount: 2,
-                                inputOffset: 0,
-                                leftOutput: leftOutput.baseAddress!,
-                                rightOutput: rightOutput.baseAddress!,
-                                frameCount: left.count
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        return (outputLeft, outputRight)
-    }
 }
 
 private final class SpatialEffectSpy: AudioSpatialEffect {
@@ -1003,25 +739,15 @@ private final class BundledRealtimeSpatialEffect: AudioSpatialEffect {
     let isReady = true
     private let processor: RealtimeAudioProcessor
 
-    init(processor: RealtimeAudioProcessor) {
-        self.processor = processor
-    }
+    init(processor: RealtimeAudioProcessor) { self.processor = processor }
 
     func process(
-        inputChannels: UnsafePointer<UnsafePointer<Float>?>,
-        inputChannelCount: Int,
-        outputLeft: UnsafeMutablePointer<Float>,
-        outputRight: UnsafeMutablePointer<Float>,
-        frameCount: Int
+        inputChannels: UnsafePointer<UnsafePointer<Float>?>, inputChannelCount: Int,
+        outputLeft: UnsafeMutablePointer<Float>, outputRight: UnsafeMutablePointer<Float>, frameCount: Int
     ) -> Bool {
         processor.process(
-            inputChannels: inputChannels,
-            inputChannelCount: inputChannelCount,
-            inputOffset: 0,
-            leftOutput: outputLeft,
-            rightOutput: outputRight,
-            frameCount: frameCount
-        )
+            inputChannels: inputChannels, inputChannelCount: inputChannelCount, inputOffset: 0, leftOutput: outputLeft,
+            rightOutput: outputRight, frameCount: frameCount)
         return true
     }
 }
@@ -1039,18 +765,14 @@ private final class EqualizerEffectSpy: AudioEqualizerEffect {
     }
     let multiplier: Float
 
-    init(multiplier: Float = 1) {
-        self.multiplier = multiplier
-    }
+    init(multiplier: Float = 1) { self.multiplier = multiplier }
 
     func prepare(definition: EqualizerDefinition?, sampleRate: Double) throws {
         preparedSampleRates.append(sampleRate)
         if let error { throw error }
     }
 
-    func setTarget(definition: EqualizerDefinition?) throws {
-        if let setTargetError { throw setTargetError }
-    }
+    func setTarget(definition: EqualizerDefinition?) throws { if let setTargetError { throw setTargetError } }
 
     func process(
         inputLeft: UnsafePointer<Float>, inputRight: UnsafePointer<Float>?,
@@ -1065,16 +787,11 @@ private final class EqualizerEffectSpy: AudioEqualizerEffect {
 }
 
 private func deviceOutput(sampleRate: Double) -> OutputDeviceDescriptor {
-    OutputDeviceDescriptor(
-        id: .init(1), uid: "test-output", name: "Test Output", transport: "test",
-        channelLabels: nil, outputChannelCount: 2, nominalSampleRate: sampleRate,
-        isVirtual: false, isAggregate: false
-    )
+    profileDevice(id: 1, uid: "test-output", name: "Test Output", transport: "test", rate: sampleRate)
 }
 
-    private func testFilter(line: Int, frequency: Double = 1_000) -> EqualizerFilter {
+private func testFilter(line: Int, frequency: Double = 1_000) -> EqualizerFilter {
     EqualizerFilter(
-        sourceLine: line, sourceNumber: nil, isEnabled: true,
-        type: .peaking, frequencyHz: frequency, gainDB: 3, q: 0.707
-    )
+        sourceLine: line, sourceNumber: nil, isEnabled: true, type: .peaking, frequencyHz: frequency, gainDB: 3,
+        q: 0.707)
 }

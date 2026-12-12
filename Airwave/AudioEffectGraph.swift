@@ -123,8 +123,7 @@ nonisolated final class AudioEffectGraph: StereoAudioProcessing, AudioEffectGrap
     /// fold down before the first prepare resolves a device layout.
     private var inputSpeakers: [VirtualSpeaker] = [.FL, .FR]
     private let equalizerActiveLock = OSAllocatedUnfairLock<EqualizerActivation>(initialState: .init())
-    private var audioThreadEqualizerActive = false
-    private var audioThreadEqualizerGeneration: UInt64 = 0
+    private var audioThreadActivation = EqualizerActivation()
 
     init(
         spatial: any AudioSpatialEffect,
@@ -150,101 +149,45 @@ nonisolated final class AudioEffectGraph: StereoAudioProcessing, AudioEffectGrap
     ) -> AudioEffectPreparationResult {
         outputHeadroom.prepare(sampleRate: routing.sampleRate)
         inputSpeakers = routing.inputLayout.channels
-        var runnableEffects = Set<AudioEffectKind>()
-        if spatial.isReady {
-            runnableEffects.insert(.spatial)
-        }
-
-        do {
-            try equalizer.prepare(definition: equalizerDefinition, routing: routing)
-            let hasEqualizer = equalizerDefinition != nil && equalizer.hasConfiguredEffect
-            equalizerActiveLock.withLock { state in
-                state.generation &+= 1
-                state.active = hasEqualizer
-            }
-            if hasEqualizer {
-                runnableEffects.insert(.equalizer)
-            }
-            return AudioEffectPreparationResult(
-                runnableEffects: runnableEffects,
-                equalizerWarning: nil
-            )
-        } catch let error as EqualizerAudioEffectError {
-            equalizerActiveLock.withLock { state in
-                state.generation &+= 1
-                state.active = false
-            }
-            return AudioEffectPreparationResult(
-                runnableEffects: runnableEffects,
-                equalizerWarning: AudioEffectWarning(
-                    filterLine: error.filterLine,
-                    reason: error.errorDescription ?? "Equalizer preparation failed."
-                )
-            )
-        } catch {
-            equalizerActiveLock.withLock { state in
-                state.generation &+= 1
-                state.active = false
-            }
-            return AudioEffectPreparationResult(
-                runnableEffects: runnableEffects,
-                equalizerWarning: AudioEffectWarning(
-                    filterLine: nil,
-                    reason: error.localizedDescription
-                )
-            )
-        }
+        return configureEqualizer(equalizerDefinition, routing: routing)
     }
 
     func updateEqualizer(definition: EqualizerDefinition?) -> AudioEffectPreparationResult {
+        configureEqualizer(definition, routing: nil)
+    }
+
+    private func configureEqualizer(
+        _ definition: EqualizerDefinition?, routing: ResolvedOutputRouting?
+    ) -> AudioEffectPreparationResult {
+        let updating = routing == nil
+        var warning: AudioEffectWarning?
+        let configured: Bool
         do {
-            try equalizer.setTarget(definition: definition)
-            // Keep the processor in the callback path for the unity ramp when EQ is
-            // removed. A later prepare(nil) bypasses it for a newly-created pipeline.
-            var runnableEffects = Set<AudioEffectKind>()
-            if spatial.isReady {
-                runnableEffects.insert(.spatial)
+            if let routing {
+                try equalizer.prepare(definition: definition, routing: routing)
+            } else {
+                try equalizer.setTarget(definition: definition)
             }
-            equalizerActiveLock.withLock { state in
-                state.generation &+= 1
-                state.active = true
-            }
-            if definition != nil && equalizer.hasConfiguredEffect {
-                runnableEffects.insert(.equalizer)
-            }
-            return AudioEffectPreparationResult(runnableEffects: runnableEffects, equalizerWarning: nil)
-        } catch let error as EqualizerAudioEffectError {
-            // The processor keeps its last working target, so the callback
-            // still runs EQ. Report that target, not an empty set: an empty
-            // set stops an EQ-only pipeline that still has audible output.
-            var runnableEffects = Set<AudioEffectKind>([.equalizer])
-            if spatial.isReady {
-                runnableEffects.insert(.spatial)
-            }
-            equalizerActiveLock.withLock { state in
-                state.generation &+= 1
-                state.active = true
-            }
-            return AudioEffectPreparationResult(
-                runnableEffects: runnableEffects,
-                equalizerWarning: AudioEffectWarning(
-                    filterLine: error.filterLine,
-                    reason: error.errorDescription ?? "Equalizer update failed."
-                )
-            )
+            configured = definition != nil && equalizer.hasConfiguredEffect
         } catch {
-            var runnableEffects = Set<AudioEffectKind>([.equalizer])
-            if spatial.isReady {
-                runnableEffects.insert(.spatial)
-            }
-            equalizerActiveLock.withLock { state in
-                state.generation &+= 1
-                state.active = true
-            }
-            return AudioEffectPreparationResult(
-                runnableEffects: runnableEffects,
-                equalizerWarning: AudioEffectWarning(filterLine: nil, reason: error.localizedDescription)
-            )
+            // A rejected live update keeps the previous audible target.
+            configured = updating
+            let failure = error as? EqualizerAudioEffectError
+            warning = AudioEffectWarning(filterLine: failure?.filterLine,
+                                         reason: failure?.errorDescription ?? error.localizedDescription)
+        }
+
+        // A live removal still needs the callback to ramp to unity.
+        setEqualizerActive(updating || configured)
+        var effects: Set<AudioEffectKind> = spatial.isReady ? [.spatial] : []
+        if configured { effects.insert(.equalizer) }
+        return AudioEffectPreparationResult(runnableEffects: effects, equalizerWarning: warning)
+    }
+
+    private func setEqualizerActive(_ active: Bool) {
+        equalizerActiveLock.withLock { state in
+            state.generation &+= 1
+            state.active = active
         }
     }
 
@@ -258,98 +201,52 @@ nonisolated final class AudioEffectGraph: StereoAudioProcessing, AudioEffectGrap
     ) {
         guard frameCount > 0 else { return }
         precondition(frameCount <= maxFramesPerCallback)
-        var equalizerActive = audioThreadEqualizerActive
         if let published = equalizerActiveLock.withLockIfAvailable({ $0 }) {
-            equalizerActive = published.active
-            audioThreadEqualizerActive = published.active
-            audioThreadEqualizerGeneration = published.generation
+            audioThreadActivation = published
         }
-        if equalizerActive {
-            let spatialWroteOutput = spatial.process(
-                inputChannels: inputChannels,
-                inputChannelCount: inputChannelCount,
-                outputLeft: spatialLeftScratch,
-                outputRight: spatialRightScratch,
-                frameCount: frameCount
-            )
-            if !spatialWroteOutput {
-                StereoDownmixGains.downmix(
-                    inputChannels: inputChannels,
-                    inputChannelCount: inputChannelCount,
-                    inputOffset: 0,
-                    inputSpeakers: inputSpeakers,
-                    outputLeft: outputLeft,
-                    outputRight: outputRight,
-                    frameCount: frameCount
-                )
-            }
-            equalizer.process(
-                inputLeft: spatialWroteOutput ? spatialLeftScratch : outputLeft,
-                inputRight: spatialWroteOutput ? spatialRightScratch : outputRight,
-                outputLeft: outputLeft,
-                outputRight: outputRight,
-                frameCount: frameCount
-            )
-            outputHeadroom.apply(
-                left: outputLeft,
-                right: outputRight,
-                frameCount: frameCount
-            )
-            if equalizer.isBypassed {
-                let observedGeneration = audioThreadEqualizerGeneration
-                equalizerActiveLock.withLockIfAvailable { state in
-                    if state.generation == observedGeneration { state.active = false }
-                }
-            }
-            return
-        }
-
-        if spatial.process(
-            inputChannels: inputChannels,
-            inputChannelCount: inputChannelCount,
-            outputLeft: outputLeft,
-            outputRight: outputRight,
-            frameCount: frameCount
-        ) {
-            outputHeadroom.apply(
-                left: outputLeft,
-                right: outputRight,
-                frameCount: frameCount
-            )
-            return
-        }
-
-        // No effect wrote the final stream, so preserve the existing exact
-        // passthrough/fold-down contract and discard any stale attenuation.
-        outputHeadroom.reset()
-        StereoDownmixGains.downmix(
-            inputChannels: inputChannels,
-            inputChannelCount: inputChannelCount,
-            inputOffset: 0,
-            inputSpeakers: inputSpeakers,
-            outputLeft: outputLeft,
-            outputRight: outputRight,
-            frameCount: frameCount
+        let useEQ = audioThreadActivation.active
+        let left = useEQ ? spatialLeftScratch : outputLeft
+        let right = useEQ ? spatialRightScratch : outputRight
+        let spatialRendered = spatial.process(
+            inputChannels: inputChannels, inputChannelCount: inputChannelCount,
+            outputLeft: left, outputRight: right, frameCount: frameCount
         )
+        if !spatialRendered {
+            StereoDownmixGains.downmix(
+                inputChannels: inputChannels, inputChannelCount: inputChannelCount,
+                inputOffset: 0, inputSpeakers: inputSpeakers,
+                outputLeft: outputLeft, outputRight: outputRight, frameCount: frameCount
+            )
+        }
+        guard spatialRendered || useEQ else {
+            outputHeadroom.reset()
+            return
+        }
+        if useEQ {
+            equalizer.process(
+                inputLeft: spatialRendered ? left : outputLeft, inputRight: spatialRendered ? right : outputRight,
+                outputLeft: outputLeft, outputRight: outputRight, frameCount: frameCount
+            )
+        }
+        outputHeadroom.apply(left: outputLeft, right: outputRight, frameCount: frameCount)
+        if useEQ && equalizer.isBypassed {
+            let observedGeneration = audioThreadActivation.generation
+            equalizerActiveLock.withLockIfAvailable { state in
+                if state.generation == observedGeneration { state.active = false }
+            }
+        }
     }
     // END REALTIME CALLBACK
 
     func cleanupAfterIOStopped() {
         spatial.cleanupAfterIOStopped()
         equalizer.cleanupAfterIOStopped()
-        equalizerActiveLock.withLock { state in
-            state.generation &+= 1
-            state.active = false
-        }
-        audioThreadEqualizerActive = false
+        setEqualizerActive(false)
+        audioThreadActivation = EqualizerActivation()
         outputHeadroom.reset()
     }
-
 }
 
-/// Stereo-linked gain protection for processed output. Overload reduction is
-/// immediate; recovery is a frame-bounded linear ramp that avoids callback-edge
-/// gain steps while preserving the stereo image and waveform peaks.
 extension HRIRManager: AudioSpatialEffect {
     nonisolated var isReady: Bool { hasPublishedRendererForControl() }
 

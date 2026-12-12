@@ -35,6 +35,24 @@ final class EqualizerAudioUnitTests: XCTestCase {
         XCTAssertEqual(bypassed.right.map(\.bitPattern), right.map(\.bitPattern))
     }
 
+    func testPresetFadeAdvancesOnTheFirstFrameAndContinuesAcrossPulls() throws {
+        let unit = try EqualizerAudioUnit(componentDescription: Self.component)
+        try configure(unit)
+        defer { unit.deallocateRenderResources() }
+        try unit.applyPreset(name: "Half", text: "Preamp: -6.020599913 dB")
+        var offset = 0
+        for count in [127, 512, 322] {
+            let samples = [Float](repeating: 1, count: count)
+            let output = try render(unit, left: samples, right: samples, timestamp: Double(offset))
+            for index in samples.indices {
+                let gain = 1 - 0.5 * min(1, Float(offset + index + 1) / 960)
+                XCTAssertEqual(output.left[index], gain, accuracy: 1e-6)
+                XCTAssertEqual(output.right[index], gain, accuracy: 1e-6)
+            }
+            offset += count
+        }
+    }
+
     func testPortableFolderAndOutputContextRenderLikeAirwave2() throws {
         let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let filters = source.appendingPathComponent("filters")
@@ -241,6 +259,18 @@ final class EqualizerAudioUnitTests: XCTestCase {
         let original = try XCTUnwrap(unit.userPresets.first)
         try unit.selectPreset(original)
         XCTAssertEqual(unit.preset?.preampDB, -6)
+
+        let firstFile = root.appendingPathComponent("Straße.txt")
+        try Data("Preamp: -3 dB".utf8).write(to: firstFile)
+        try unit.importPreset(from: firstFile, remember: true)
+        let first = try XCTUnwrap(unit.currentPreset)
+        let secondFile = root.appendingPathComponent("STRASSE.txt")
+        try Data("Preamp: -9 dB".utf8).write(to: secondFile)
+        try unit.importPreset(from: secondFile, remember: true)
+        XCTAssertEqual(unit.currentPreset?.name, "STRASSE (2)")
+        XCTAssertNotEqual(unit.currentPreset?.number, first.number)
+        try unit.selectPreset(first)
+        XCTAssertEqual(unit.preset?.preampDB, -3)
     }
 
     private func configure(_ unit: AUAudioUnit, sampleRate: Double = 48_000) throws {

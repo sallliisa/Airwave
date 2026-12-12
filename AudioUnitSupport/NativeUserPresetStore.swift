@@ -62,6 +62,30 @@ nonisolated struct NativeUserPresetStore {
         preset.number = number
     }
 
+    func insert(named name: String, state: (String) -> [String: Any]) throws -> AUAudioUnitPreset {
+        try withWriteLock {
+            try insert(named: name, among: entries, state: state)
+        }
+    }
+
+    private func insert(
+        named name: String, among entries: [LocatedPreset],
+        state: (String) -> [String: Any]
+    ) throws -> AUAudioUnitPreset {
+        let base = try checkedName(name)
+        var unique = base
+        var suffix = 2
+        while entries.contains(where: { equalNames($0.descriptor.name, unique) }) {
+            unique = "\(base) (\(suffix))"
+            suffix += 1
+        }
+        let number = numberForNewPreset(-1, among: entries)
+        let data = try PropertyListSerialization.data(fromPropertyList: state(unique), format: .binary, options: 0)
+        let file = folder.appending(path: UUID().uuidString + ".plist", directoryHint: .notDirectory)
+        try write(Record(name: unique, number: number, state: data), to: file)
+        return Descriptor(name: unique, number: number).preset
+    }
+
     func seedDefaults(_ defaults: () throws -> [(name: String, state: [String: Any])],
                       matches: ([String: Any], [String: Any]) -> Bool) throws {
         let marker = folder.appending(path: ".initial-presets")
@@ -75,16 +99,7 @@ nonisolated struct NativeUserPresetStore {
                     return matches(state, saved)
                 }) { continue }
 
-                var name = baseName
-                var suffix = 2
-                while entries.contains(where: { equalNames($0.descriptor.name, name) }) {
-                    name = "\(baseName) (\(suffix))"
-                    suffix += 1
-                }
-                let data = try PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0)
-                let record = Record(name: name, number: numberForNewPreset(-1, among: entries), state: data)
-                let file = folder.appending(path: UUID().uuidString + ".plist", directoryHint: .notDirectory)
-                try write(record, to: file)
+                _ = try insert(named: baseName, among: entries) { _ in state }
             }
             try Data().write(to: marker, options: .atomic)
         }

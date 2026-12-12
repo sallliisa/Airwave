@@ -124,19 +124,12 @@ nonisolated private final class EqualizerStereoFilterStage {
                     flattened.append(contentsOf: [1, 0, 0, 0, 0])
                     continue
                 }
-                flattened.append(coefficient.b0 * gain)
-                flattened.append(coefficient.b1 * gain)
-                flattened.append(coefficient.b2 * gain)
-                flattened.append(coefficient.a1)
-                flattened.append(coefficient.a2)
+                flattened.append(contentsOf: [coefficient.b0 * gain, coefficient.b1 * gain,
+                                              coefficient.b2 * gain, coefficient.a1, coefficient.a2])
             }
         }
         self.setup = flattened.withUnsafeBufferPointer { pointer in
-            vDSP_biquadm_CreateSetup(
-                pointer.baseAddress!,
-                vDSP_Length(coefficients.count),  // sections
-                2                                 // channels
-            )
+            vDSP_biquadm_CreateSetup(pointer.baseAddress!, vDSP_Length(coefficients.count), 2)
         }
     }
 
@@ -174,16 +167,11 @@ nonisolated private final class EqualizerStereoFilterStage {
         }
 
         if let setup {
-            inputPointers.initialize(to: inputLeft)
-            inputPointers.advanced(by: 1).initialize(to: right)
-            outputPointers.initialize(to: leftOutput)
-            outputPointers.advanced(by: 1).initialize(to: rightOutput)
-            vDSP_biquadm(
-                setup,
-                inputPointers, 1,
-                outputPointers, 1,
-                vDSP_Length(frameCount)
-            )
+            inputPointers[0] = inputLeft
+            inputPointers[1] = right
+            outputPointers[0] = leftOutput
+            outputPointers[1] = rightOutput
+            vDSP_biquadm(setup, inputPointers, 1, outputPointers, 1, vDSP_Length(frameCount))
         } else {
             vDSP_vsmul(inputLeft, 1, &leftGain, leftOutput, 1, vDSP_Length(frameCount))
             vDSP_vsmul(right, 1, &rightGain, rightOutput, 1, vDSP_Length(frameCount))
@@ -238,22 +226,10 @@ nonisolated final class ParametricEqualizerProcessor {
     private let resetLock = OSAllocatedUnfairLock<Bool>(initialState: false)
     private let bypassLock = OSAllocatedUnfairLock<Bool>(initialState: true)
     #if DEBUG
-    // DEBUG-only destruction sentinel. Assigned from control with the
-    // processor identity on creation; frees on the thread that drops the
-    // last processor owner, so its recorder sees audio-thread releases.
-    // Never read or written inside the realtime callback.
     var destructionProbe: DestructionProbe?
     #endif
-    private var audioThreadTarget: ParametricEqualizerState?
     private var activeState: ParametricEqualizerState
-    private var transitionFrom: ParametricEqualizerState?
     private var transitionTo: ParametricEqualizerState?
-    private var pendingTarget: ParametricEqualizerState?
-    private var observedTarget: ParametricEqualizerState?
-    #if DEBUG
-    // No owned probe array. Each filter state carries its own DEBUG probe
-    // (see ParametricEqualizerState.destructionProbe). Never touch probes here.
-    #endif
     private var transitionFrame = 0
     private let transitionLength: Int
     private let oldScratch: UnsafeMutablePointer<Float>
@@ -277,10 +253,10 @@ nonisolated final class ParametricEqualizerProcessor {
         self.unityState = try Self.prepare(definition: nil, sampleRate: sampleRate)
         self.activeState = unityState
         self.transitionLength = max(1, Int((sampleRate * Self.crossfadeDurationSeconds).rounded()))
-        self.oldScratch = UnsafeMutablePointer<Float>.allocate(capacity: maxFramesPerCallback)
-        self.oldRightScratch = UnsafeMutablePointer<Float>.allocate(capacity: maxFramesPerCallback)
-        self.newScratch = UnsafeMutablePointer<Float>.allocate(capacity: maxFramesPerCallback)
-        self.newRightScratch = UnsafeMutablePointer<Float>.allocate(capacity: maxFramesPerCallback)
+        self.oldScratch = .allocate(capacity: maxFramesPerCallback)
+        self.oldRightScratch = .allocate(capacity: maxFramesPerCallback)
+        self.newScratch = .allocate(capacity: maxFramesPerCallback)
+        self.newRightScratch = .allocate(capacity: maxFramesPerCallback)
     }
 
     deinit {
@@ -298,7 +274,6 @@ nonisolated final class ParametricEqualizerProcessor {
             throw ParametricEqualizerPreparationError.invalidSampleRate
         }
 
-
         let compiler = EqualizerStereoCompiler(sampleRate: sampleRate)
         return try compiler.prepare(definition?.directives ?? [])
     }
@@ -307,9 +282,7 @@ nonisolated final class ParametricEqualizerProcessor {
         guard state.sampleRate == sampleRate else {
             throw ParametricEqualizerPreparationError.invalidSampleRate
         }
-        targetLock.withLock { target in
-            target = state
-        }
+        targetLock.withLock { $0 = state }
         if state !== unityState { bypassLock.withLock { $0 = false } }
     }
 
@@ -317,9 +290,7 @@ nonisolated final class ParametricEqualizerProcessor {
 
     #if DEBUG
     func withPublicationLockForTesting(_ body: () -> Void) {
-        targetLock.withLock { _ in
-            body()
-        }
+        targetLock.withLock { _ in body() }
     }
     /// Keep alive on the state, not on the processor. The probe records the
     /// thread that runs its destruction. The probe must not capture the
@@ -358,21 +329,18 @@ nonisolated final class ParametricEqualizerProcessor {
         destructionAudioKey = audioKey
         destructionRecorder = recorder
     }
-    /// DEBUG-only control helper. Tag a fresh filter state with its identity
-    /// probe before first publish. Call only from test or control code, never
-    /// from the realtime callback.
     nonisolated static func makeProbedStateForTesting(
         definition: EqualizerDefinition?,
         sampleRate: Double
     ) throws -> ParametricEqualizerState {
         let state = try prepare(definition: definition, sampleRate: sampleRate)
-        state.destructionProbe = DestructionProbe(
-            id: ObjectIdentifier(state as AnyObject).hashValue,
-            kind: "filter",
-            recorder: destructionRecorder,
-            audioKey: destructionAudioKey
-        )
+        attachProbe(to: state)
         return state
+    }
+
+    private static func attachProbe(to state: ParametricEqualizerState) {
+        state.destructionProbe = DestructionProbe(id: ObjectIdentifier(state).hashValue, kind: "filter",
+                                                  recorder: destructionRecorder, audioKey: destructionAudioKey)
     }
     #endif
 
@@ -383,49 +351,28 @@ nonisolated final class ParametricEqualizerProcessor {
             return false
         }
         let state = try Self.prepare(definition: definition, sampleRate: sampleRate)
-        guard !state.isUnity else {
-            try publish(unityState)
-            return false
-        }
         #if DEBUG
-        // Tag the production state too: setTarget publishes fresh states on
-        // every call, and the proof must observe their release thread.
-        if state !== unityState {
-            state.destructionProbe = DestructionProbe(
-                id: ObjectIdentifier(state as AnyObject).hashValue,
-                kind: "filter",
-                recorder: Self.destructionRecorder,
-                audioKey: Self.destructionAudioKey
-            )
-        }
+        if !state.isUnity { Self.attachProbe(to: state) }
         #endif
-        try publish(state)
-        return true
+        try publish(state.isUnity ? unityState : state)
+        return !state.isUnity
     }
 
     func reset() {
-        resetLock.withLock { requested in
-            requested = true
-        }
+        resetLock.withLock { $0 = true }
     }
 
     /// Releases states retired by the render thread. Call from the control thread.
     func drainRetiredStates() {
-        retirementLock.withLock { retired in
-            retired = nil
-        }
+        retirementLock.withLock { $0 = nil }
     }
 
     /// Call only after the I/O callback has stopped.
     func cleanupAfterIOStopped() {
-        retirementLock.withLock { $0 = nil }
+        drainRetiredStates()
         pendingRetirement = nil
-        audioThreadTarget = nil
         activeState = unityState
-        transitionFrom = nil
         transitionTo = nil
-        pendingTarget = nil
-        observedTarget = nil
         transitionFrame = 0
         bypassLock.withLock { $0 = true }
     }
@@ -441,38 +388,23 @@ nonisolated final class ParametricEqualizerProcessor {
         guard frameCount > 0 else { return }
         precondition(frameCount <= maxFramesPerCallback)
         observePublishedTarget()
-        flushPendingRetirement()
         applyPendingReset()
 
         var offset = 0
         while offset < frameCount {
-            guard let from = transitionFrom, let to = transitionTo else {
-                activeState.process(
-                    inputLeft: inputLeft.advanced(by: offset),
-                    inputRight: inputRight?.advanced(by: offset),
-                    leftOutput: leftOutput.advanced(by: offset),
-                    rightOutput: rightOutput.advanced(by: offset),
-                    frameCount: frameCount - offset
-                )
+            let left = inputLeft + offset
+            let right = inputRight?.advanced(by: offset)
+            guard let to = transitionTo else {
+                activeState.process(inputLeft: left, inputRight: right, leftOutput: leftOutput + offset,
+                                    rightOutput: rightOutput + offset, frameCount: frameCount - offset)
                 return
             }
 
-            let remaining = transitionLength - transitionFrame
-            let segment = min(remaining, frameCount - offset)
-            from.process(
-                inputLeft: inputLeft.advanced(by: offset),
-                inputRight: inputRight?.advanced(by: offset),
-                leftOutput: oldScratch,
-                rightOutput: oldRightScratch,
-                frameCount: segment
-            )
-            to.process(
-                inputLeft: inputLeft.advanced(by: offset),
-                inputRight: inputRight?.advanced(by: offset),
-                leftOutput: newScratch,
-                rightOutput: newRightScratch,
-                frameCount: segment
-            )
+            let segment = min(transitionLength - transitionFrame, frameCount - offset)
+            activeState.process(inputLeft: left, inputRight: right, leftOutput: oldScratch,
+                         rightOutput: oldRightScratch, frameCount: segment)
+            to.process(inputLeft: left, inputRight: right, leftOutput: newScratch,
+                       rightOutput: newRightScratch, frameCount: segment)
 
             for index in 0..<segment {
                 let progress = Double(transitionFrame + index + 1) / Double(transitionLength)
@@ -488,50 +420,23 @@ nonisolated final class ParametricEqualizerProcessor {
             transitionFrame += segment
             offset += segment
             if transitionFrame == transitionLength {
-                finishTransition()
+                finishTransition(to: to)
             }
         }
     }
     // END REALTIME CALLBACK
 
     private func observePublishedTarget() {
-        enum TargetRead {
-            case value(ParametricEqualizerState?)
-        }
-
-        if let read = targetLock.withLockIfAvailable({ TargetRead.value($0) }),
-           case .value(let published) = read,
-           let published {
-            // Keep the unobserved intermediate alive until the audio side has
-            // a retirement path. The control publisher retains the newest
-            // target for retry.
-            if let old = audioThreadTarget, old !== observedTarget, old !== published,
-               old !== activeState, old !== transitionTo {
-                guard retire(old) else { return }
+        guard transitionTo == nil else { return }
+        if pendingRetirement != nil {
+            retirementLock.withLockIfAvailable { retired in
+                if retired == nil { swap(&retired, &pendingRetirement) }
             }
-            audioThreadTarget = published
+            guard pendingRetirement == nil else { return }
         }
-
-        guard let target = audioThreadTarget, target !== observedTarget else { return }
-        if transitionTo != nil, let pendingTarget, pendingTarget !== target {
-            guard retire(pendingTarget) else { return }
-            self.pendingTarget = nil
-        }
-        observedTarget = target
-        if transitionTo != nil {
-            if target !== transitionTo {
-                if let old = pendingTarget, old !== target, old !== activeState, old !== transitionTo {
-                    guard retire(old) else { return }
-                }
-                pendingTarget = target
-            }
-        } else if pendingRetirement != nil {
-            if let old = pendingTarget, old !== target {
-                guard retire(old) else { return }
-            }
-            pendingTarget = target
-        } else if target !== activeState {
-            beginTransition(to: target)
+        // Leave superseded targets owned by the publisher until a full ramp can start.
+        targetLock.withLockIfAvailable { published in
+            if published !== activeState { transitionTo = published }
         }
     }
 
@@ -544,79 +449,23 @@ nonisolated final class ParametricEqualizerProcessor {
             return
         }
         activeState.reset()
-        transitionFrom?.reset()
         transitionTo?.reset()
     }
 
-    private func beginTransition(to target: ParametricEqualizerState) {
-        guard target !== activeState else { return }
-        transitionFrom = activeState
-        transitionTo = target
-        transitionFrame = 0
-    }
-
-    private func finishTransition() {
-        guard let from = transitionFrom, let to = transitionTo else { return }
-        activeState = to
-        transitionFrom = nil
+    private func finishTransition(to target: ParametricEqualizerState) {
+        pendingRetirement = activeState
+        activeState = target
         transitionTo = nil
         transitionFrame = 0
-        if to === unityState, pendingTarget == nil {
-            targetLock.withLockIfAvailable { target in
-                guard target === unityState else { return }
+        if target === unityState {
+            targetLock.withLockIfAvailable { published in
+                guard published === unityState else { return }
                 bypassLock.withLockIfAvailable { $0 = true }
             }
         }
-        // retire() never reports failure: it holds in pendingRetirement when
-        // the shared slot is full, and flushPendingRetirement() moves that
-        // hold to control on a later callback. The branch stays explicit so
-        // a future bounded retire keeps this call site honest.
-        guard retire(from) else {
-            transitionFrom = from
-            return
-        }
-
-        if let pending = pendingTarget {
-            pendingTarget = nil
-            if pending !== activeState {
-                beginTransition(to: pending)
-            }
-        }
-    }
-
-    @discardableResult
-    private func retire(_ state: ParametricEqualizerState) -> Bool {
-        guard pendingRetirement == nil else { return false }
-        if retirementLock.withLockIfAvailable({ retired in
-            guard retired == nil else { return false }
-            retired = state
-            return true
-        }) == true {
-            return true
-        }
-        pendingRetirement = state
-        return true
-    }
-
-    private func flushPendingRetirement() {
-        guard let pendingRetirement else { return }
-        guard retirementLock.withLockIfAvailable({ retired in
-            guard retired == nil else { return false }
-            retired = pendingRetirement
-            return true
-        }) == true else {
-            return
-        }
-        self.pendingRetirement = nil
-        if let pending = pendingTarget {
-            pendingTarget = nil
-            if pending !== activeState {
-                beginTransition(to: pending)
-            }
-        }
+        observePublishedTarget()
     }
 }
-
 
 nonisolated private final class EqualizerStereoCompiler {
     private let sampleRate: Double

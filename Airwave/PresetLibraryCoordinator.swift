@@ -3,7 +3,15 @@ import Combine
 import Foundation
 import UniformTypeIdentifiers
 
-nonisolated struct PresetLibraryFailure: Equatable {
+nonisolated enum PresetCollisionPolicy: Sendable { case reject, replace }
+
+nonisolated struct PresetImportResult<Preset> {
+    let imported: [Preset]
+    let skipped: [String]
+    let failures: [PresetLibraryFailure]
+}
+
+nonisolated struct PresetLibraryFailure: Equatable, Sendable {
     let filename: String
     let reason: String
     var folderToChoose: URL? = nil
@@ -13,6 +21,22 @@ nonisolated struct PresetLibraryPreflight {
     let acceptable: [URL]
     let conflicts: [URL]
     let rejected: [PresetLibraryFailure]
+
+    static func check(_ urls: [URL], conflictsWithExisting: (URL) throws -> Bool,
+                      failure: (URL, Error) -> PresetLibraryFailure) -> Self {
+        var accepted: [URL] = []
+        var conflicts: [URL] = []
+        var rejected: [PresetLibraryFailure] = []
+        for url in urls {
+            do {
+                if try conflictsWithExisting(url) { conflicts.append(url) }
+                else { accepted.append(url) }
+            } catch {
+                rejected.append(failure(url, error))
+            }
+        }
+        return Self(acceptable: accepted, conflicts: conflicts, rejected: rejected)
+    }
 }
 
 nonisolated struct PresetLibraryRow<Preset: Identifiable>: Identifiable {
@@ -72,7 +96,7 @@ nonisolated struct PresetLibraryMessage: Equatable {
 protocol PresetLibraryManaging: AnyObject {
     associatedtype Preset: Identifiable & Equatable
 
-    func preflightLibraryImport(_ urls: [URL]) async -> PresetLibraryPreflight
+    func preflightImport(_ urls: [URL]) async -> PresetLibraryPreflight
     func importLibraryPresets(_ urls: [URL], replacingConflicts: Bool) async -> [PresetLibraryFailure]
     func deleteLibraryPreset(_ preset: Preset) -> Bool
     /// "<name>: <reason>" describing the last delete failure, if the manager has one.
@@ -116,69 +140,63 @@ nonisolated struct PresetLibraryDeletion {
 /// Import, conflict resolution, and deletion for any preset library.
 @MainActor
 final class PresetLibraryCoordinator: ObservableObject {
-    @Published private(set) var conflicts: [URL] = []
+    private struct PendingImport {
+        let urls: [URL]
+        let conflicts: [URL]
+        let failures: [PresetLibraryFailure]
+    }
+
+    @Published private var pending: PendingImport?
+    var conflicts: [URL] { pending?.conflicts ?? [] }
     @Published private(set) var message: PresetLibraryMessage?
 
     let configuration: PresetLibraryConfiguration
     private let preflight: ([URL]) async -> PresetLibraryPreflight
     private let performImport: ([URL], Bool) async -> [PresetLibraryFailure]
     private let reveal: () -> Void
-    private var pendingURLs: [URL] = []
-    private var pendingFailures: [PresetLibraryFailure] = []
     private var operation: Task<Void, Never>?
-    private var generation = 0
 
     init<Manager: PresetLibraryManaging>(
         manager: Manager,
         configuration: PresetLibraryConfiguration
     ) {
         self.configuration = configuration
-        self.preflight = { await manager.preflightLibraryImport($0) }
+        self.preflight = { await manager.preflightImport($0) }
         self.performImport = { await manager.importLibraryPresets($0, replacingConflicts: $1) }
         self.reveal = { manager.revealLibraryDirectory() }
     }
 
     func receive(_ urls: [URL]) {
-        generation += 1
-        let generation = generation
         operation?.cancel()
+        pending = nil
         message = nil
-        conflicts = []
-        pendingURLs = []
-        pendingFailures = []
         guard !urls.isEmpty else { return }
-
-        operation = Task { [weak self, preflight] in
+        operation = Task { [weak self, preflight, performImport] in
             let result = await preflight(urls)
-            guard let self, !Task.isCancelled, self.generation == generation else { return }
-            let validURLs = urls.filter { url in
-                result.acceptable.contains(url) || result.conflicts.contains(url)
+            guard !Task.isCancelled, self != nil else { return }
+            let allowed = Set(result.acceptable + result.conflicts)
+            let valid = urls.filter(allowed.contains)
+            if !result.conflicts.isEmpty {
+                self?.pending = PendingImport(urls: valid, conflicts: result.conflicts, failures: result.rejected)
+                return
             }
-            self.pendingFailures = result.rejected
-            if result.conflicts.isEmpty {
-                self.importURLs(validURLs, replacingConflicts: false, preflightFailures: result.rejected)
-            } else {
-                self.pendingURLs = validURLs
-                self.conflicts = result.conflicts
-            }
+            let failures = await performImport(valid, false)
+            guard !Task.isCancelled else { return }
+            self?.message = self?.makeMessage(failures: result.rejected + failures)
         }
     }
 
     func resolveConflicts(_ resolution: PresetLibraryConflictResolution) {
-        guard !conflicts.isEmpty else { return }
-        let urls = pendingURLs
-        let failures = pendingFailures
-        pendingURLs = []
-        pendingFailures = []
-        conflicts = []
-
-        switch resolution {
-        case .replace:
-            importURLs(urls, replacingConflicts: true, preflightFailures: failures)
-        case .keepExisting:
-            importURLs(urls, replacingConflicts: false, preflightFailures: failures)
-        case .cancel:
-            message = makeMessage(failures: failures)
+        guard let pending else { return }
+        self.pending = nil
+        guard resolution != .cancel else {
+            message = makeMessage(failures: pending.failures)
+            return
+        }
+        operation = Task { [weak self, performImport] in
+            let failures = await performImport(pending.urls, resolution == .replace)
+            guard !Task.isCancelled else { return }
+            self?.message = self?.makeMessage(failures: pending.failures + failures)
         }
     }
 
@@ -242,29 +260,8 @@ final class PresetLibraryCoordinator: ObservableObject {
         return true
     }
 
-    private func importURLs(
-        _ urls: [URL],
-        replacingConflicts: Bool,
-        preflightFailures: [PresetLibraryFailure] = []
-    ) {
-        let generation = generation
-        operation = Task { [weak self, performImport] in
-            let failures = await performImport(urls, replacingConflicts)
-            guard let self, !Task.isCancelled, self.generation == generation else { return }
-            self.message = self.makeMessage(failures: preflightFailures + failures)
-        }
-    }
-
     func waitForIdle() async {
-        // Drain the newest operation chain. importURLs() replaces the handle
-        // from inside the preflight task, so loop until no unawaited task
-        // remains. Bounded: one receive installs at most a preflight task that
-        // installs at most one import task.
-        for _ in 0..<8 {
-            guard let current = operation else { return }
-            await current.value
-            guard operation != nil else { return }
-        }
+        await operation?.value
     }
 
     private func makeMessage(failures: [PresetLibraryFailure]) -> PresetLibraryMessage? {
@@ -293,23 +290,9 @@ extension PresetLibraryManaging {
 // MARK: - Manager adapters
 
 extension HRIRManager: PresetLibraryManaging {
-    func preflightLibraryImport(_ urls: [URL]) async -> PresetLibraryPreflight {
-        // Bounded header read only; stays on the main actor with the
-        // manager. Full decode/copy runs off-main in importPresetsAsync.
-        // Never use Task.detached + assumeIsolated here: detached runs
-        // off-main and the assertion traps with EXC_BREAKPOINT.
-        let preflight = preflightImport(urls)
-        return PresetLibraryPreflight(
-            acceptable: preflight.acceptable,
-            conflicts: preflight.conflicts,
-            rejected: preflight.rejected.map { .init(filename: $0.filename, reason: $0.reason) }
-        )
-    }
 
     func importLibraryPresets(_ urls: [URL], replacingConflicts: Bool) async -> [PresetLibraryFailure] {
-        await importPresetsAsync(urls, collisionPolicy: replacingConflicts ? .replace : .reject)
-            .failures
-            .map { .init(filename: $0.filename, reason: $0.reason) }
+        await importPresetsAsync(urls, collisionPolicy: replacingConflicts ? .replace : .reject).failures
     }
 
     func deleteLibraryPreset(_ preset: HRIRPreset) -> Bool { deletePreset(preset) }
@@ -322,19 +305,9 @@ extension HRIRManager: PresetLibraryManaging {
 }
 
 extension EqualizerManager: PresetLibraryManaging {
-    func preflightLibraryImport(_ urls: [URL]) async -> PresetLibraryPreflight {
-        let preflight = preflightImport(urls)
-        return PresetLibraryPreflight(
-            acceptable: preflight.acceptable,
-            conflicts: preflight.conflicts,
-            rejected: preflight.rejected.map { .init(filename: $0.filename, reason: $0.reason, folderToChoose: $0.folderToChoose) }
-        )
-    }
 
     func importLibraryPresets(_ urls: [URL], replacingConflicts: Bool) async -> [PresetLibraryFailure] {
-        importPresets(urls, collisionPolicy: replacingConflicts ? .replace : .reject)
-            .failures
-            .map { .init(filename: $0.filename, reason: $0.reason, folderToChoose: $0.folderToChoose) }
+        importPresets(urls, collisionPolicy: replacingConflicts ? .replace : .reject).failures
     }
 
     func deleteLibraryPreset(_ preset: EqualizerPreset) -> Bool { delete(preset) }

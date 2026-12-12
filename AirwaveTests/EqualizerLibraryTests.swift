@@ -9,50 +9,30 @@ final class EqualizerLibraryTests: XCTestCase {
         let files = try ["Bass Booster", "Bass Reducer", "Treble Booster", "Treble Reducer", "Vocal Booster"].map {
             try context.writePreset(named: "\($0).txt", preamp: 1)
         }
-        let manager = EqualizerManager(
-            managedDirectory: context.managed,
-            fileManager: .default,
-            defaults: context.defaults,
-            securityScope: context.securityScope,
-            bundledPresetCatalog: BundledPresetCatalog(equalizerFiles: files)
-        )
+        let manager = context.relaunch(bundled: files)
 
         XCTAssertEqual(
             manager.presets.map(\.displayName),
-            ["Bass Booster", "Bass Reducer", "Treble Booster", "Treble Reducer", "Vocal Booster"]
-        )
+            ["Bass Booster", "Bass Reducer", "Treble Booster", "Treble Reducer", "Vocal Booster"])
         XCTAssertTrue(manager.presets.allSatisfy { $0.definition.preampDB == 1 })
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(
-            at: context.managed,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ).filter { $0.pathExtension == "txt" }.count, 5)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(
+                at: context.managed, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+            ).filter { $0.pathExtension == "txt" }.count, 5)
     }
 
     func testBundledSeedingIsIdempotentAndDoesNotOverwriteExistingFiles() throws {
         let context = try TestContext()
         let sourceFile = try context.writePreset(named: "Bass Booster.txt", preamp: 1)
         let sourceFiles = [sourceFile]
-        _ = EqualizerManager(
-            managedDirectory: context.managed,
-            fileManager: .default,
-            defaults: context.defaults,
-            securityScope: context.securityScope,
-            bundledPresetCatalog: BundledPresetCatalog(equalizerFiles: sourceFiles)
-        )
+        _ = context.relaunch(bundled: sourceFiles)
         let managedFile = context.managed.appendingPathComponent("Bass Booster.txt")
         let originalBytes = try Data(contentsOf: managedFile)
 
         try Data("Preamp: 99 dB\n".utf8).write(to: managedFile)
         try FileManager.default.removeItem(at: context.managed.appendingPathComponent(".bundled-presets.json"))
 
-        let relaunched = EqualizerManager(
-            managedDirectory: context.managed,
-            fileManager: .default,
-            defaults: context.defaults,
-            securityScope: context.securityScope,
-            bundledPresetCatalog: BundledPresetCatalog(equalizerFiles: sourceFiles)
-        )
+        let relaunched = context.relaunch(bundled: sourceFiles)
 
         XCTAssertEqual(try Data(contentsOf: managedFile), Data("Preamp: 99 dB\n".utf8))
         XCTAssertEqual(relaunched.presets.first?.definition.preampDB, 99)
@@ -65,23 +45,11 @@ final class EqualizerLibraryTests: XCTestCase {
             try context.writePreset(named: "\($0).txt", preamp: 1)
         }
         let allFiles = initialFiles + [try context.writePreset(named: "Vocal Booster.txt", preamp: 1)]
-        let manager = EqualizerManager(
-            managedDirectory: context.managed,
-            fileManager: .default,
-            defaults: context.defaults,
-            securityScope: context.securityScope,
-            bundledPresetCatalog: BundledPresetCatalog(equalizerFiles: initialFiles)
-        )
+        let manager = context.relaunch(bundled: initialFiles)
         let deleted = try XCTUnwrap(manager.presets.first { $0.displayName == "Bass Booster" })
         XCTAssertTrue(manager.delete(deleted))
 
-        let relaunched = EqualizerManager(
-            managedDirectory: context.managed,
-            fileManager: .default,
-            defaults: context.defaults,
-            securityScope: context.securityScope,
-            bundledPresetCatalog: BundledPresetCatalog(equalizerFiles: allFiles)
-        )
+        let relaunched = context.relaunch(bundled: allFiles)
 
         XCTAssertNil(relaunched.presets.first { $0.displayName == "Bass Booster" })
         XCTAssertNotNil(relaunched.presets.first { $0.displayName == "Vocal Booster" })
@@ -103,12 +71,7 @@ final class EqualizerLibraryTests: XCTestCase {
         XCTAssertEqual(result.imported.map(\.displayName), ["Zulu", "Alpha"])
         XCTAssertEqual(context.manager.presets.map(\.displayName), ["Alpha", "Zulu"])
 
-        let relaunched = EqualizerManager(
-            managedDirectory: context.managed,
-            fileManager: .default,
-            defaults: context.defaults,
-            securityScope: context.securityScope
-        )
+        let relaunched = context.relaunch()
 
         XCTAssertEqual(relaunched.presets.map(\.id), context.manager.presets.map(\.id))
         XCTAssertEqual(relaunched.presets.map(\.definition), context.manager.presets.map(\.definition))
@@ -123,12 +86,7 @@ final class EqualizerLibraryTests: XCTestCase {
         XCTAssertTrue(result.failures.isEmpty)
         let imported = try XCTUnwrap(result.imported.first)
         try FileManager.default.removeItem(at: source)
-        let relaunched = EqualizerManager(
-            managedDirectory: context.managed,
-            fileManager: .default,
-            defaults: context.defaults,
-            securityScope: context.securityScope
-        )
+        let relaunched = context.relaunch()
 
         let selected = try XCTUnwrap(relaunched.preset(id: imported.id))
         XCTAssertEqual(selected.definition, imported.definition)
@@ -216,8 +174,7 @@ final class EqualizerLibraryTests: XCTestCase {
             Filter: ON PK Fc 330 Hz Gain -1 dB Q 1
             """.utf8).write(to: source.appendingPathComponent("config.txt"))
         try Data("Include: ../Shared.txt\n".utf8).write(to: filters.appendingPathComponent("Room curve.txt"))
-        try Data("Filter: ON PK Fc 220 Hz Gain -1 dB Q 1\n".utf8)
-            .write(to: source.appendingPathComponent("Shared.txt"))
+        try Data("Filter: ON PK Fc 220 Hz Gain -1 dB Q 1\n".utf8).write(to: source.appendingPathComponent("Shared.txt"))
 
         XCTAssertEqual(context.manager.preflightImport([source]).acceptable, [source])
         let result = context.manager.importPresets([source], collisionPolicy: .reject)
@@ -311,12 +268,7 @@ final class EqualizerLibraryTests: XCTestCase {
         let invalid = context.managed.appendingPathComponent("broken.txt")
         try Data("Include: other.txt\n".utf8).write(to: invalid)
 
-        let manager = EqualizerManager(
-            managedDirectory: context.managed,
-            fileManager: .default,
-            defaults: context.defaults,
-            securityScope: context.securityScope
-        )
+        let manager = context.relaunch()
 
         XCTAssertTrue(manager.presets.isEmpty)
         XCTAssertEqual(manager.libraryError?.filename, "broken.txt")
@@ -328,12 +280,7 @@ final class EqualizerLibraryTests: XCTestCase {
         let imported = try XCTUnwrap(context.manager.importPresets([source], collisionPolicy: .reject).imported.first)
         try FileManager.default.removeItem(at: imported.fileURL)
 
-        let relaunched = EqualizerManager(
-            managedDirectory: context.managed,
-            fileManager: .default,
-            defaults: context.defaults,
-            securityScope: context.securityScope
-        )
+        let relaunched = context.relaunch()
 
         XCTAssertTrue(relaunched.presets.isEmpty)
         XCTAssertEqual(relaunched.libraryError?.filename, "Selected.txt")
@@ -505,12 +452,7 @@ final class EqualizerLibraryTests: XCTestCase {
         try Data("Preamp: 1 dB\n".utf8).write(to: valid)
         try Data("{not-json".utf8).write(to: context.managed.appendingPathComponent("manifest.json"))
 
-        let reloaded = EqualizerManager(
-            managedDirectory: context.managed,
-            fileManager: .default,
-            defaults: context.defaults,
-            securityScope: context.securityScope
-        )
+        let reloaded = context.relaunch()
 
         XCTAssertEqual(reloaded.presets.map(\.displayName), ["Valid"])
         XCTAssertEqual(reloaded.libraryError?.filename, "manifest.json")
@@ -528,9 +470,7 @@ final class EqualizerLibraryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: context.managed.appendingPathComponent("Curve.txt").path))
 
         writer.shouldFail = false
-        let imported = try XCTUnwrap(
-            context.manager.importPresets([source], collisionPolicy: .reject).imported.first
-        )
+        let imported = try XCTUnwrap(context.manager.importPresets([source], collisionPolicy: .reject).imported.first)
         let originalBytes = try Data(contentsOf: imported.fileURL)
 
         writer.shouldFail = true
@@ -546,36 +486,30 @@ private final class TestContext {
     let root: URL
     let managed: URL
     let sourceDirectory: URL
-    let defaults: UserDefaults
     let securityScope = EqualizerSecurityScopeFake()
     let manager: EqualizerManager
-    private let defaultsSuiteName: String
 
     init(
         manifestWriter: EqualizerManifestWriting = DefaultEqualizerManifestWriter(),
-        bundledPresetCatalog: BundledPresetCatalog? = nil,
-        startWatcher: Bool = false
+        bundledPresetCatalog: BundledPresetCatalog? = nil, startWatcher: Bool = false
     ) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         managed = root.appendingPathComponent("Equalizer Presets", isDirectory: true)
         sourceDirectory = root.appendingPathComponent("source", isDirectory: true)
         try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
-        defaultsSuiteName = "EqualizerLibraryTests.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuiteName))
         manager = EqualizerManager(
-            managedDirectory: managed,
-            fileManager: .default,
-            defaults: defaults,
-            securityScope: securityScope,
-            manifestWriter: manifestWriter,
-            bundledPresetCatalog: bundledPresetCatalog,
-            startWatcher: startWatcher
-        )
+            managedDirectory: managed, securityScope: securityScope,
+            manifestWriter: manifestWriter, bundledPresetCatalog: bundledPresetCatalog, startWatcher: startWatcher)
     }
 
     deinit {
         try? FileManager.default.removeItem(at: root)
-        defaults.removePersistentDomain(forName: defaultsSuiteName)
+    }
+
+    func relaunch(bundled files: [URL]? = nil) -> EqualizerManager {
+        EqualizerManager(managedDirectory: managed,
+                         securityScope: securityScope,
+                         bundledPresetCatalog: files.map { BundledPresetCatalog(equalizerFiles: $0) })
     }
 
     func writePreset(named name: String, preamp: Double?, directory: URL? = nil) throws -> URL {
@@ -589,11 +523,7 @@ private final class TestContext {
 }
 
 @MainActor
-private func waitForEqualizerPreset(
-    named name: String,
-    in manager: EqualizerManager,
-    shouldExist: Bool = true
-) {
+private func waitForEqualizerPreset(named name: String, in manager: EqualizerManager, shouldExist: Bool = true) {
     let deadline = Date().addingTimeInterval(3)
     while (manager.presets.contains { $0.displayName == name }) != shouldExist && Date() < deadline {
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
@@ -604,9 +534,7 @@ private final class EqualizerManifestWriterFake: EqualizerManifestWriting {
     var shouldFail = false
 
     func write(_ data: Data, to url: URL) throws {
-        if shouldFail {
-            throw NSError(domain: "EqualizerLibraryTests", code: 1)
-        }
+        if shouldFail { throw NSError(domain: "EqualizerLibraryTests", code: 1) }
         try data.write(to: url, options: .atomic)
     }
 }
@@ -620,9 +548,7 @@ private final class EqualizerSecurityScopeFake: EqualizerSecurityScopeAccessing 
         return true
     }
 
-    func stopAccessingSecurityScopedResource(for url: URL) {
-        stopCount += 1
-    }
+    func stopAccessingSecurityScopedResource(for url: URL) { stopCount += 1 }
 }
 private func makeEqualizerImpulseWAV(channels: [[Int16]], sampleRate: UInt32 = 48_000) -> Data {
     let channelCount = UInt16(channels.count)
@@ -647,10 +573,6 @@ private func makeEqualizerImpulseWAV(channels: [[Int16]], sampleRate: UInt32 = 4
     append(UInt16(16))
     data.append(contentsOf: "data".utf8)
     append(byteCount)
-    for index in 0..<frameCount {
-        for channel in channels {
-            append(channel[index])
-        }
-    }
+    for index in 0..<frameCount { for channel in channels { append(channel[index]) } }
     return data
 }

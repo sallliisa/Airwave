@@ -80,15 +80,6 @@ nonisolated enum OutputRoutingResolution: Equatable, Sendable {
 /// source capture is resolved from the device's own metadata and stereo
 /// preference, so changing the headphone jack never changes the captured feed.
 nonisolated enum OutputRoutingResolver {
-    private enum SourceResolution {
-        case success(stream: OutputStreamDescriptor, channels: [Int], layout: InputLayout)
-        case failure(String)
-    }
-
-    private static let stereoLeftLabels: Set<UInt32> = [1, 38, 208, 301]
-    private static let stereoRightLabels: Set<UInt32> = [2, 39, 209, 302]
-    private static let unmappedLabels: Set<UInt32> = [0, 0xFFFF_FFFF]
-
     static func resolve(
         output: OutputDeviceDescriptor,
         channels: StereoOutputChannels? = nil
@@ -109,42 +100,43 @@ nonisolated enum OutputRoutingResolver {
             return .unsupported(reason: "Airwave could not resolve this device's output stream ranges.")
         }
 
-        let explicitAssignment = channels != nil
-        let selectedOutputChannels: StereoOutputChannels
-        if let channels {
-            guard isValidDestination(channels, output: output, streams: streams) else {
-                return .unsupported(reason: "Choose two distinct output channels available on this device.")
-            }
-            selectedOutputChannels = channels
-        } else if let preferred = output.preferredStereoChannels,
-                  isValidDestination(preferred, output: output, streams: streams) {
-            selectedOutputChannels = preferred
+        let count = output.outputChannelCount
+        let preferred = output.preferredStereoChannels
+        let fallback = StereoOutputChannels(left: 1, right: 2)
+        let destination = channels ?? preferred.flatMap { isValidDestination($0, output: output) ? $0 : nil } ?? fallback
+        guard isValidDestination(destination, output: output) else {
+            return .unsupported(reason: channels == nil
+                ? "Airwave could not find two available output channels on this device."
+                : "Choose two distinct output channels available on this device.")
+        }
+
+        let mapped = InputLayoutResolver.hasMapping(output.channelLabels)
+        let stereo = count == 2 || (count == 4 && (!mapped || InputLayoutResolver.hasTwoStereoPairs(output.channelLabels)))
+        let sources: [Int]
+        let layout: InputLayout
+        if stereo {
+            let pair = preferred.flatMap { $0.isInRange(channelCount: count) ? $0 : nil } ?? fallback
+            sources = [pair.left, pair.right]
+            layout = .stereo
         } else {
-            let fallback = StereoOutputChannels(left: 1, right: 2)
-            guard isValidDestination(fallback, output: output, streams: streams) else {
-                return .unsupported(reason: "Airwave could not find two available output channels on this device.")
+            guard mapped || [6, 8, 12].contains(count) else {
+                return .unsupported(reason: "Airwave could not determine a supported input layout for this output.")
             }
-            selectedOutputChannels = fallback
+            switch InputLayoutResolver.resolve(channelLabels: output.channelLabels, channelCount: count) {
+            case .supported(let resolved): layout = resolved
+            case .unsupported(let reason): return .unsupported(reason: reason)
+            }
+            sources = Array(1...count)
         }
-
-        let source: (stream: OutputStreamDescriptor, channels: [Int], layout: InputLayout)?
-        switch sourceSelection(output: output, streams: streams) {
-        case .success(let stream, let channels, let layout): source = (stream, channels, layout)
-        case .failure(let reason): return .unsupported(reason: reason)
+        guard let stream = streams.first(where: { stream in sources.allSatisfy { stream.contains(channel: $0) } }) else {
+            return .unsupported(reason: stereo
+                ? "The selected stereo source channels span multiple output streams or are unavailable."
+                : "The supported surround source spans multiple output streams.")
         }
-        guard let source else {
-            return .unsupported(reason: "Airwave could not resolve a stereo or supported surround source stream.")
-        }
-
         return .resolved(ResolvedOutputRouting(
-            device: output,
-            outputChannels: selectedOutputChannels,
-            tapStreamIndex: source.stream.streamIndex,
-            nativeWidth: source.stream.channelCount,
-            sourceChannelIndices: source.channels,
-            inputLayout: source.layout,
-            sampleRate: output.nominalSampleRate,
-            isExplicitAssignment: explicitAssignment
+            device: output, outputChannels: destination, tapStreamIndex: stream.streamIndex,
+            nativeWidth: stream.channelCount, sourceChannelIndices: sources.map { $0 - stream.startingChannel },
+            inputLayout: layout, sampleRate: output.nominalSampleRate, isExplicitAssignment: channels != nil
         ))
     }
 
@@ -156,13 +148,7 @@ nonisolated enum OutputRoutingResolver {
             output: routing.device,
             channels: routing.isExplicitAssignment ? routing.outputChannels : nil
         ) else { return false }
-        return current.outputChannels == routing.outputChannels
-            && current.isExplicitAssignment == routing.isExplicitAssignment
-            && current.tapStreamIndex == routing.tapStreamIndex
-            && current.nativeWidth == routing.nativeWidth
-            && current.sourceChannelIndices == routing.sourceChannelIndices
-            && current.inputLayout == routing.inputLayout
-            && current.sampleRate == routing.sampleRate
+        return OutputRoutingSummary(current) == OutputRoutingSummary(routing)
     }
 
     /// Destination validation is device-global: the two channels may be in
@@ -171,16 +157,6 @@ nonisolated enum OutputRoutingResolver {
         channels.isInRange(channelCount: output.outputChannelCount)
             && output.outputStreams.contains(where: { $0.contains(channel: channels.left) })
             && output.outputStreams.contains(where: { $0.contains(channel: channels.right) })
-    }
-
-    private static func isValidDestination(
-        _ channels: StereoOutputChannels,
-        output: OutputDeviceDescriptor,
-        streams: [OutputStreamDescriptor]
-    ) -> Bool {
-        isValidDestination(channels, output: output)
-            && streams.contains(where: { $0.contains(channel: channels.left) })
-            && streams.contains(where: { $0.contains(channel: channels.right) })
     }
 
     private static func areUsable(
@@ -202,86 +178,5 @@ nonisolated enum OutputRoutingResolver {
             }
         }
         return true
-    }
-
-    private static func sourceSelection(
-        output: OutputDeviceDescriptor,
-        streams: [OutputStreamDescriptor]
-    ) -> SourceResolution {
-        if output.outputChannelCount == 2 {
-            guard let source = stereoSourcePair(output: output, streams: streams) else {
-                return .failure("The selected stereo source channels span multiple output streams or are unavailable.")
-            }
-            return .success(stream: source.stream, channels: source.channels, layout: source.layout)
-        }
-
-        let labels = output.channelLabels
-        let hasMappedLabels = labels?.contains(where: { !unmappedLabels.contains($0) }) == true
-        let isUnlabeledFourChannel = output.outputChannelCount == 4 && !hasMappedLabels
-        let isDuplicateStereoPair = output.outputChannelCount == 4 && hasDuplicateStereoLabels(labels)
-
-        if isUnlabeledFourChannel || isDuplicateStereoPair {
-            guard let channels = stereoSourcePair(output: output, streams: streams) else {
-                return .failure("The selected stereo source channels span multiple output streams or are unavailable.")
-            }
-            return .success(stream: channels.stream, channels: channels.channels, layout: channels.layout)
-        }
-
-        guard hasMappedLabels || [6, 8, 12].contains(output.outputChannelCount) else {
-            return .failure("Airwave could not determine a supported input layout for this output.")
-        }
-
-        switch InputLayoutResolver.resolve(
-            channelLabels: labels,
-            channelCount: output.outputChannelCount
-        ) {
-        case .supported(let layout):
-            guard let stream = stream(
-                containing: Array(1...output.outputChannelCount),
-                in: streams
-            ) else {
-                return .failure("The supported surround source spans multiple output streams.")
-            }
-            return .success(
-                stream: stream,
-                channels: (1...output.outputChannelCount).map { $0 - stream.startingChannel },
-                layout: layout
-            )
-        case .unsupported(let reason):
-            return .failure(reason)
-        }
-    }
-
-    private static func stereoSourcePair(
-        output: OutputDeviceDescriptor,
-        streams: [OutputStreamDescriptor]
-    ) -> (stream: OutputStreamDescriptor, channels: [Int], layout: InputLayout)? {
-        let pair: StereoOutputChannels
-        if let preferred = output.preferredStereoChannels,
-           preferred.isInRange(channelCount: output.outputChannelCount) {
-            pair = preferred
-        } else {
-            pair = StereoOutputChannels(left: 1, right: 2)
-        }
-        guard let stream = stream(containing: [pair.left, pair.right], in: streams) else { return nil }
-        return (
-            stream: stream,
-            channels: [pair.left - stream.startingChannel, pair.right - stream.startingChannel],
-            layout: .stereo
-        )
-    }
-
-    private static func stream(
-        containing channels: [Int],
-        in streams: [OutputStreamDescriptor]
-    ) -> OutputStreamDescriptor? {
-        streams.first { stream in channels.allSatisfy { stream.contains(channel: $0) } }
-    }
-
-    private static func hasDuplicateStereoLabels(_ labels: [UInt32]?) -> Bool {
-        guard let labels, labels.count == 4 else { return false }
-        let leftCount = labels.filter(stereoLeftLabels.contains).count
-        let rightCount = labels.filter(stereoRightLabels.contains).count
-        return leftCount == 2 && rightCount == 2
     }
 }

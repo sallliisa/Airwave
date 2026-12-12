@@ -10,18 +10,13 @@ final class ApplicationLifecycleCoordinator: NSObject {
     static let aboutWindowIdentifier = NSUserInterfaceItemIdentifier("com.southneuhof.Airwave.about")
 
     private let application: ApplicationLifecycleApplication
-    private var explicitQuitRequested = false
+    private var quitRequested = false
     private var systemTerminationRequested = false
-    private var updateRelaunchTerminationRequested = false
-    private var observesWindows = false
     private var appliedActivationPolicy: NSApplication.ActivationPolicy?
-    private var pendingFocusedSpaceDeparture = false
-    private var restoreFocusOnSpaceReturn = false
-    private var focusDepartureGeneration = 0
-    private weak var departingFocusWindow: NSWindow?
-    private let focusWindowState: (NSWindow) -> FocusWindowState
-    private let activateApplication: () -> Void
-    private let restoreWindow: (NSWindow) -> Void
+    private let focus = WindowFocus()
+    private let focusWindowState: @MainActor (NSWindow) -> FocusWindowState
+    private let activateApplication: @MainActor () -> Void
+    private let restoreWindow: @MainActor (NSWindow) -> Void
 
     struct FocusWindowState {
         let isKeyWindow: Bool
@@ -32,17 +27,17 @@ final class ApplicationLifecycleCoordinator: NSObject {
     init(
         application: ApplicationLifecycleApplication,
         observeWindows: Bool = true,
-        focusWindowState: @escaping (NSWindow) -> FocusWindowState = { window in
+        focusWindowState: @escaping @MainActor (NSWindow) -> FocusWindowState = { window in
             FocusWindowState(
                 isKeyWindow: window.isKeyWindow,
                 isMiniaturized: window.isMiniaturized,
                 isOnActiveSpace: window.isOnActiveSpace
             )
         },
-        activateApplication: @escaping () -> Void = {
+        activateApplication: @escaping @MainActor () -> Void = {
             NSApp.activate(ignoringOtherApps: true)
         },
-        restoreWindow: @escaping (NSWindow) -> Void = { window in
+        restoreWindow: @escaping @MainActor (NSWindow) -> Void = { window in
             window.orderFrontRegardless()
             window.makeKeyAndOrderFront(nil)
         }
@@ -53,37 +48,13 @@ final class ApplicationLifecycleCoordinator: NSObject {
         self.restoreWindow = restoreWindow
         super.init()
         guard observeWindows else { return }
-        observesWindows = true
-        let center = NotificationCenter.default
-        center.addObserver(
-            self,
-            selector: #selector(trackedWindowWillClose(_:)),
-            name: NSWindow.willCloseNotification,
-            object: nil
-        )
-        center.addObserver(
-            self,
-            selector: #selector(trackedWindowDidMiniaturize(_:)),
-            name: NSWindow.didMiniaturizeNotification,
-            object: nil
-        )
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self,
-            selector: #selector(activeSpaceDidChange),
-            name: NSWorkspace.activeSpaceDidChangeNotification,
-            object: nil
-        )
-    }
-
-    deinit {
-        if observesWindows {
-            NotificationCenter.default.removeObserver(self)
-            NSWorkspace.shared.notificationCenter.removeObserver(self)
+        for name in [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)), name: name, object: nil)
         }
-    }
-
-    static func activationPolicy(hasVisibleUserWindow: Bool) -> NSApplication.ActivationPolicy {
-        hasVisibleUserWindow ? .regular : .accessory
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(handleActiveSpaceDidChange),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
+        )
     }
 
     func prepareToPresentUserWindow() {
@@ -91,23 +62,18 @@ final class ApplicationLifecycleCoordinator: NSObject {
     }
 
     func updateActivationPolicy() {
-        let hasVisibleWindow = application.windows.contains(where: Self.isUserFacingWindow)
-        updateActivationPolicy(hasVisibleUserWindow: hasVisibleWindow)
-    }
-
-    func updateActivationPolicy(hasVisibleUserWindow: Bool) {
-        apply(Self.activationPolicy(hasVisibleUserWindow: hasVisibleUserWindow))
+        apply(application.windows.contains(where: Self.isUserFacingWindow) ? .regular : .accessory)
     }
 
     func closeAllUserWindows() {
         application.windows.filter {
-            Self.isUserFacingWindow($0) || Self.isMenuBarPopover($0)
+            Self.isUserFacingWindow($0) || $0.isMenuBarPopover
         }.forEach { $0.close() }
-        updateActivationPolicy(hasVisibleUserWindow: false)
+        apply(.accessory)
     }
 
     func requestExplicitQuit() {
-        explicitQuitRequested = true
+        quitRequested = true
         application.terminate(nil)
     }
 
@@ -116,65 +82,31 @@ final class ApplicationLifecycleCoordinator: NSObject {
     }
 
     func beginUpdateRelaunchTermination() {
-        updateRelaunchTerminationRequested = true
+        quitRequested = true
     }
 
     func applicationWillResignActive() {
-        guard let window = focusTrackedWindow else {
-            if !restoreFocusOnSpaceReturn {
-                clearFocusDeparture()
-            }
-            return
-        }
-        restoreFocusOnSpaceReturn = false
-        departingFocusWindow = window
-        pendingFocusedSpaceDeparture = true
-        focusDepartureGeneration += 1
-        let generation = focusDepartureGeneration
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            guard generation == focusDepartureGeneration, !restoreFocusOnSpaceReturn else { return }
-            pendingFocusedSpaceDeparture = false
-            departingFocusWindow = nil
-        }
+        if let window = focusTrackedWindow { focus.leaving(window) }
+        else { focus.cancelUnconfirmedDeparture() }
     }
 
-    /// Handles active-space notifications using the window that was key when
-    /// Airwave lost focus. The seam lets tests model Spaces without activating
-    /// or ordering real application windows.
-    func handleActiveSpaceDidChange() {
-        guard let window = departingFocusWindow else {
-            clearFocusDeparture()
-            return
-        }
-        let state = focusWindowState(window)
-        guard !state.isMiniaturized else {
-            clearFocusDeparture()
-            return
-        }
-
-        if pendingFocusedSpaceDeparture, !state.isOnActiveSpace {
-            pendingFocusedSpaceDeparture = false
-            restoreFocusOnSpaceReturn = true
-            return
-        }
-
-        guard restoreFocusOnSpaceReturn, state.isOnActiveSpace else { return }
-        clearFocusDeparture()
+    @objc func handleActiveSpaceDidChange() {
+        guard let window = focus.returningWindow(onActiveSpace: { window in
+            let state = focusWindowState(window)
+            return state.isMiniaturized ? nil : state.isOnActiveSpace
+        }) else { return }
         prepareToPresentUserWindow()
         activateApplication()
         restoreWindow(window)
     }
 
     func handleTrackedWindowInvalidation(_ window: NSWindow) {
-        guard departingFocusWindow === window else { return }
-        clearFocusDeparture()
+        focus.invalidate(window)
     }
 
     func terminationReply() -> NSApplication.TerminateReply {
-        if explicitQuitRequested || systemTerminationRequested || updateRelaunchTerminationRequested {
-            explicitQuitRequested = false
-            updateRelaunchTerminationRequested = false
+        if quitRequested || systemTerminationRequested {
+            quitRequested = false
             return .terminateNow
         }
         closeAllUserWindows()
@@ -197,16 +129,8 @@ final class ApplicationLifecycleCoordinator: NSObject {
             || window.identifier == aboutWindowIdentifier {
             return true
         }
-        guard !isMenuBarPopover(window) else { return false }
+        guard !window.isMenuBarPopover else { return false }
         return window.canBecomeMain && window.styleMask.contains(.titled) && !window.title.isEmpty
-    }
-
-    /// SwiftUI gives the menu bar extra's popover no identifier, so the class
-    /// name is the only handle. One definition, used by every caller.
-    static func isMenuBarPopover(_ window: NSWindow) -> Bool {
-        guard window.isVisible else { return false }
-        let className = window.className.lowercased()
-        return className.contains("menubar") || className.contains("popover")
     }
 
     private var focusTrackedWindow: NSWindow? {
@@ -217,42 +141,12 @@ final class ApplicationLifecycleCoordinator: NSObject {
         }
     }
 
-    @objc private func activeSpaceDidChange() {
-        handleActiveSpaceDidChange()
-    }
-
-    @objc private func trackedWindowWillClose(_ notification: Notification) {
-        if let window = notification.object as? NSWindow {
-            handleTrackedWindowInvalidation(window)
-        }
-        updateActivationPolicyAfterWindowChange()
-    }
-
-    @objc private func trackedWindowDidMiniaturize(_ notification: Notification) {
-        if let window = notification.object as? NSWindow {
-            handleTrackedWindowInvalidation(window)
-        }
-    }
-
-    private func updateActivationPolicyAfterWindowChange() {
+    @objc private func windowChanged(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { focus.invalidate(window) }
+        guard notification.name == NSWindow.willCloseNotification else { return }
         Task { @MainActor in
             await Task.yield()
             updateActivationPolicy()
         }
     }
-
-    private func clearFocusDeparture() {
-        focusDepartureGeneration += 1
-        pendingFocusedSpaceDeparture = false
-        restoreFocusOnSpaceReturn = false
-        departingFocusWindow = nil
-    }
 }
-
-@MainActor
-protocol ApplicationActivationPolicyApplying: AnyObject {
-    @discardableResult
-    func setActivationPolicy(_ activationPolicy: NSApplication.ActivationPolicy) -> Bool
-}
-
-extension NSApplication: ApplicationActivationPolicyApplying {}

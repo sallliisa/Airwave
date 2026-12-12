@@ -1,14 +1,53 @@
 import SwiftUI
 
-struct AirwavePageLayout<Content: View>: View {
-    let mode: AirwavePageLayoutMode
-    @ViewBuilder let content: () -> Content
+extension View {
+    func airwaveCard(_ color: Color = AirwavePalette.raised) -> some View {
+        background(color, in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
+    }
+
+    func airwaveActionButton() -> some View {
+        buttonStyle(.borderedProminent).controlSize(.small)
+            .fixedSize().frame(width: 180, alignment: .trailing)
+    }
+}
+
+struct AirwavePreferences: View {
+    var onboarding = false
+    @ObservedObject private var login = LaunchAtLoginManager.shared
+    @ObservedObject private var menu = MenuBarVisibilityManager.shared
 
     var body: some View {
-        content()
-            .padding(mode.contentPadding)
-            .frame(maxWidth: mode.maxContentWidth, maxHeight: .infinity, alignment: .topLeading)
-            .frame(maxWidth: .infinity, alignment: .top)
+        VStack(spacing: 0) {
+            AirwaveSettingsRow(icon: "play.circle.fill", title: "Launch at Login",
+                               subtitle: onboarding ? "Start Airwave automatically when you log in" : "Open Airwave automatically when you log in") {
+                Toggle("", isOn: $login.isEnabled).labelsHidden().toggleStyle(.switch)
+            }
+            Divider().padding(.leading, onboarding ? 42 : 30)
+            AirwaveSettingsRow(icon: "menubar.rectangle", title: "Show in Menu Bar",
+                               subtitle: "Keep Airwave available from the macOS menu bar.") {
+                Toggle("", isOn: menu.visibilityBinding).labelsHidden().toggleStyle(.switch)
+            }
+        }
+    }
+}
+
+struct AirwavePageLayout<Page: Hashable, Content: View>: View {
+    let mode: AirwavePageLayoutMode
+    let page: Page
+    @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: AirwaveLayout.pageHeaderContentMinimumSpacing, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .id(page)
+                .transition(reduceMotion ? .opacity : .airwaveBlurScaleReveal)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(mode.contentPadding)
+        .frame(maxWidth: mode.maxContentWidth, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 }
 
@@ -173,9 +212,11 @@ struct AirwaveScrollEdgeFades: View {
 struct AirwaveIconButton: View {
     let systemImage: String
     let accessibilityLabel: String
-    let help: String
-    let isProminent: Bool
-    let isEnabled: Bool
+    var help: String?
+    var isProminent = false
+    var isEnabled = true
+    var size: CGFloat = 34
+    var tint: Color?
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -185,20 +226,18 @@ struct AirwaveIconButton: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(isProminent ? AirwavePalette.canvas : (isHovering ? Color.primary : Color.secondary))
-                .frame(width: 34, height: 34)
+                .foregroundStyle(isProminent ? AirwavePalette.canvas : tint ?? (isHovering ? Color.primary : Color.secondary))
+                .frame(width: size, height: size)
                 .background { Circle().fill(buttonBackground) }
                 .contentShape(Circle())
         }
         .buttonStyle(AirwavePressedButtonStyle())
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.35)
-        .help(help)
+        .help(help ?? accessibilityLabel)
         .accessibilityLabel(accessibilityLabel)
         .onHover { hovering in
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                isHovering = hovering
-            }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { isHovering = hovering }
         }
     }
 
@@ -267,9 +306,7 @@ struct AirwaveNavigationCard: View {
             in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius)
         )
         .onHover { hovering in
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                isHovering = hovering
-            }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { isHovering = hovering }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title): \(subtitle)")
@@ -285,14 +322,13 @@ struct AirwaveSettingsRow<Trailing: View>: View {
     var subtitle: String?
     var iconColor: Color = .secondary
     var subtitleLineLimit: Int = 1
-    var showsWarning = false
     @ViewBuilder let trailing: () -> Trailing
 
     var body: some View {
         HStack(alignment: subtitle == nil ? .top : .center, spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: subtitle == nil ? 12 : 13))
-                .foregroundStyle(showsWarning ? Color.orange : iconColor)
+                .foregroundStyle(iconColor)
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 12))
@@ -308,6 +344,5 @@ struct AirwaveSettingsRow<Trailing: View>: View {
         }
         .padding(.horizontal, AirwaveLayout.rowHorizontalPadding)
         .padding(.vertical, AirwaveLayout.rowVerticalPadding)
-        .background(showsWarning ? Color.orange.opacity(0.10) : Color.clear)
     }
 }

@@ -37,8 +37,11 @@ enum AirwaveLayout {
 }
 
 enum AirwaveMotion {
-    static let pageTransitionDuration: TimeInterval = 0.3
-    static let pageTransition: Animation = .smooth(duration: pageTransitionDuration)
+    static let pageTransition: Animation = .smooth(duration: 0.3)
+
+    static func onboarding(_ reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeOut(duration: 0.16) : pageTransition
+    }
 }
 
 enum AirwavePageLayoutMode: Equatable {

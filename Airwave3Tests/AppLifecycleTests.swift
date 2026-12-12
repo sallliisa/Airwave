@@ -37,67 +37,65 @@ final class AppLifecycleTests: XCTestCase {
     }
 
     func testSetupCheckpointResumesAndCompletedSetupCanBeRevisited() throws {
-        try withDefaults { defaults in
-            let shell = ShellModel(defaults: defaults, loginItem: LoginItemStub())
-            XCTAssertFalse(shell.setupCompleted)
-            XCTAssertTrue(shell.showsMenuBar)
-            shell.setupCheckpoint = "effect"
+        let defaults = try isolatedDefaults()
+        let shell = ShellModel(defaults: defaults, loginItem: LoginItemStub())
+        XCTAssertFalse(shell.setupCompleted)
+        XCTAssertTrue(shell.showsMenuBar)
+        shell.setupCheckpoint = .effect
+        XCTAssertEqual(defaults.string(forKey: "Host.Application.SetupCheckpoint"), "effect")
 
-            let reopened = ShellModel(defaults: defaults, loginItem: LoginItemStub())
-            reopened.showEffects()
-            XCTAssertEqual(reopened.page, .setup)
-            XCTAssertEqual(reopened.setupCheckpoint, "effect")
-            XCTAssertTrue(reopened.showsMenuBar)
+        let reopened = ShellModel(defaults: defaults, loginItem: LoginItemStub())
+        reopened.showEffects()
+        XCTAssertEqual(reopened.page, .setup)
+        XCTAssertEqual(reopened.setupCheckpoint, .effect)
+        XCTAssertTrue(reopened.showsMenuBar)
 
-            reopened.finishSetup()
-            let completed = ShellModel(defaults: defaults, loginItem: LoginItemStub())
-            XCTAssertTrue(completed.setupCompleted)
-            XCTAssertTrue(completed.showsMenuBar)
-            XCTAssertEqual(completed.page, .effects)
-            completed.page = .settings
-            completed.showSetup()
-            XCTAssertEqual(completed.page, .setup)
-            XCTAssertEqual(completed.setupCheckpoint, "welcome")
-            completed.returnFromSetup()
-            XCTAssertEqual(completed.page, .settings)
+        reopened.finishSetup()
+        let completed = ShellModel(defaults: defaults, loginItem: LoginItemStub())
+        XCTAssertTrue(completed.setupCompleted)
+        XCTAssertTrue(completed.showsMenuBar)
+        XCTAssertEqual(completed.page, .effects)
+        completed.page = .settings
+        completed.showSetup()
+        XCTAssertEqual(completed.page, .setup)
+        XCTAssertEqual(completed.setupCheckpoint, .welcome)
+        completed.returnFromSetup()
+        XCTAssertEqual(completed.page, .settings)
 
-            completed.setMenuBarVisible(false)
-            XCTAssertFalse(ShellModel(defaults: defaults, loginItem: LoginItemStub()).showsMenuBar)
-        }
+        completed.setMenuBarVisible(false)
+        XCTAssertFalse(ShellModel(defaults: defaults, loginItem: LoginItemStub()).showsMenuBar)
     }
 
     func testLoginIsEnabledOnFirstRunAndRemainsOffIfTheUserDisablesIt() throws {
-        try withDefaults { defaults in
-            let service = LoginItemStub()
-            let shell = ShellModel(defaults: defaults, loginItem: service)
-            shell.applyInitialLoginPreference()
-            XCTAssertEqual(service.status, .enabled)
-            XCTAssertTrue(shell.launchesAtLogin)
+        let defaults = try isolatedDefaults()
+        let service = LoginItemStub()
+        let shell = ShellModel(defaults: defaults, loginItem: service)
+        shell.applyInitialLoginPreference()
+        XCTAssertEqual(service.status, .enabled)
+        XCTAssertTrue(shell.launchesAtLogin)
 
-            shell.setLaunchAtLogin(false)
-            XCTAssertEqual(service.status, .notRegistered)
+        shell.setLaunchAtLogin(false)
+        XCTAssertEqual(service.status, .notRegistered)
 
-            let reopened = ShellModel(defaults: defaults, loginItem: service)
-            reopened.applyInitialLoginPreference()
-            XCTAssertFalse(reopened.launchesAtLogin)
-            XCTAssertEqual(service.status, .notRegistered)
-        }
+        let reopened = ShellModel(defaults: defaults, loginItem: service)
+        reopened.applyInitialLoginPreference()
+        XCTAssertFalse(reopened.launchesAtLogin)
+        XCTAssertEqual(service.status, .notRegistered)
     }
 
     func testFirstRunRetriesLoginRegistrationAfterServiceFailure() throws {
-        try withDefaults { defaults in
-            let service = LoginItemStub()
-            service.registrationError = CocoaError(.fileWriteNoPermission)
-            let shell = ShellModel(defaults: defaults, loginItem: service)
-            shell.applyInitialLoginPreference()
-            XCTAssertFalse(shell.launchesAtLogin)
-            XCTAssertNotNil(shell.loginItemError)
+        let defaults = try isolatedDefaults()
+        let service = LoginItemStub()
+        service.registrationError = CocoaError(.fileWriteNoPermission)
+        let shell = ShellModel(defaults: defaults, loginItem: service)
+        shell.applyInitialLoginPreference()
+        XCTAssertFalse(shell.launchesAtLogin)
+        XCTAssertNotNil(shell.loginItemError)
 
-            service.registrationError = nil
-            shell.applyInitialLoginPreference()
-            XCTAssertTrue(shell.launchesAtLogin)
-            XCTAssertNil(shell.loginItemError)
-        }
+        service.registrationError = nil
+        shell.applyInitialLoginPreference()
+        XCTAssertTrue(shell.launchesAtLogin)
+        XCTAssertNil(shell.loginItemError)
     }
 
     func testSettingsWindowCloseAndOrdinaryQuitKeepTheRetainedWindow() throws {
@@ -133,17 +131,16 @@ final class AppLifecycleTests: XCTestCase {
     }
 
     func testPendingLoginApprovalCanBeTurnedOff() throws {
-        try withDefaults { defaults in
-            let service = LoginItemStub()
-            service.status = .requiresApproval
-            let shell = ShellModel(defaults: defaults, loginItem: service)
+        let defaults = try isolatedDefaults()
+        let service = LoginItemStub()
+        service.status = .requiresApproval
+        let shell = ShellModel(defaults: defaults, loginItem: service)
 
-            XCTAssertTrue(shell.launchesAtLogin)
-            XCTAssertNotNil(shell.loginItemError)
-            shell.setLaunchAtLogin(false)
-            XCTAssertFalse(shell.launchesAtLogin)
-            XCTAssertNil(shell.loginItemError)
-        }
+        XCTAssertTrue(shell.launchesAtLogin)
+        XCTAssertNotNil(shell.loginItemError)
+        shell.setLaunchAtLogin(false)
+        XCTAssertFalse(shell.launchesAtLogin)
+        XCTAssertNil(shell.loginItemError)
     }
 
     func testOrdinaryQuitClosesWindowsAndRealQuitReasonsPermitTermination() {
@@ -174,13 +171,6 @@ final class AppLifecycleTests: XCTestCase {
             returnID: AEReturnID(kAutoGenerateReturnID),
             transactionID: AETransactionID(kAnyTransactionID)
         )
-    }
-
-    private func withDefaults(_ test: (UserDefaults) -> Void) throws {
-        let domain = "Airwave3.LifecycleTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
-        test(defaults)
     }
 }
 

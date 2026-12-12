@@ -60,25 +60,16 @@ struct EffectSlot: Identifiable, Codable, Equatable {
         isBypassed = false
     }
 
-    func updatingManufacturer() -> Self {
-        let name = component.manufacturerDisplayName(fallback: manufacturer)
-        guard name != manufacturer else { return self }
-        var slot = self
-        slot.manufacturer = name
-        return slot
-    }
-
-    func adoptingSpatialBypass() -> Self {
-        guard component == .airwaveSpatial, let state,
-              var document = try? PropertyListSerialization.propertyList(from: state, format: nil) as? [String: Any],
-              document["AirwaveSpatial.bypass"] as? Bool == true else { return self }
+    mutating func upgrade() {
+        manufacturer = component.manufacturerDisplayName(fallback: manufacturer)
+        guard component == .airwaveSpatial, let data = state,
+              var document = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              document["AirwaveSpatial.bypass"] as? Bool == true else { return }
         document["AirwaveSpatial.bypass"] = false
         guard let updated = try? PropertyListSerialization.data(fromPropertyList: document, format: .binary, options: 0)
-        else { return self }
-        var slot = self
-        slot.isBypassed = true
-        slot.state = updated
-        return slot
+        else { return }
+        isBypassed = true
+        state = updated
     }
 }
 
@@ -97,13 +88,7 @@ struct ProfileStore {
     }
 
     func load() throws -> [String: DeviceProfile] {
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return [:]
-        }
-
+        guard let data = try PlistFile.read(url) else { return [:] }
         let decoder = PropertyListDecoder()
         if let profiles = try? decoder.decode([String: DeviceProfile].self, from: data) {
             return profiles
@@ -114,9 +99,20 @@ struct ProfileStore {
     }
 
     func save(_ profiles: [String: DeviceProfile]) throws {
+        try PlistFile.write(profiles, to: url)
+    }
+}
+
+enum PlistFile {
+    static func read(_ url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
+
+    static func write(_ value: some Encodable, to url: URL) throws {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        let data = try encoder.encode(profiles)
+        let data = try encoder.encode(value)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
     }

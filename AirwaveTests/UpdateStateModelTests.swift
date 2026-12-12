@@ -3,9 +3,7 @@ import Sparkle
 @testable import Airwave
 
 final class UpdateStateModelTests: XCTestCase {
-    func testInitialStateIsIdle() {
-        XCTAssertEqual(UpdateStateModel().state, .idle)
-    }
+    func testInitialStateIsIdle() { XCTAssertEqual(UpdateStateModel().state, .idle) }
 
     func testCheckingTransition() {
         var model = UpdateStateModel()
@@ -30,10 +28,7 @@ final class UpdateStateModelTests: XCTestCase {
         model.beganChecking()
         model.foundNoUpdate()
 
-        let noUpdateError = NSError(
-            domain: SUSparkleErrorDomain,
-            code: 1001
-        )
+        let noUpdateError = NSError(domain: SUSparkleErrorDomain, code: 1001)
         model.finished(error: noUpdateError)
 
         XCTAssertEqual(model.state, .current)

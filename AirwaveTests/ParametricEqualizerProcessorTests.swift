@@ -17,24 +17,8 @@ final class EqualizerSafetySoakTests: XCTestCase {
     private let outputBound: Float = 2.0
 
     private func bundledDefinitions() throws -> [(name: String, definition: EqualizerDefinition)] {
-        // Bundled presets ship in the repo's assets/eq directory (copied into
-        // the app bundle); resolve them relative to this source file so the
-        // test does not depend on host-app bundle layout.
-        let assetsDirectory = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()      // AirwaveTests
-            .deletingLastPathComponent()      // repo root
-            .appendingPathComponent("assets/eq", isDirectory: true)
-        let fixtureDirectory = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures")
-        var urls = (try? FileManager.default.contentsOfDirectory(
-            at: assetsDirectory,
-            includingPropertiesForKeys: nil
-        ))?.filter { $0.pathExtension == "txt" } ?? []
-        urls += ((try? FileManager.default.contentsOfDirectory(
-            at: fixtureDirectory,
-            includingPropertiesForKeys: nil
-        ))?.filter { $0.pathExtension == "txt" } ?? [])
+        var urls = try XCTUnwrap(Bundle.main.urls(forResourcesWithExtension: "txt", subdirectory: "assets/eq"))
+        urls.append(try TestResources.file("CCA CRA ParametricEq.txt"))
         return try urls.map { url in
             let data = try Data(contentsOf: url)
             return (
@@ -44,23 +28,10 @@ final class EqualizerSafetySoakTests: XCTestCase {
         }
     }
 
-    private func makeRandom(seed: UInt64) -> () -> UInt64 {
-        var state = seed | 1
-        return {
-            state ^= state << 13
-            state ^= state >> 7
-            state ^= state << 17
-            return state
-        }
-    }
-
     @discardableResult
     private func runSoak(
-        processor: ParametricEqualizerProcessor,
-        seconds: Double,
-        random: @escaping () -> UInt64,
-        file: StaticString = #filePath,
-        line: UInt = #line
+        processor: ParametricEqualizerProcessor, seconds: Double, random: @escaping () -> UInt64,
+        file: StaticString = #filePath, line: UInt = #line
     ) -> Float {
         let sampleRate = processor.sampleRate
         let totalFrames = Int(sampleRate * seconds)
@@ -77,18 +48,9 @@ final class EqualizerSafetySoakTests: XCTestCase {
             frame += size
             var left = [Float](repeating: .nan, count: size)
             var right = [Float](repeating: .nan, count: size)
-            chunk.withUnsafeBufferPointer { inputPtr in
-                left.withUnsafeMutableBufferPointer { leftPtr in
-                    right.withUnsafeMutableBufferPointer { rightPtr in
-                        processor.process(
-                            inputLeft: inputPtr.baseAddress!,
-                            inputRight: (random() % 3) == 0 ? nil : inputPtr.baseAddress!,
-                            leftOutput: leftPtr.baseAddress!,
-                            rightOutput: rightPtr.baseAddress!,
-                            frameCount: size
-                        )
-                    }
-                }
+            chunk.withUnsafeBufferPointer {
+                processor.process(inputLeft: $0.baseAddress!, inputRight: random() % 3 == 0 ? nil : $0.baseAddress,
+                                  leftOutput: &left, rightOutput: &right, frameCount: size)
             }
             for channel in [left, right] {
                 for sample in channel {
@@ -109,7 +71,7 @@ final class EqualizerSafetySoakTests: XCTestCase {
             for (index, entry) in definitions.enumerated() {
                 let processor = try ParametricEqualizerProcessor(sampleRate: sampleRate)
                 try processor.setTarget(definition: entry.definition)
-                let peak = runSoak(processor: processor, seconds: 8, random: makeRandom(seed: UInt64(index * 7919 + 13)))
+                let peak = runSoak(processor: processor, seconds: 8, random: makeRandom(seed: UInt64(index * 7919 + 13) | 1))
                 XCTAssertLessThanOrEqual(peak, 1.25, "\(entry.name) @ \(Int(sampleRate)) Hz peaked at \(peak)")
             }
         }
@@ -121,9 +83,9 @@ final class EqualizerSafetySoakTests: XCTestCase {
             let processor = try ParametricEqualizerProcessor(sampleRate: sampleRate)
             for (index, entry) in definitions.enumerated() {
                 try processor.setTarget(definition: entry.definition)
-                runSoak(processor: processor, seconds: 0.5, random: makeRandom(seed: UInt64(index * 104_729 + 3)))
+                runSoak(processor: processor, seconds: 0.5, random: makeRandom(seed: UInt64(index * 104_729 + 3) | 1))
                 try processor.setTarget(definition: nil)
-                runSoak(processor: processor, seconds: 0.5, random: makeRandom(seed: UInt64(index * 15_485_917 + 5)))
+                runSoak(processor: processor, seconds: 0.5, random: makeRandom(seed: UInt64(index * 15_485_917 + 5) | 1))
             }
         }
     }
@@ -171,9 +133,8 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
         let definition = EqualizerDefinition(directives: [.convolution(first), .convolution(second)])
         XCTAssertThrowsError(try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: 192_000)) { error in
             guard let issue = error as? ParametricEqualizerPreparationError,
-                  case .invalidStereoOperation(let line, let reason) = issue else {
-                return XCTFail("Expected an impulse response limit error, received \(error)")
-            }
+                case .invalidStereoOperation(let line, let reason) = issue
+            else { return XCTFail("Expected an impulse response limit error, received \(error)") }
             XCTAssertEqual(line, 2)
             XCTAssertTrue(reason.contains("32768"))
         }
@@ -208,8 +169,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
 
     func testMillisecondDelayRecomputesAtOutputRate() throws {
         let definition = try EqualizerAPOParser.parse(
-            data: Data("Channel: 2\nDelay: 0.03125 ms".utf8), filename: "Delay.txt"
-        )
+            data: Data("Channel: 2\nDelay: 0.03125 ms".utf8), filename: "Delay.txt")
         for (rate, sample) in [(48_000.0, 2), (96_000.0, 3)] {
             let state = try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: rate)
             let rendered = process(state, left: [1, 0, 0, 0], right: [-0.5, 0, 0, 0])
@@ -236,9 +196,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
     }
 
     func testCopyKeepsOutputFiniteWhenAnAssignmentOverflows() throws {
-        let definition = try EqualizerAPOParser.parse(
-            data: Data("Copy: L=3.0e38+3.0e38".utf8), filename: "Copy.txt"
-        )
+        let definition = try EqualizerAPOParser.parse(data: Data("Copy: L=3.0e38+3.0e38".utf8), filename: "Copy.txt")
         let state = try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: 48_000)
         let rendered = process(state, left: [0], right: [0.25])
         XCTAssertEqual(rendered.left, [0])
@@ -248,8 +206,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
     func testChannelSelectionReturnsToParentAfterInclude() throws {
         let parsed = try EqualizerAPOParser.parse(
             data: Data("Channel: L\nChannel: R\nPreamp: -6.020599913 dB\nPreamp: -6.020599913 dB".utf8),
-            filename: "config.txt", fileBoundaries: [.enter(beforeLine: 2), .leave(beforeLine: 4)]
-        )
+            filename: "config.txt", fileBoundaries: [.enter(beforeLine: 2), .leave(beforeLine: 4)])
         let state = try ParametricEqualizerProcessor.prepare(definition: parsed, sampleRate: 48_000)
         let rendered = process(state, left: [0.8], right: [-0.6])
         XCTAssertEqual(rendered.left, [0.4])
@@ -303,8 +260,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
         Filter: ON PK Fc 1000 Hz Gain 3 dB Q 1
         """.utf8), filename: "Mixed.txt")
         let parametric = try ParametricEqualizerProcessor.prepare(
-            definition: EqualizerDefinition(filters: definition.filters), sampleRate: 48_000
-        )
+            definition: EqualizerDefinition(filters: definition.filters), sampleRate: 48_000)
         let mixed = try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: 48_000)
         let left = (0..<1024).map { Float(sin(2 * Double.pi * Double($0) / 48)) }
         let right = left.map { -0.5 * $0 }
@@ -328,12 +284,10 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
     }
 
     func testPreampThatOverflowsFloatIsRejectedWithoutFilters() throws {
-        XCTAssertThrowsError(try ParametricEqualizerProcessor.prepare(
-            definition: EqualizerDefinition(preampDB: 800, filters: []),
-            sampleRate: 48_000
-        )) { error in
-            XCTAssertEqual(error as? ParametricEqualizerPreparationError, .nonFinitePreamp)
-        }
+        XCTAssertThrowsError(
+            try ParametricEqualizerProcessor.prepare(
+                definition: EqualizerDefinition(preampDB: 800, filters: []), sampleRate: 48_000)
+        ) { error in XCTAssertEqual(error as? ParametricEqualizerPreparationError, .nonFinitePreamp) }
     }
     func testGoldenCoefficientsMatchEqualizerAPOQEquationsAtSupportedSampleRates() throws {
         let cases: [(EqualizerFilterType, Double, Double, Double, Double, [Double])] = [
@@ -377,12 +331,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
 
         for (type, gain, frequency, q, sampleRate, expected) in cases {
             let actual = try BiquadCoefficientBuilder.make(
-                type: type,
-                gainDB: gain,
-                frequencyHz: frequency,
-                q: q,
-                sampleRate: sampleRate
-            )
+                type: type, gainDB: gain, frequencyHz: frequency, q: q, sampleRate: sampleRate)
             XCTAssertEqual(actual.b0, expected[0], accuracy: 1e-12)
             XCTAssertEqual(actual.b1, expected[1], accuracy: 1e-12)
             XCTAssertEqual(actual.b2, expected[2], accuracy: 1e-12)
@@ -400,18 +349,11 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
 
         for (type, gain, frequency, q, sampleRate, expected) in cases {
             let coefficients = try BiquadCoefficientBuilder.make(
-                type: type,
-                gainDB: gain,
-                frequencyHz: frequency,
-                q: q,
-                sampleRate: sampleRate
-            )
+                type: type, gainDB: gain, frequencyHz: frequency, q: q, sampleRate: sampleRate)
             for (index, testFrequency) in [0, frequency, sampleRate / 2 - 1].enumerated() {
                 XCTAssertEqual(
-                    magnitudeDB(coefficients, frequencyHz: testFrequency, sampleRate: sampleRate),
-                    expected[index],
-                    accuracy: 1e-9
-                )
+                    magnitudeDB(coefficients, frequencyHz: testFrequency, sampleRate: sampleRate), expected[index],
+                    accuracy: 1e-9)
             }
         }
     }
@@ -434,9 +376,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
         let input: [Float] = [1, 0, 0, 0]
         for (sampleRate, filter, expected) in cases {
             let definition = try EqualizerAPOParser.parse(
-                data: Data("Filter 1: ON \(filter)".utf8),
-                filename: "reference.txt"
-            )
+                data: Data("Filter 1: ON \(filter)".utf8), filename: "reference.txt")
             let state = try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: sampleRate)
             let output = process(state, left: input, right: input)
             for (index, sample) in expected.enumerated() {
@@ -448,9 +388,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
 
     func testImportedPreampCommandsRenderWithTheirCombinedGain() throws {
         let definition = try EqualizerAPOParser.parse(
-            data: Data("Preamp: -1 dB\nPreamp: -5 dB".utf8),
-            filename: "preamp.txt"
-        )
+            data: Data("Preamp: -1 dB\nPreamp: -5 dB".utf8), filename: "preamp.txt")
         let state = try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: 48_000)
         let output = process(state, left: [1], right: [-1])
 
@@ -461,10 +399,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
     func testUnityAndPreampOnlyStatesProcessStereoWithoutCrossTalk() throws {
         let unity = try ParametricEqualizerProcessor.prepare(definition: nil, sampleRate: 48_000)
         let preampDefinition = EqualizerDefinition(preampDB: 6, filters: [])
-        let preamp = try ParametricEqualizerProcessor.prepare(
-            definition: preampDefinition,
-            sampleRate: 48_000
-        )
+        let preamp = try ParametricEqualizerProcessor.prepare(definition: preampDefinition, sampleRate: 48_000)
 
         let inputLeft: [Float] = [0.25, -0.5, 1]
         let inputRight: [Float] = [-0.75, 0.5, 0.125]
@@ -486,9 +421,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
             makeFilter(.peaking, frequency: 3_000, gain: -3, q: 1.1)
         ]
         let state = try ParametricEqualizerProcessor.prepare(
-            definition: EqualizerDefinition(filters: filters),
-            sampleRate: 48_000
-        )
+            definition: EqualizerDefinition(filters: filters), sampleRate: 48_000)
 
         let result = process(state, left: [1, 0, 0, 0, 0, 0], right: [0, 0, 0, 0, 0, 0])
         let expected: [Float] = [
@@ -500,26 +433,21 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
             0.074696369241889
         ]
         XCTAssertEqual(result.left.count, expected.count)
-        for (actual, expected) in zip(result.left, expected) {
-            XCTAssertEqual(actual, expected, accuracy: 1e-6)
-        }
+        for (actual, expected) in zip(result.left, expected) { XCTAssertEqual(actual, expected, accuracy: 1e-6) }
         XCTAssertTrue(result.right.allSatisfy { $0 == 0 })
     }
 
     func testDisabledFiltersAreExcludedAndSubnormalStateIsFlushed() throws {
         let disabled = makeFilter(.peaking, frequency: 1_000, gain: 12, q: 0.7, enabled: false)
         let state = try ParametricEqualizerProcessor.prepare(
-            definition: EqualizerDefinition(filters: [disabled]),
-            sampleRate: 48_000
-        )
+            definition: EqualizerDefinition(filters: [disabled]), sampleRate: 48_000)
         let result = process(state, left: [1, 0], right: [1, 0])
         XCTAssertEqual(result.left, [1, 0])
         XCTAssertEqual(result.right, [1, 0])
 
         let active = try ParametricEqualizerProcessor.prepare(
             definition: EqualizerDefinition(filters: [makeFilter(.peaking, frequency: 1_000, gain: 6, q: 0.707)]),
-            sampleRate: 48_000
-        )
+            sampleRate: 48_000)
         let subnormal = process(active, left: [Float.leastNonzeroMagnitude, 0], right: [0, 0])
         XCTAssertNotEqual(subnormal.left[0], 0)
         XCTAssertEqual(subnormal.left[1], 0)
@@ -528,8 +456,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
     func testInPlaceProcessingPreservesCanariesAtAllCallbackSizes() throws {
         let state = try ParametricEqualizerProcessor.prepare(
             definition: EqualizerDefinition(filters: [makeFilter(.highShelf, frequency: 6_000, gain: -5, q: 0.8)]),
-            sampleRate: 48_000
-        )
+            sampleRate: 48_000)
         let size = 4_096
         let canary: Float = 12_345
         let left = UnsafeMutablePointer<Float>.allocate(capacity: size + 2)
@@ -548,12 +475,8 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
         }
 
         state.process(
-            inputLeft: UnsafePointer(left.advanced(by: 1)),
-            inputRight: UnsafePointer(right.advanced(by: 1)),
-            leftOutput: left.advanced(by: 1),
-            rightOutput: right.advanced(by: 1),
-            frameCount: size
-        )
+            inputLeft: UnsafePointer(left.advanced(by: 1)), inputRight: UnsafePointer(right.advanced(by: 1)),
+            leftOutput: left.advanced(by: 1), rightOutput: right.advanced(by: 1), frameCount: size)
 
         XCTAssertEqual(left[0], canary)
         XCTAssertEqual(left[size + 1], canary)
@@ -573,13 +496,10 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
             sampleRate: 48_000
         ))
 
-        let filters = (0..<65).map { index in
-            makeFilter(.peaking, frequency: Double(500 + index), gain: 1, q: 1)
-        }
-        XCTAssertThrowsError(try ParametricEqualizerProcessor.prepare(
-            definition: EqualizerDefinition(filters: filters),
-            sampleRate: 48_000
-        ))
+        let filters = (0..<65).map { index in makeFilter(.peaking, frequency: Double(500 + index), gain: 1, q: 1) }
+        XCTAssertThrowsError(
+            try ParametricEqualizerProcessor.prepare(
+                definition: EqualizerDefinition(filters: filters), sampleRate: 48_000))
     }
 
     func testCrossfadeUsesExactTwentyMillisecondRampAcrossCallbackBoundaries() throws {
@@ -691,16 +611,11 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
     func testTenFilterReferenceWorkloadStaysFiniteAcrossCallbackSizes() throws {
         let filters = (0..<10).map { index in
             makeFilter(
-                index.isMultiple(of: 2) ? .peaking : .highShelf,
-                frequency: Double(250 + index * 1_000),
-                gain: Double(index % 3) - 1,
-                q: 0.8
-            )
+                index.isMultiple(of: 2) ? .peaking : .highShelf, frequency: Double(250 + index * 1_000),
+                gain: Double(index % 3) - 1, q: 0.8)
         }
         let state = try ParametricEqualizerProcessor.prepare(
-            definition: EqualizerDefinition(preampDB: -3, filters: filters),
-            sampleRate: 48_000
-        )
+            definition: EqualizerDefinition(preampDB: -3, filters: filters), sampleRate: 48_000)
 
         measure {
             for callbackSize in [128, 512, 1_024] {
@@ -709,19 +624,8 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
                 var left = [Float](repeating: 0, count: callbackSize)
                 var right = [Float](repeating: 0, count: callbackSize)
                 while processed < 48_000 * 10 {
-                    input.withUnsafeBufferPointer { inputPointer in
-                        left.withUnsafeMutableBufferPointer { leftPointer in
-                            right.withUnsafeMutableBufferPointer { rightPointer in
-                                state.process(
-                                    inputLeft: inputPointer.baseAddress!,
-                                    inputRight: inputPointer.baseAddress!,
-                                    leftOutput: leftPointer.baseAddress!,
-                                    rightOutput: rightPointer.baseAddress!,
-                                    frameCount: callbackSize
-                                )
-                            }
-                        }
-                    }
+                    state.process(inputLeft: input, inputRight: input, leftOutput: &left,
+                                  rightOutput: &right, frameCount: callbackSize)
                     processed += callbackSize
                 }
                 XCTAssertTrue(left.allSatisfy { $0.isFinite })
@@ -731,29 +635,18 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
     }
 
     func testReferenceFixtureBuildsTenFilterStateAndMatchesRepresentativeCurve() throws {
-        let fixtureURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/CCA CRA ParametricEq.txt")
+        let fixtureURL = try TestResources.file("CCA CRA ParametricEq.txt")
         let definition = try EqualizerAPOParser.parse(
-            data: Data(contentsOf: fixtureURL),
-            filename: fixtureURL.lastPathComponent
-        )
+            data: Data(contentsOf: fixtureURL), filename: fixtureURL.lastPathComponent)
         XCTAssertEqual(definition.filters.filter(\.isEnabled).count, 10)
 
         let sampleRate = 48_000.0
         let frameCount = 48_000
         let discardCount = 24_000
-        let expected: [(Double, Double)] = [
-            (20, -5.3379478445),
-            (1_000, -0.9694887656),
-            (10_000, -4.2646888095)
-        ]
+        let expected: [(Double, Double)] = [(20, -5.3379478445), (1_000, -0.9694887656), (10_000, -4.2646888095)]
 
         for (frequency, expectedDB) in expected {
-            let state = try ParametricEqualizerProcessor.prepare(
-                definition: definition,
-                sampleRate: sampleRate
-            )
+            let state = try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: sampleRate)
             let input = (0..<frameCount).map { index in
                 Float(sin(2 * Double.pi * frequency * Double(index) / sampleRate))
             }
@@ -786,9 +679,7 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
         // A 480 Hz sine at 48 kHz steps by at most 0.063 per sample; a hard
         // state swap mid-fade would jump far beyond that.
         var maximumDelta: Float = 0
-        for index in 1..<output.count {
-            maximumDelta = max(maximumDelta, abs(output[index] - output[index - 1]))
-        }
+        for index in 1..<output.count { maximumDelta = max(maximumDelta, abs(output[index] - output[index - 1])) }
         XCTAssertLessThan(maximumDelta, 0.2)
 
         let settled = try ParametricEqualizerProcessor(sampleRate: sampleRate)
@@ -803,125 +694,60 @@ final class ParametricEqualizerProcessorTests: XCTestCase {
     }
 
     /// Feeds a continuous 480 Hz sine and returns the left output.
-    private func sine(
-        _ processor: ParametricEqualizerProcessor,
-        frames: Int,
-        from startFrame: Int
-    ) -> [Float] {
-        let input = (0..<frames).map { index in
-            Float(sin(2 * Double.pi * 480 * Double(startFrame + index) / 48_000))
-        }
+    private func sine(_ processor: ParametricEqualizerProcessor, frames: Int, from startFrame: Int) -> [Float] {
+        let input = (0..<frames).map { index in Float(sin(2 * Double.pi * 480 * Double(startFrame + index) / 48_000)) }
         var outputLeft = [Float](repeating: .nan, count: frames)
         var outputRight = [Float](repeating: .nan, count: frames)
-        input.withUnsafeBufferPointer { inputPointer in
-            outputLeft.withUnsafeMutableBufferPointer { leftPointer in
-                outputRight.withUnsafeMutableBufferPointer { rightPointer in
-                    processor.process(
-                        inputLeft: inputPointer.baseAddress!,
-                        inputRight: inputPointer.baseAddress!,
-                        leftOutput: leftPointer.baseAddress!,
-                        rightOutput: rightPointer.baseAddress!,
-                        frameCount: frames
-                    )
-                }
-            }
-        }
+        processor.process(inputLeft: input, inputRight: input, leftOutput: &outputLeft,
+                          rightOutput: &outputRight, frameCount: frames)
         return outputLeft
     }
 
     private func makeFilter(
-        _ type: EqualizerFilterType,
-        frequency: Double,
-        gain: Double,
-        q: Double,
-        enabled: Bool = true
+        _ type: EqualizerFilterType, frequency: Double, gain: Double, q: Double, enabled: Bool = true
     ) -> EqualizerFilter {
         EqualizerFilter(
-            sourceLine: 1,
-            sourceNumber: nil,
-            isEnabled: enabled,
-            type: type,
-            frequencyHz: frequency,
-            gainDB: gain,
-            q: q
+            sourceLine: 1, sourceNumber: nil, isEnabled: enabled, type: type, frequencyHz: frequency, gainDB: gain, q: q
         )
     }
 
-    private func process(
-        _ state: ParametricEqualizerState,
-        left: [Float],
-        right: [Float]
-    ) -> (left: [Float], right: [Float]) {
+    private func process(_ state: ParametricEqualizerState, left: [Float], right: [Float]) -> (
+        left: [Float], right: [Float]
+    ) {
         var outputLeft = [Float](repeating: .nan, count: left.count)
         var outputRight = [Float](repeating: .nan, count: left.count)
-        left.withUnsafeBufferPointer { leftPointer in
-            right.withUnsafeBufferPointer { rightPointer in
-                outputLeft.withUnsafeMutableBufferPointer { leftOutputPointer in
-                    outputRight.withUnsafeMutableBufferPointer { rightOutputPointer in
-                        state.process(
-                            inputLeft: leftPointer.baseAddress!,
-                            inputRight: rightPointer.baseAddress!,
-                            leftOutput: leftOutputPointer.baseAddress!,
-                            rightOutput: rightOutputPointer.baseAddress!,
-                            frameCount: left.count
-                        )
-                    }
-                }
-            }
-        }
+        state.process(inputLeft: left, inputRight: right, leftOutput: &outputLeft,
+                          rightOutput: &outputRight, frameCount: left.count)
         return (outputLeft, outputRight)
     }
 
     private func process(
-        _ processor: ParametricEqualizerProcessor,
-        frameCount: Int,
-        leftValue: Float,
-        rightValue: Float
+        _ processor: ParametricEqualizerProcessor, frameCount: Int, leftValue: Float, rightValue: Float
     ) -> (left: [Float], right: [Float]) {
         let left = [Float](repeating: leftValue, count: frameCount)
         let right = [Float](repeating: rightValue, count: frameCount)
         var outputLeft = [Float](repeating: .nan, count: frameCount)
         var outputRight = [Float](repeating: .nan, count: frameCount)
-        left.withUnsafeBufferPointer { leftPointer in
-            right.withUnsafeBufferPointer { rightPointer in
-                outputLeft.withUnsafeMutableBufferPointer { leftOutputPointer in
-                    outputRight.withUnsafeMutableBufferPointer { rightOutputPointer in
-                        processor.process(
-                            inputLeft: leftPointer.baseAddress!,
-                            inputRight: rightPointer.baseAddress!,
-                            leftOutput: leftOutputPointer.baseAddress!,
-                            rightOutput: rightOutputPointer.baseAddress!,
-                            frameCount: frameCount
-                        )
-                    }
-                }
-            }
-        }
+        processor.process(inputLeft: left, inputRight: right, leftOutput: &outputLeft,
+                          rightOutput: &outputRight, frameCount: left.count)
         return (outputLeft, outputRight)
     }
 
-    private func magnitudeDB(
-        _ coefficients: BiquadCoefficients,
-        frequencyHz: Double,
-        sampleRate: Double
-    ) -> Double {
+    private func magnitudeDB(_ coefficients: BiquadCoefficients, frequencyHz: Double, sampleRate: Double) -> Double {
         let omega = 2 * Double.pi * frequencyHz / sampleRate
         let z = Complex(real: cos(omega), imaginary: sin(omega))
-        let numerator = Complex(real: coefficients.b0)
-            + Complex(real: coefficients.b1) / z
-            + Complex(real: coefficients.b2) / (z * z)
-        let denominator = Complex(real: 1)
-            + Complex(real: coefficients.a1) / z
-            + Complex(real: coefficients.a2) / (z * z)
+        let numerator =
+            Complex(real: coefficients.b0) + Complex(real: coefficients.b1) / z + Complex(real: coefficients.b2)
+            / (z * z)
+        let denominator =
+            Complex(real: 1) + Complex(real: coefficients.a1) / z + Complex(real: coefficients.a2) / (z * z)
         return 20 * log10((numerator / denominator).magnitude)
     }
 }
 
 #if DEBUG
-/// Plan 033 ownership proof for EQ filter states and processors. Each filter
-/// state and each processor carries its own DEBUG probe, so probe death runs
-/// on the thread that frees the last owner. A serial audio queue runs every
-/// publish/process call, so a probe death on that queue proves a release.
+/// Each DEBUG probe is destroyed on the thread that releases the last owner.
+/// A probe destroyed on the audio queue catches a real-time deallocation.
 final class EqualizerDestructionProofTests: XCTestCase {
     private let audioKey = DispatchSpecificKey<Void>()
     private var audioQueue: DispatchQueue!
@@ -936,57 +762,16 @@ final class EqualizerDestructionProofTests: XCTestCase {
         wait(for: [done], timeout: 5)
     }
 
-    private func drive(_ processor: ParametricEqualizerProcessor, frames: Int, size: Int = 256) {
-        var remaining = frames
-        while remaining > 0 {
-            let count = min(size, remaining)
-            remaining -= count
-            let left = [Float](repeating: 0.25, count: count)
-            let right = [Float](repeating: 0.25, count: count)
-            var outLeft = [Float](repeating: 0, count: count)
-            var outRight = [Float](repeating: 0, count: count)
-            left.withUnsafeBufferPointer { leftPtr in
-                right.withUnsafeBufferPointer { rightPtr in
-                    outLeft.withUnsafeMutableBufferPointer { outL in
-                        outRight.withUnsafeMutableBufferPointer { outR in
-                            processor.process(
-                                inputLeft: leftPtr.baseAddress!,
-                                inputRight: rightPtr.baseAddress!,
-                                leftOutput: outL.baseAddress!,
-                                rightOutput: outR.baseAddress!,
-                                frameCount: count
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func drive(_ effect: EqualizerRuntimeEffect, frames: Int, size: Int = 256) {
-        var remaining = frames
-        while remaining > 0 {
-            let count = min(size, remaining)
-            remaining -= count
-            let left = [Float](repeating: 0.25, count: count)
-            let right = [Float](repeating: 0.25, count: count)
-            var outLeft = [Float](repeating: 0, count: count)
-            var outRight = [Float](repeating: 0, count: count)
-            left.withUnsafeBufferPointer { leftPtr in
-                right.withUnsafeBufferPointer { rightPtr in
-                    outLeft.withUnsafeMutableBufferPointer { outL in
-                        outRight.withUnsafeMutableBufferPointer { outR in
-                            effect.process(
-                                inputLeft: leftPtr.baseAddress!,
-                                inputRight: rightPtr.baseAddress!,
-                                outputLeft: outL.baseAddress!,
-                                outputRight: outR.baseAddress!,
-                                frameCount: count
-                            )
-                        }
-                    }
-                }
-            }
+    private func drive(
+        _ render: (UnsafePointer<Float>, UnsafePointer<Float>?, UnsafeMutablePointer<Float>, UnsafeMutablePointer<Float>, Int) -> Void,
+        frames: Int
+    ) {
+        for offset in stride(from: 0, to: frames, by: 256) {
+            let count = min(256, frames - offset)
+            let input = [Float](repeating: 0.25, count: count)
+            var left = [Float](repeating: 0, count: count)
+            var right = [Float](repeating: 0, count: count)
+            render(input, input, &left, &right, count)
         }
     }
 
@@ -1011,43 +796,39 @@ final class EqualizerDestructionProofTests: XCTestCase {
         // Saturate the single control retirement slot, then publish newer
         // targets from control. Older intermediates stay owned; none
         // destroyed on audio.
-        var states: [ParametricEqualizerState?] = []
+        var states: [ParametricEqualizerState] = []
         for db in [6.0, -6.0, 12.0, -12.0, 3.0] {
             let state = try ParametricEqualizerProcessor.makeProbedStateForTesting(
                 definition: EqualizerDefinition(preampDB: db), sampleRate: 48_000)
             states.append(state)
-            let published = state
-            try processor.publish(published)
-            runAudio { self.drive(processor, frames: length) }
+            try processor.publish(state)
+            runAudio { self.drive(processor.process, frames: length) }
         }
         XCTAssertEqual(recorder.audioThreadDestructionCount, 0)
-        let newest = states.last!
-        let newestID = ObjectIdentifier(newest! as AnyObject).hashValue
+        let newest = states.removeLast()
         states.removeAll()
-        var keep: ParametricEqualizerState? = newest
         for _ in 0..<10 {
             processor.drainRetiredStates()
-            runAudio { self.drive(processor, frames: length) }
+            runAudio { self.drive(processor.process, frames: length) }
         }
         processor.drainRetiredStates()
         let seen = recorder.snapshot.filter { $0.kind == "filter" }.map(\.id)
-        XCTAssertEqual(seen.filter { $0 == newestID }.count, 0)
+        XCTAssertFalse(seen.contains(ObjectIdentifier(newest).hashValue))
         XCTAssertEqual(recorder.audioThreadDestructionCount, 0)
-        keep = nil
         processor.cleanupAfterIOStopped()
     }
 
     func testProcessorReplacementHoldsOldUntilControlDrain() throws {
         let effect = EqualizerRuntimeEffect()
         try effect.prepare(definition: EqualizerDefinition(preampDB: 6), sampleRate: 48_000)
-        runAudio { self.drive(effect, frames: 960) }
+        runAudio { self.drive(effect.process, frames: 960) }
         // Replace the sample-rate processor. Fill the retired-processor slot,
         // then publish a third processor while the slot is full. The audio
         // side must hold the old processor and keep the newest for retry.
         try effect.prepare(definition: EqualizerDefinition(preampDB: -6), sampleRate: 44_100)
-        runAudio { self.drive(effect, frames: 256) }
+        runAudio { self.drive(effect.process, frames: 256) }
         try effect.prepare(definition: EqualizerDefinition(preampDB: 12), sampleRate: 96_000)
-        runAudio { self.drive(effect, frames: 256) }
+        runAudio { self.drive(effect.process, frames: 256) }
         XCTAssertEqual(recorder.audioThreadDestructionCount, 0)
         effect.cleanupAfterIOStopped()
         XCTAssertEqual(recorder.audioThreadDestructionCount, 0)
@@ -1056,7 +837,7 @@ final class EqualizerDestructionProofTests: XCTestCase {
     func testStopCleanupReleasesEQStorage() throws {
         let processor = try ParametricEqualizerProcessor(sampleRate: 48_000)
         try processor.setTarget(definition: EqualizerDefinition(preampDB: 6))
-        runAudio { self.drive(processor, frames: 960) }
+        runAudio { self.drive(processor.process, frames: 960) }
         processor.cleanupAfterIOStopped()
         XCTAssertEqual(recorder.audioThreadDestructionCount, 0)
     }
@@ -1081,15 +862,13 @@ private struct Complex {
     static func * (lhs: Complex, rhs: Complex) -> Complex {
         Complex(
             real: lhs.real * rhs.real - lhs.imaginary * rhs.imaginary,
-            imaginary: lhs.real * rhs.imaginary + lhs.imaginary * rhs.real
-        )
+            imaginary: lhs.real * rhs.imaginary + lhs.imaginary * rhs.real)
     }
 
     static func / (lhs: Complex, rhs: Complex) -> Complex {
         let denominator = rhs.real * rhs.real + rhs.imaginary * rhs.imaginary
         return Complex(
             real: (lhs.real * rhs.real + lhs.imaginary * rhs.imaginary) / denominator,
-            imaginary: (lhs.imaginary * rhs.real - lhs.real * rhs.imaginary) / denominator
-        )
+            imaginary: (lhs.imaginary * rhs.real - lhs.real * rhs.imaginary) / denominator)
     }
 }

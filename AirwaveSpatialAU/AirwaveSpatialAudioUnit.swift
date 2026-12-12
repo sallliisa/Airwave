@@ -92,7 +92,7 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
     private struct State {
         var preset: Preset = .bundled(.neutral)
         var userPreset: AUAudioUnitPreset?
-        var resources: SpatialRenderResources?
+        var resources: RenderResources<SpatialProcessor>?
     }
 
     private enum StateKey {
@@ -105,7 +105,7 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
 
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
     private let presetStore: NativeUserPresetStore
-    private let renderAccess = SpatialRenderAccess()
+    private let renderAccess = RenderAccess<SpatialProcessor>()
     private let tail = Atomic<UInt64>(0)
     private let inputBus: AUAudioUnitBus
     private let outputBus: AUAudioUnitBus
@@ -152,6 +152,11 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
 
     override var supportsUserPresets: Bool { true }
     @objc dynamic override var userPresets: [AUAudioUnitPreset] {
+        seedBundledPresets()
+        return presetStore.presets
+    }
+
+    private func seedBundledPresets() {
         try? presetStore.seedDefaults({
             try BundledPreset.allCases.map { bundled in
                 let preset = Preset.imported(name: bundled.libraryName, wav: try bundled.waveform())
@@ -162,7 +167,6 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
                   let preset = Preset(document: saved) else { return false }
             return (try? preset.waveform()) == expectedWAV
         })
-        return presetStore.presets
     }
 
     override func saveUserPreset(_ userPreset: AUAudioUnitPreset) throws {
@@ -291,42 +295,28 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
         }
         guard wav.count <= WAVLoader.maximumFileSize else { throw WAVError.fileTooLarge }
         let baseName = url.deletingPathExtension().lastPathComponent
-        let saved = userPresets
-        let names = Set(saved.map { $0.name.lowercased() })
-        var name = baseName
-        var suffix = 2
-        while names.contains(name.lowercased()) {
-            name = "\(baseName) (\(suffix))"
-            suffix += 1
-        }
-        let reference = AUAudioUnitPreset()
-        reference.name = name
-        let numbers = Set(saved.map(\.number))
-        reference.number = -1
-        while numbers.contains(reference.number) { reference.number -= 1 }
-
-        let previous = state.withLockUnchecked { ($0.preset, $0.userPreset) }
-        try selectPreset(.imported(name: name, wav: wav), userPreset: reference)
-        do {
-            try saveUserPreset(reference)
-        } catch {
-            try? selectPreset(previous.0, userPreset: previous.1)
-            throw error
-        }
+        seedBundledPresets()
+        willChangeValue(forKey: "userPresets")
+        defer { didChangeValue(forKey: "userPresets") }
+        try selectPreset(.imported(name: baseName, wav: wav), remember: true)
     }
 
-    private func selectPreset(_ preset: Preset, userPreset: AUAudioUnitPreset? = nil) throws {
+    private func selectPreset(_ preset: Preset, userPreset: AUAudioUnitPreset? = nil, remember: Bool = false) throws {
         try state.withLockUnchecked { current in
             guard let layout = current.resources?.layout ?? SpatialInputLayout(format: inputBus.format) else {
                 throw SpatialAudioUnitError.unsupportedFormat
             }
             let sampleRate = current.resources?.sampleRate ?? outputBus.format.sampleRate
             let processor = try preset.prepare(sampleRate: sampleRate, layout: layout)
-            if let resources = current.resources {
-                resources.publish(processor)
+            if remember, case .imported(let name, let wav) = preset {
+                let saved = try presetStore.insert(named: name) { Preset.imported(name: $0, wav: wav).document }
+                current.preset = .imported(name: saved.name, wav: wav)
+                current.userPreset = saved
+            } else {
+                current.preset = preset
+                current.userPreset = userPreset
             }
-            current.preset = preset
-            current.userPreset = userPreset
+            current.resources?.publish(processor)
             setTail(frames: processor?.tailFrames ?? 0, sampleRate: sampleRate)
         }
         NotificationCenter.default.post(name: Self.presetDidChange, object: self)
@@ -354,13 +344,10 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
         do {
             try state.withLockUnchecked { current in
                 let processor = try current.preset.prepare(sampleRate: output.sampleRate, layout: layout)
-                let resources = SpatialRenderResources(
-                    processor: processor,
-                    layout: layout,
-                    sampleRate: output.sampleRate,
-                    maxFrames: maxFrames,
-                    inputInterleaved: input.isInterleaved,
-                    outputInterleaved: output.isInterleaved
+                let resources = RenderResources<SpatialProcessor>(
+                    processor: processor, layout: layout, sampleRate: output.sampleRate, maxFrames: maxFrames,
+                    inputInterleaved: input.isInterleaved, outputInterleaved: output.isInterleaved,
+                    channels: layout.channelCount, transition: .warmup(frames: 512, fade: 128), downmix: layout.downmix
                 )
                 current.resources = resources
                 setTail(frames: processor?.tailFrames ?? 0, sampleRate: output.sampleRate)
@@ -386,24 +373,7 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
         renderAccess.shouldReset.store(true, ordering: .releasing)
     }
 
-    override var internalRenderBlock: AUInternalRenderBlock {
-        let access = renderAccess
-        return { flags, timestamp, frameCount, bus, output, _, pullInput in
-            guard bus == 0 else { return kAudioUnitErr_InvalidElement }
-            guard let address = access.resources.load(ordering: .acquiring) else {
-                return kAudioUnitErr_Uninitialized
-            }
-            guard let pullInput else { return kAudioUnitErr_NoConnection }
-            let resources = Unmanaged<SpatialRenderResources>.fromOpaque(address).takeUnretainedValue()
-            if access.shouldReset.exchange(false, ordering: .acquiringAndReleasing) {
-                resources.reset()
-            }
-            return resources.render(
-                flags: flags, timestamp: timestamp, frameCount: frameCount, output: output,
-                bypass: access.bypass.load(ordering: .relaxed), pullInput: pullInput
-            )
-        }
-    }
+    override var internalRenderBlock: AUInternalRenderBlock { renderAccess.renderBlock }
 
     private static func supportsPCM(_ format: AVAudioFormat) -> Bool {
         format.commonFormat == .pcmFormatFloat32

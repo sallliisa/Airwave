@@ -11,15 +11,11 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         ]
 
         XCTAssertEqual(
-            OutputStreamInventory.count(actualStreams: actualStreams, fallbackBufferCount: 4),
-            2,
-            "four ABL buffers can belong to two actual output AudioStreams"
-        )
+            OutputStreamInventory.count(actualStreams: actualStreams, fallbackBufferCount: 4), 2,
+            "four ABL buffers can belong to two actual output AudioStreams")
         XCTAssertEqual(
-            OutputStreamInventory.count(actualStreams: nil, fallbackBufferCount: 4),
-            4,
-            "an unreadable optional stream inventory keeps the safe fallback count"
-        )
+            OutputStreamInventory.count(actualStreams: nil, fallbackBufferCount: 4), 4,
+            "an unreadable optional stream inventory keeps the safe fallback count")
     }
 
     func testPermissionAndGenericHALFailuresMapSeparately() {
@@ -33,16 +29,16 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     func testCaptureSignalPolicyRejectsSilenceSpikeAndNonFiniteSamples() {
         var policy = CaptureSignalPolicy()
         let zeros = [Float](repeating: 0, count: CaptureSignalPolicy.windowFrames)
-        XCTAssertFalse(zeros.withUnsafeBufferPointer { policy.observe(channel: $0.baseAddress!, frameCount: $0.count) })
+        XCTAssertFalse(observeVector(zeros, policy: &policy))
         XCTAssertFalse(policy.hasDetectedSignal)
 
         var spike = zeros
         spike[0] = 1
-        XCTAssertFalse(spike.withUnsafeBufferPointer { policy.observe(channel: $0.baseAddress!, frameCount: $0.count) })
+        XCTAssertFalse(observeVector(spike, policy: &policy))
 
         let nonFinite = [Float](repeating: .infinity, count: CaptureSignalPolicy.windowFrames)
         var fresh = CaptureSignalPolicy()
-        XCTAssertFalse(nonFinite.withUnsafeBufferPointer { fresh.observe(channel: $0.baseAddress!, frameCount: $0.count) })
+        XCTAssertFalse(observeVector(nonFinite, policy: &fresh))
         XCTAssertFalse(fresh.hasDetectedSignal)
     }
 
@@ -50,38 +46,25 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         var policy = CaptureSignalPolicy()
         let signal = [Float](repeating: CaptureSignalPolicy.sampleThreshold * 2, count: CaptureSignalPolicy.windowFrames)
 
-        let detected = signal.withUnsafeBufferPointer {
-            policy.observe(channel: $0.baseAddress!, frameCount: $0.count)
-        }
+        let detected = observeVector(signal, policy: &policy)
         XCTAssertTrue(detected)
         XCTAssertTrue(policy.hasDetectedSignal)
-        XCTAssertTrue(signal.withUnsafeBufferPointer {
-            policy.observe(channel: $0.baseAddress!, frameCount: $0.count)
-        })
+        XCTAssertTrue(observeVector(signal, policy: &policy))
     }
 
     private func makeOccupancyVector(activeCount: Int) -> [Float] {
         precondition(activeCount <= CaptureSignalPolicy.windowFrames)
         var vector = [Float](repeating: 0, count: CaptureSignalPolicy.windowFrames)
-        for index in 0..<activeCount {
-            vector[index] = CaptureSignalPolicy.sampleThreshold * 2
-        }
+        for index in 0..<activeCount { vector[index] = CaptureSignalPolicy.sampleThreshold * 2 }
         return vector
     }
 
     private func observeVector(_ vector: [Float], policy: inout CaptureSignalPolicy) -> Bool {
-        vector.withUnsafeBufferPointer { policy.observe(channel: $0.baseAddress!, frameCount: $0.count) }
+        policy.observe(channel: vector, frameCount: vector.count)
     }
 
     private func observeChunks(_ chunks: [[Float]], policy: inout CaptureSignalPolicy) -> Bool {
-        var result = false
-        for chunk in chunks {
-            chunk.withUnsafeBufferPointer {
-                result = policy.observe(channel: $0.baseAddress!, frameCount: $0.count)
-            }
-            if result { return true }
-        }
-        return result
+        chunks.contains { observeVector($0, policy: &policy) }
     }
 
     private func splitIntoChunks(_ vector: [Float], sizes: [Int]) -> [[Float]] {
@@ -98,9 +81,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     }
 
     private func sineTone(frequency: Double, sampleRate: Double, frameCount: Int, peak: Float) -> [Float] {
-        (0..<frameCount).map { frame in
-            peak * Float(sin(2 * Double.pi * frequency * Double(frame) / sampleRate))
-        }
+        (0..<frameCount).map { frame in peak * Float(sin(2 * Double.pi * frequency * Double(frame) / sampleRate)) }
     }
 
     func testCaptureSignalPolicyBoundaryUnderFullWindow() {
@@ -115,18 +96,15 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     func testCaptureSignalPolicyPartialWindowNeverAccepts() {
         var policy = CaptureSignalPolicy()
         let active = [Float](repeating: CaptureSignalPolicy.sampleThreshold * 2, count: CaptureSignalPolicy.windowFrames - 1)
-        XCTAssertFalse(active.withUnsafeBufferPointer {
-            policy.observe(channel: $0.baseAddress!, frameCount: $0.count)
-        })
+        XCTAssertFalse(observeVector(active, policy: &policy))
         XCTAssertFalse(policy.hasDetectedSignal)
     }
 
     func testCaptureSignalPolicyEmptyCallbackNeverAccepts() {
         var policy = CaptureSignalPolicy()
-        let active = [Float](repeating: CaptureSignalPolicy.sampleThreshold * 2, count: CaptureSignalPolicy.windowFrames)
-        XCTAssertFalse(active.withUnsafeBufferPointer {
-            policy.observe(channel: $0.baseAddress!, frameCount: 0)
-        })
+        let active = [Float](
+            repeating: CaptureSignalPolicy.sampleThreshold * 2, count: CaptureSignalPolicy.windowFrames)
+        XCTAssertFalse(active.withUnsafeBufferPointer { policy.observe(channel: $0.baseAddress!, frameCount: 0) })
         XCTAssertFalse(policy.hasDetectedSignal)
     }
 
@@ -207,9 +185,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         var acceptedAt: Int?
         var offset = 0
         for chunk in splitIntoChunks(combined, sizes: [4_096]) {
-            let accepted = chunk.withUnsafeBufferPointer {
-                policy.observe(channel: $0.baseAddress!, frameCount: $0.count)
-            }
+            let accepted = observeVector(chunk, policy: &policy)
             offset += chunk.count
             if accepted {
                 acceptedAt = offset
@@ -250,28 +226,12 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         // Sustained signal only on channel 8 (index 7); others stay quiet.
         let loud = [Float](repeating: CaptureSignalPolicy.sampleThreshold * 2, count: CaptureSignalPolicy.windowFrames)
 
-        quiet.withUnsafeBufferPointer { quietPointer in
-            loud.withUnsafeBufferPointer { loudPointer in
-                let channels: [UnsafePointer<Float>?] = {
-                    var values = Array(repeating: quietPointer.baseAddress!, count: 8)
-                    values[7] = loudPointer.baseAddress!
-                    return values
-                }()
-                channels.withUnsafeBufferPointer { channelPointers in
-                    let event = state.observeSignal(
-                        inputChannels: channelPointers.baseAddress!,
-                        inputChannelCount: 8,
-                        frameCount: CaptureSignalPolicy.windowFrames
-                    )
-                    XCTAssertEqual(event, .signalDetected)
-                    // One event only: later callbacks repeat nothing.
-                    let repeatEvent = state.observeSignal(
-                        inputChannels: channelPointers.baseAddress!,
-                        inputChannelCount: 8,
-                        frameCount: CaptureSignalPolicy.windowFrames
-                    )
-                    XCTAssertNil(repeatEvent)
-                }
+        quiet.withUnsafeBufferPointer { background in
+            loud.withUnsafeBufferPointer { active in
+                var channels = Array(repeating: background.baseAddress, count: 8)
+                channels[7] = active.baseAddress
+                XCTAssertEqual(observeStateChannels(&state, channels: channels, frameCount: loud.count), .signalDetected)
+                XCTAssertNil(observeStateChannels(&state, channels: channels, frameCount: loud.count))
             }
         }
     }
@@ -282,37 +242,19 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         var spiking = quiet
         spiking[0] = 1
 
-        quiet.withUnsafeBufferPointer { quietPointer in
-            spiking.withUnsafeBufferPointer { spikePointer in
-                let channels: [UnsafePointer<Float>?] = {
-                    var values = Array(repeating: quietPointer.baseAddress!, count: 4)
-                    values[2] = spikePointer.baseAddress!
-                    return values
-                }()
-                channels.withUnsafeBufferPointer { channelPointers in
-                    let event = state.observeSignal(
-                        inputChannels: channelPointers.baseAddress!,
-                        inputChannelCount: 4,
-                        frameCount: CaptureSignalPolicy.windowFrames
-                    )
-                    XCTAssertNil(event)
-                }
+        quiet.withUnsafeBufferPointer { background in
+            spiking.withUnsafeBufferPointer { spike in
+                var channels = Array(repeating: background.baseAddress, count: 4)
+                channels[2] = spike.baseAddress
+                XCTAssertNil(observeStateChannels(&state, channels: channels, frameCount: spiking.count))
             }
         }
     }
 
     private func observeStateChannels(
-        _ state: inout CoreAudioIOVerificationState,
-        channels: [UnsafePointer<Float>?],
-        frameCount: Int
+        _ state: inout CoreAudioIOVerificationState, channels: [UnsafePointer<Float>?], frameCount: Int
     ) -> AudioCaptureVerificationEvent? {
-        channels.withUnsafeBufferPointer { channelPointers in
-            state.observeSignal(
-                inputChannels: channelPointers.baseAddress!,
-                inputChannelCount: channels.count,
-                frameCount: frameCount
-            )
-        }
+        state.observeSignal(inputChannels: channels, inputChannelCount: channels.count, frameCount: frameCount)
     }
 
     func testVerificationStateRejectsSparseSpikesAcrossAllChannels() {
@@ -321,9 +263,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         // Eight sparse spikes spread across all channels: each channel still
         // observes far below the occupancy limit, so nothing verifies.
         var sparse = [Float](repeating: 0, count: window)
-        for channel in 0..<8 {
-            sparse[channel * 100] = 1
-        }
+        for channel in 0..<8 { sparse[channel * 100] = 1 }
         let event = sparse.withUnsafeBufferPointer { sparsePointer in
             let channels = [UnsafePointer<Float>?](repeating: sparsePointer.baseAddress!, count: 8)
             return observeStateChannels(&state, channels: channels, frameCount: window)
@@ -345,14 +285,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         XCTAssertNil(first.withUnsafeBufferPointer { pointer in
             observeStateChannels(&state, channels: [pointer.baseAddress!], frameCount: first.count)
         })
-        let gap: AudioCaptureVerificationEvent? = withUnsafePointer(to: Optional<UnsafePointer<Float>>.none) { nilPointer in
-            state.observeSignal(
-                inputChannels: nilPointer,
-                inputChannelCount: 1,
-                frameCount: 512
-            )
-        }
-        XCTAssertNil(gap)
+        XCTAssertNil(observeStateChannels(&state, channels: [nil], frameCount: 512))
         let later = [Float](repeating: CaptureSignalPolicy.sampleThreshold * 2, count: 1_536)
         XCTAssertNil(later.withUnsafeBufferPointer { pointer in
             observeStateChannels(&state, channels: [pointer.baseAddress!], frameCount: later.count)
@@ -383,16 +316,8 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         let signal = [Float](repeating: CaptureSignalPolicy.sampleThreshold * 2, count: CaptureSignalPolicy.windowFrames)
 
         let signalEvent = signal.withUnsafeBufferPointer { signalPointer in
-            let channels: [UnsafePointer<Float>?] = [signalPointer.baseAddress!, nil]
-            return channels.withUnsafeBufferPointer { channelPointers in
-                state.observeSignal(
-                    inputChannels: channelPointers.baseAddress!,
-                    inputChannelCount: 2,
-                    frameCount: CaptureSignalPolicy.windowFrames
-                )
-            }
+            observeStateChannels(&state, channels: [signalPointer.baseAddress, nil], frameCount: signal.count)
         }
-
         XCTAssertEqual(signalEvent, .signalDetected)
         XCTAssertEqual(state.observeRenderFailure(status: -50), .renderFailed(-50))
         XCTAssertNil(state.observeRenderFailure(status: -51))
@@ -406,11 +331,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     }
 
     func testCoreAudioTapRequestSupportsAllProcessesAndOwnProcessExclusion() {
-        let output = OutputDeviceDescriptor(
-            id: .init(1), uid: "built-in", name: "Built-in", transport: "built-in",
-            channelLabels: nil, outputChannelCount: 2, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let output = profileDevice(id: 1, uid: "built-in", name: "Built-in", transport: "built-in")
         let process = AudioProcessHandle(value: 7)
         let route = resolvedRoute(output)
         XCTAssertEqual(GlobalStereoTapRequest(excludedProcesses: [], routing: route).excludedProcesses, [])
@@ -419,38 +340,21 @@ final class CoreAudioPlatformClientTests: XCTestCase {
 
     func testTapRequestWidthFollowsDeviceChannelCount() {
         for width in [2, 6, 8, 16] {
-            let output = OutputDeviceDescriptor(
-                id: .init(UInt64(width)), uid: "device-\(width)", name: "Device \(width)", transport: "USB",
-                channelLabels: nil, outputChannelCount: width, nominalSampleRate: 48_000,
-                isVirtual: false, isAggregate: false
-            )
-            let route = ResolvedOutputRouting(
-                device: output,
-                outputChannels: .init(left: 1, right: 2),
-                tapStreamIndex: 0,
-                nativeWidth: width,
-                sourceChannelIndices: [0, 1],
-                inputLayout: .stereo,
-                sampleRate: output.nominalSampleRate,
-                isExplicitAssignment: false
-            )
+            let output = profileDevice(id: UInt64(width), uid: "device-\(width)", name: "Device \(width)",
+                                       transport: "USB", channels: width)
+            let route = uncheckedStereoRoute(output)
             XCTAssertEqual(GlobalStereoTapRequest(excludedProcesses: [], routing: route).channelCount, width, "width \(width)")
         }
     }
 
     func testPhysicalMultiStreamOutputIsUnsupportedByProfilePolicy() {
-        let output = OutputDeviceDescriptor(
-            id: .init(17), uid: "multi-stream", name: "Multi-stream", transport: "USB",
-            channelLabels: nil, outputChannelCount: 8, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false, outputStreamCount: 2
-        )
+        let output = profileDevice(id: 17, uid: "multi-stream", name: "Multi-stream", transport: "USB", channels: 8,
+                                   streamCount: 2)
 
         XCTAssertFalse(output.isSupportedProfileOutput)
         XCTAssertTrue(output.isConfigurationEligible)
         XCTAssertEqual(
-            output.unsupportedProfileReason,
-            "Airwave supports physical output devices with one output stream."
-        )
+            output.unsupportedProfileReason, "Airwave supports physical output devices with one output stream.")
     }
 
     func testOutputRouteKeepsSourceStereoOnOneTwoWhenDestinationIsThreeFour() throws {
@@ -474,10 +378,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         let route = resolvedRoute(output, channels: .init(left: 3, right: 4))
 
         let maps = try AUHALChannelMapBuilder.make(
-            routing: route,
-            physicalInputStreamChannelCounts: [2, 1],
-            aggregateInputStreamChannelCounts: [2, 1, 4]
-        )
+            routing: route, physicalInputStreamChannelCounts: [2, 1], aggregateInputStreamChannelCounts: [2, 1, 4])
 
         XCTAssertEqual(maps.tapInputOffset, 3)
         XCTAssertEqual(maps.input, [3, 4], "only the tap suffix feeds the two-channel client input")
@@ -487,44 +388,31 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     func testAUHALOutputMapsSupportReversedAndNonAdjacentDestinations() throws {
         let output = routingDescriptor(channels: 6)
         let reversed = try AUHALChannelMapBuilder.make(
-            routing: resolvedRoute(output, channels: .init(left: 4, right: 3)),
-            physicalInputStreamChannelCounts: [],
-            aggregateInputStreamChannelCounts: [6]
-        )
+            routing: resolvedRoute(output, channels: .init(left: 4, right: 3)), physicalInputStreamChannelCounts: [],
+            aggregateInputStreamChannelCounts: [6])
         XCTAssertEqual(reversed.output, [-1, -1, 1, 0, -1, -1])
 
         let nonAdjacent = try AUHALChannelMapBuilder.make(
-            routing: resolvedRoute(output, channels: .init(left: 6, right: 2)),
-            physicalInputStreamChannelCounts: [],
-            aggregateInputStreamChannelCounts: [6]
-        )
+            routing: resolvedRoute(output, channels: .init(left: 6, right: 2)), physicalInputStreamChannelCounts: [],
+            aggregateInputStreamChannelCounts: [6])
         XCTAssertEqual(nonAdjacent.output, [-1, 1, -1, -1, -1, 0])
     }
 
     func testAUHALRejectsInputGeometryThatCannotProveTapSuffix() {
-        XCTAssertThrowsError(try AUHALChannelMapBuilder.resolveTapInputOffset(
-            physicalInputStreamChannelCounts: [2, 1],
-            aggregateInputStreamChannelCounts: [2, 1, 3],
-            tapNativeWidth: 4
-        )) { error in
-            XCTAssertEqual(error as? AUHALChannelMapError, .aggregateInputDoesNotEndWithTap)
-        }
-        XCTAssertThrowsError(try AUHALChannelMapBuilder.resolveTapInputOffset(
-            physicalInputStreamChannelCounts: [2, 1],
-            aggregateInputStreamChannelCounts: [2, 2, 4],
-            tapNativeWidth: 4
-        )) { error in
-            XCTAssertEqual(error as? AUHALChannelMapError, .aggregateInputDoesNotEndWithTap)
+        for counts in [[2, 1, 3], [2, 2, 4]] {
+            XCTAssertThrowsError(try AUHALChannelMapBuilder.resolveTapInputOffset(
+                physicalInputStreamChannelCounts: [2, 1], aggregateInputStreamChannelCounts: counts, tapNativeWidth: 4
+            )) { error in
+                XCTAssertEqual(error as? AUHALChannelMapError, .aggregateInputDoesNotEndWithTap)
+            }
         }
     }
 
     func testAUHALChannelMapInstallerUsesBusScopesAndStopsOnSetupFailure() throws {
         let output = routingDescriptor(channels: 4, preferred: .init(left: 1, right: 2))
         let maps = try AUHALChannelMapBuilder.make(
-            routing: resolvedRoute(output, channels: .init(left: 3, right: 4)),
-            physicalInputStreamChannelCounts: [2],
-            aggregateInputStreamChannelCounts: [2, 4]
-        )
+            routing: resolvedRoute(output, channels: .init(left: 3, right: 4)), physicalInputStreamChannelCounts: [2],
+            aggregateInputStreamChannelCounts: [2, 4])
         var calls: [(AudioUnitScope, AudioUnitElement, [Int32])] = []
 
         try AUHALChannelMapInstaller.install(maps) { scope, element, channels in
@@ -562,11 +450,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     }
 
     func testDuplicateStereoLabelsChoosePreferredSourcePairWithoutCallingItQuad() throws {
-        let output = routingDescriptor(
-            channels: 4,
-            labels: [1, 2, 1, 2],
-            preferred: .init(left: 3, right: 4)
-        )
+        let output = routingDescriptor(channels: 4, labels: [1, 2, 1, 2], preferred: .init(left: 3, right: 4))
 
         guard case .resolved(let route) = OutputRoutingResolver.resolve(
             output: output,
@@ -579,11 +463,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     }
 
     func testMalformedThreeLeftOneRightLabelsAreNotTreatedAsDuplicateStereo() {
-        let output = routingDescriptor(
-            channels: 4,
-            labels: [1, 1, 1, 2],
-            preferred: .init(left: 3, right: 4)
-        )
+        let output = routingDescriptor(channels: 4, labels: [1, 1, 1, 2], preferred: .init(left: 3, right: 4))
 
         guard case .unsupported = OutputRoutingResolver.resolve(output: output) else {
             return XCTFail("three left labels and one right label are not two stereo endpoints")
@@ -616,9 +496,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
 
     func testExplicitQuadAndKnownSurroundLayoutsKeepTheirFullSourceWidth() throws {
         let cases: [(channels: Int, labels: [UInt32], expectedWidth: Int)] = [
-            (4, [1, 2, 10, 11], 4),
-            (6, [1, 2, 3, 4, 10, 11], 6),
-            (8, [1, 2, 3, 4, 10, 11, 5, 6], 8),
+            (4, [1, 2, 10, 11], 4), (6, [1, 2, 3, 4, 10, 11], 6), (8, [1, 2, 3, 4, 10, 11, 5, 6], 8),
         ]
         for testCase in cases {
             let output = routingDescriptor(channels: testCase.channels, labels: testCase.labels)
@@ -648,14 +526,11 @@ final class CoreAudioPlatformClientTests: XCTestCase {
 
     func testMultiStreamSourceUsesActualStreamOffsetAndDestinationCanCrossStreams() throws {
         let output = routingDescriptor(
-            channels: 4,
-            preferred: .init(left: 3, right: 4),
-            streamCount: 2,
+            channels: 4, preferred: .init(left: 3, right: 4), streamCount: 2,
             streams: [
                 .init(streamIndex: 0, startingChannel: 1, channelCount: 2),
                 .init(streamIndex: 1, startingChannel: 3, channelCount: 2),
-            ]
-        )
+            ])
 
         guard case .resolved(let route) = OutputRoutingResolver.resolve(
             output: output,
@@ -670,13 +545,11 @@ final class CoreAudioPlatformClientTests: XCTestCase {
 
     func testMultiStreamWithoutPreferredSourceFallsBackToChannelsOneAndTwo() throws {
         let output = routingDescriptor(
-            channels: 4,
-            streamCount: 2,
+            channels: 4, streamCount: 2,
             streams: [
                 .init(streamIndex: 0, startingChannel: 1, channelCount: 2),
                 .init(streamIndex: 1, startingChannel: 3, channelCount: 2),
-            ]
-        )
+            ])
 
         guard case .resolved(let route) = OutputRoutingResolver.resolve(output: output) else {
             return XCTFail("missing preferred stereo metadata should use channels 1–2")
@@ -688,35 +561,27 @@ final class CoreAudioPlatformClientTests: XCTestCase {
 
     func testPreferredSourcePairSpanningActualStreamsIsUnsupportedWithoutChangingAssignment() {
         let output = routingDescriptor(
-            channels: 4,
-            preferred: .init(left: 2, right: 3),
-            streamCount: 2,
+            channels: 4, preferred: .init(left: 2, right: 3), streamCount: 2,
             streams: [
                 .init(streamIndex: 0, startingChannel: 1, channelCount: 2),
                 .init(streamIndex: 1, startingChannel: 3, channelCount: 2),
-            ]
-        )
+            ])
 
-        guard case .unsupported(let reason) = OutputRoutingResolver.resolve(
-            output: output,
-            channels: .init(left: 4, right: 1)
-        ) else {
-            return XCTFail("a valid preferred stereo source spanning streams must not fall back to 1–2")
-        }
+        guard
+            case .unsupported(let reason) = OutputRoutingResolver.resolve(
+                output: output, channels: .init(left: 4, right: 1))
+        else { return XCTFail("a valid preferred stereo source spanning streams must not fall back to 1–2") }
 
         XCTAssertTrue(reason.contains("span multiple output streams"))
     }
 
     func testMultiStreamSourcePairSpanningStreamsIsUnsupported() {
         let output = routingDescriptor(
-            channels: 4,
-            preferred: .init(left: 1, right: 2),
-            streamCount: 2,
+            channels: 4, preferred: .init(left: 1, right: 2), streamCount: 2,
             streams: [
                 .init(streamIndex: 0, startingChannel: 1, channelCount: 1),
                 .init(streamIndex: 1, startingChannel: 2, channelCount: 3),
-            ]
-        )
+            ])
 
         guard case .unsupported(let reason) = OutputRoutingResolver.resolve(output: output) else {
             return XCTFail("a source pair spanning AudioStreams must not be guessed")
@@ -741,12 +606,9 @@ final class CoreAudioPlatformClientTests: XCTestCase {
 
     func testRouteRejectsNonPhysicalUnstableNarrowAndInvalidRateDescriptors() {
         let invalidDescriptors = [
-            routingDescriptor(channels: 2, uid: " "),
-            routingDescriptor(channels: 2, virtual: true),
-            routingDescriptor(channels: 2, aggregate: true),
-            routingDescriptor(channels: 1),
-            routingDescriptor(channels: 2, rate: 0),
-            routingDescriptor(channels: 2, rate: .nan),
+            routingDescriptor(channels: 2, uid: " "), routingDescriptor(channels: 2, virtual: true),
+            routingDescriptor(channels: 2, aggregate: true), routingDescriptor(channels: 1),
+            routingDescriptor(channels: 2, rate: 0), routingDescriptor(channels: 2, rate: .nan),
             routingDescriptor(channels: 2, rate: .infinity),
         ]
 
@@ -757,29 +619,27 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         }
     }
 
+    private func uncheckedStereoRoute(_ output: OutputDeviceDescriptor) -> ResolvedOutputRouting {
+        ResolvedOutputRouting(device: output, outputChannels: .init(left: 1, right: 2), tapStreamIndex: 0,
+                              nativeWidth: output.outputChannelCount, sourceChannelIndices: [0, 1], inputLayout: .stereo,
+                              sampleRate: output.nominalSampleRate, isExplicitAssignment: false)
+    }
+
     private func routingDescriptor(
-        channels: Int,
-        uid: String? = nil,
-        rate: Double = 48_000,
-        virtual: Bool = false,
-        aggregate: Bool = false,
-        labels: [UInt32]? = nil,
-        preferred: StereoOutputChannels? = nil,
-        streamCount: Int = 1,
+        channels: Int, uid: String? = nil, rate: Double = 48_000, virtual: Bool = false, aggregate: Bool = false,
+        labels: [UInt32]? = nil, preferred: StereoOutputChannels? = nil, streamCount: Int = 1,
         streams: [OutputStreamDescriptor]? = nil
     ) -> OutputDeviceDescriptor {
         OutputDeviceDescriptor(
-            id: .init(UInt64(900 + channels)), uid: uid ?? "route-\(channels)", name: "Route \(channels)", transport: "USB",
-            channelLabels: labels, outputChannelCount: channels, nominalSampleRate: rate,
-            isVirtual: virtual, isAggregate: aggregate, outputStreamCount: streamCount,
-            outputStreams: streams, preferredStereoChannels: preferred
-        )
+            id: .init(UInt64(900 + channels)), uid: uid ?? "route-\(channels)", name: "Route \(channels)",
+            transport: "USB", channelLabels: labels, outputChannelCount: channels, nominalSampleRate: rate,
+            isVirtual: virtual, isAggregate: aggregate, outputStreamCount: streamCount, outputStreams: streams,
+            preferredStereoChannels: preferred)
     }
 
-    private func resolvedRoute(
-        _ output: OutputDeviceDescriptor,
-        channels: StereoOutputChannels? = nil
-    ) -> ResolvedOutputRouting {
+    private func resolvedRoute(_ output: OutputDeviceDescriptor, channels: StereoOutputChannels? = nil)
+        -> ResolvedOutputRouting
+    {
         guard case .resolved(let route) = OutputRoutingResolver.resolve(output: output, channels: channels) else {
             preconditionFailure("Test descriptor must resolve to a route")
         }
@@ -788,57 +648,39 @@ final class CoreAudioPlatformClientTests: XCTestCase {
 
     func testUnlabeledStandardWidthsStaySupportedThroughSharedPolicy() {
         for (width, name) in [(2, "stereo"), (4, "quad fallback"), (6, "5.1"), (8, "7.1"), (12, "7.1.4"), (16, "16ch")] {
-            let output = OutputDeviceDescriptor(
-                id: .init(UInt64(100 + width)), uid: "unlabeled-\(width)", name: "Unlabeled \(name)", transport: "USB",
-                channelLabels: nil, outputChannelCount: width, nominalSampleRate: 48_000,
-                isVirtual: false, isAggregate: false
-            )
+            let output = profileDevice(id: UInt64(100 + width), uid: "unlabeled-\(width)", name: "Unlabeled \(name)",
+                                       transport: "USB", channels: width)
             XCTAssertTrue(output.isSupportedProfileOutput, "width \(width)")
             XCTAssertNil(output.unsupportedProfileReason, "width \(width)")
         }
     }
 
     func testOtherWidthsNeedCompleteUsableLabels() {
-        let mapped = OutputDeviceDescriptor(
-            id: .init(101), uid: "mapped-3", name: "Mapped 3", transport: "USB",
-            channelLabels: [1, 2, 3], outputChannelCount: 3, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let mapped = profileDevice(id: 101, uid: "mapped-3", name: "Mapped 3", transport: "USB", channels: 3,
+                                   channelLabels: [1, 2, 3])
         XCTAssertTrue(mapped.isSupportedProfileOutput)
         XCTAssertNil(mapped.unsupportedProfileReason)
 
-        let unknown = OutputDeviceDescriptor(
-            id: .init(102), uid: "unknown-3", name: "Unknown 3", transport: "USB",
-            channelLabels: [1, 2, 999], outputChannelCount: 3, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let unknown = profileDevice(id: 102, uid: "unknown-3", name: "Unknown 3", transport: "USB", channels: 3,
+                                    channelLabels: [1, 2, 999])
         XCTAssertFalse(unknown.isSupportedProfileOutput)
         XCTAssertEqual(
             unknown.unsupportedProfileReason,
-            "Airwave could not map this output layout. Change output in macOS Settings."
-        )
+            "Airwave could not map this output layout. Change output in macOS Settings.")
 
-        let wrongLength = OutputDeviceDescriptor(
-            id: .init(103), uid: "wrong-length", name: "Wrong Length", transport: "USB",
-            channelLabels: [1, 2], outputChannelCount: 8, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let wrongLength = profileDevice(id: 103, uid: "wrong-length", name: "Wrong Length", transport: "USB",
+                                        channels: 8, channelLabels: [1, 2])
         XCTAssertFalse(wrongLength.isSupportedProfileOutput)
         XCTAssertEqual(
             wrongLength.unsupportedProfileReason,
-            "Airwave could not read this output layout. Change output in macOS Settings."
-        )
+            "Airwave could not read this output layout. Change output in macOS Settings.")
 
-        let duplicatePair = OutputDeviceDescriptor(
-            id: .init(104), uid: "dual-stereo", name: "Dual Stereo", transport: "USB",
-            channelLabels: [1, 2, 1, 2], outputChannelCount: 4, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let duplicatePair = profileDevice(id: 104, uid: "dual-stereo", name: "Dual Stereo", transport: "USB",
+                                          channels: 4, channelLabels: [1, 2, 1, 2])
         XCTAssertFalse(duplicatePair.isSupportedProfileOutput)
         XCTAssertEqual(
             duplicatePair.unsupportedProfileReason,
-            "Airwave could not map this output layout. Change output in macOS Settings."
-        )
+            "Airwave could not map this output layout. Change output in macOS Settings.")
     }
 
     /// Regression: non-interleaved PCM stores one channel per AudioBuffer, so
@@ -849,15 +691,11 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     func testCanonicalCaptureFormatKeepsNonInterleavedByteGeometryAtEveryWidth() {
         for width in [2, 6, 8, 16] {
             let format = CoreAudioPlatformClient.canonicalNonInterleavedFloat32Format(
-                sampleRate: 48_000,
-                channelCount: width
-            )
+                sampleRate: 48_000, channelCount: width)
             XCTAssertEqual(format.mFormatID, kAudioFormatLinearPCM, "width \(width)")
             XCTAssertEqual(
                 format.mFormatFlags,
-                kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
-                "width \(width)"
-            )
+                kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved, "width \(width)")
             XCTAssertEqual(format.mBitsPerChannel, 32, "width \(width)")
             XCTAssertEqual(format.mChannelsPerFrame, UInt32(width), "width \(width)")
             XCTAssertEqual(format.mFramesPerPacket, 1, "width \(width)")
@@ -871,21 +709,9 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         let client = CoreAudioPlatformClient()
         var accepted = 0
         for width in [1, 17] {
-            let output = OutputDeviceDescriptor(
-                id: .init(UInt64(width)), uid: "odd-\(width)", name: "Odd \(width)", transport: "USB",
-                channelLabels: nil, outputChannelCount: width, nominalSampleRate: 48_000,
-                isVirtual: false, isAggregate: false
-            )
-            let route = ResolvedOutputRouting(
-                device: output,
-                outputChannels: StereoOutputChannels(left: 1, right: 2),
-                tapStreamIndex: 0,
-                nativeWidth: width,
-                sourceChannelIndices: [0, 1],
-                inputLayout: .stereo,
-                sampleRate: output.nominalSampleRate,
-                isExplicitAssignment: false
-            )
+            let output = profileDevice(id: UInt64(width), uid: "odd-\(width)", name: "Odd \(width)", transport: "USB",
+                                       channels: width)
+            let route = uncheckedStereoRoute(output)
             let request = GlobalStereoTapRequest(excludedProcesses: [], routing: route)
             XCTAssertEqual(request.channelCount, width, "request width must follow the descriptor")
             XCTAssertThrowsError(try client.createGlobalStereoTap(request), "width \(width)") { error in
@@ -902,21 +728,9 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         let client = CoreAudioPlatformClient()
         let tap = AudioTapHandle(value: 1)
         for (name, isVirtual, isAggregate) in [("virtual", true, false), ("aggregate", false, true)] {
-            let output = OutputDeviceDescriptor(
-                id: .init(2), uid: name, name: name.capitalized, transport: name,
-                channelLabels: nil, outputChannelCount: 8, nominalSampleRate: 48_000,
-                isVirtual: isVirtual, isAggregate: isAggregate
-            )
-            let routing = ResolvedOutputRouting(
-                device: output,
-                outputChannels: .init(left: 1, right: 2),
-                tapStreamIndex: 0,
-                nativeWidth: 8,
-                sourceChannelIndices: [0, 1],
-                inputLayout: .stereo,
-                sampleRate: output.nominalSampleRate,
-                isExplicitAssignment: false
-            )
+            let output = profileDevice(id: 2, uid: name, name: name.capitalized, transport: name, virtual: isVirtual,
+                                       aggregate: isAggregate, channels: 8)
+            let routing = uncheckedStereoRoute(output)
             XCTAssertThrowsError(try client.createPrivateAggregate(tap: tap, routing: routing), name) { error in
                 XCTAssertEqual(error as? AudioRuntimeError, .unsupportedOutput(name.capitalized), name)
             }
@@ -924,33 +738,23 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     }
 
     @discardableResult
-    private func makeBufferList(channelBuffers: Int, frames: Int, fill: Float) -> ([UnsafeMutablePointer<Float>], UnsafeMutablePointer<AudioBufferList>) {
-        let pointers = (0..<channelBuffers).map { _ in
-            UnsafeMutablePointer<Float>.allocate(capacity: frames)
-        }
-        for pointer in pointers {
-            pointer.initialize(repeating: fill, count: frames)
-        }
+    private func makeBufferList(channelBuffers: Int, frames: Int, fill: Float) -> (
+        [UnsafeMutablePointer<Float>], UnsafeMutablePointer<AudioBufferList>
+    ) {
+        let pointers = (0..<channelBuffers).map { _ in UnsafeMutablePointer<Float>.allocate(capacity: frames) }
+        for pointer in pointers { pointer.initialize(repeating: fill, count: frames) }
         let list = UnsafeMutablePointer<AudioBufferList>.allocate(
-            capacity: MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.size * max(channelBuffers - 1, 0)
-        )
+            capacity: MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.size * max(channelBuffers - 1, 0))
         list.initialize(
             to: AudioBufferList(
                 mNumberBuffers: UInt32(channelBuffers),
                 mBuffers: AudioBuffer(
-                    mNumberChannels: 1,
-                    mDataByteSize: UInt32(frames * MemoryLayout<Float>.size),
-                    mData: pointers[0]
-                )
-            )
-        )
+                    mNumberChannels: 1, mDataByteSize: UInt32(frames * MemoryLayout<Float>.size), mData: pointers[0])))
         if channelBuffers > 1 {
             let extra = UnsafeMutablePointer<AudioBuffer>(OpaquePointer(list.advanced(by: 1)))
             for index in 1..<channelBuffers {
                 extra[index - 1] = AudioBuffer(
-                    mNumberChannels: 1,
-                    mDataByteSize: UInt32(frames * MemoryLayout<Float>.size),
-                    mData: pointers[index]
+                    mNumberChannels: 1, mDataByteSize: UInt32(frames * MemoryLayout<Float>.size), mData: pointers[index]
                 )
             }
         }
@@ -994,15 +798,11 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         // Buffers were zeroed up to capacity before returning the stereo pair.
         for pointer in pointers {
             XCTAssertEqual(
-                Array(UnsafeBufferPointer(start: pointer, count: frames)),
-                [Float](repeating: 0, count: frames),
-                "first \(frames) samples must be pre-silenced"
-            )
+                Array(UnsafeBufferPointer(start: pointer, count: frames)), [Float](repeating: 0, count: frames),
+                "first \(frames) samples must be pre-silenced")
             XCTAssertEqual(
                 Array(UnsafeBufferPointer(start: pointer.advanced(by: frames), count: frames)),
-                [Float](repeating: 5, count: frames),
-                "samples beyond the requested window stay untouched"
-            )
+                [Float](repeating: 5, count: frames), "samples beyond the requested window stay untouched")
         }
     }
 
@@ -1014,11 +814,8 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         XCTAssertFalse(CoreAudioIOCleanup.disposition(uninitializeStatus: noErr, disposeStatus: -50).shouldRemoveContext)
     }
 
-    func testDefaultOutputObservationOnlyPublishesMissingForGenuineUnknownOutput() {        let valid = OutputDeviceDescriptor(
-            id: .init(1), uid: "built-in", name: "Built-in", transport: "built-in",
-            channelLabels: nil, outputChannelCount: 2, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+    func testDefaultOutputObservationOnlyPublishesMissingForGenuineUnknownOutput() {
+        let valid = profileDevice(id: 1, uid: "built-in", name: "Built-in", transport: "built-in")
 
         XCTAssertEqual(
             DefaultOutputObservationDecision.make(from: .success(valid)),
@@ -1034,28 +831,14 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         )
     }
 
-    private func forRenderStatus(_ status: OSStatus) -> AudioCaptureVerificationEvent {
-        AudioCaptureVerificationPolicy.event(forRenderStatus: status)
-    }
-
-    // MARK: - Plan 039 Step 1: current-device listeners (production path)
-
-    private func plan039Descriptor(
-        rate: Double = 48_000,
-        channels: Int = 2,
-        streams: Int = 1,
-        outputStreams: [OutputStreamDescriptor]? = nil,
-        preferred: StereoOutputChannels? = nil,
-        labels: [UInt32]? = nil,
-        name: String = "Built-in"
+    private func observedDevice(
+        rate: Double = 48_000, channels: Int = 2, streams: Int = 1, outputStreams: [OutputStreamDescriptor]? = nil,
+        preferred: StereoOutputChannels? = nil, labels: [UInt32]? = nil, name: String = "Built-in"
     ) -> OutputDeviceDescriptor {
         OutputDeviceDescriptor(
-            id: .init(11), uid: "plan039-device", name: name, transport: "built-in",
-            channelLabels: labels, outputChannelCount: channels,
-            nominalSampleRate: rate, isVirtual: false, isAggregate: false,
-            outputStreamCount: streams, outputStreams: outputStreams,
-            preferredStereoChannels: preferred
-        )
+            id: .init(11), uid: "plan039-device", name: name, transport: "built-in", channelLabels: labels,
+            outputChannelCount: channels, nominalSampleRate: rate, isVirtual: false, isAggregate: false,
+            outputStreamCount: streams, outputStreams: outputStreams, preferredStereoChannels: preferred)
     }
 
     func testCurrentDeviceRecordsWatchRateLayoutStreamsAndPreferredStereo() {
@@ -1067,7 +850,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         XCTAssertEqual(records[1].scope, kAudioObjectPropertyScopeOutput)
         XCTAssertTrue(records[1].isRequired)
         XCTAssertEqual(records[2].selector, kAudioDevicePropertyPreferredChannelLayout)
-        XCTAssertFalse(records[2].isRequired, "optional layout absence uses plan 038 fallback, not failure")
+        XCTAssertFalse(records[2].isRequired, "absent layout metadata uses the channel count")
         XCTAssertEqual(records[3].selector, kAudioDevicePropertyStreams)
         XCTAssertEqual(records[3].scope, kAudioObjectPropertyScopeOutput)
         XCTAssertFalse(records[3].isRequired)
@@ -1081,7 +864,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         var added = 0
         var removed = 0
         let set = CurrentDeviceListenerSet(add: { _, _ in added += 1; return noErr }, remove: { _, _ in removed += 1; return noErr })
-        XCTAssertNoThrow(try set.bind(deviceID: 5, seed: plan039Descriptor()))
+        XCTAssertNoThrow(try set.bind(deviceID: 5, seed: observedDevice()))
         XCTAssertEqual(added, 5)
         XCTAssertEqual(set.installedCount, 5)
         set.unbind()
@@ -1117,7 +900,7 @@ final class CoreAudioPlatformClientTests: XCTestCase {
             },
             remove: { _, _ in noErr }
         )
-        XCTAssertNoThrow(try set.bind(deviceID: 7, seed: plan039Descriptor()))
+        XCTAssertNoThrow(try set.bind(deviceID: 7, seed: observedDevice()))
         XCTAssertEqual(set.installedCount, 2)
         XCTAssertTrue(set.installed.allSatisfy { $0.isRequired })
     }
@@ -1128,41 +911,33 @@ final class CoreAudioPlatformClientTests: XCTestCase {
             add: { _, _ in noErr },
             remove: { device, _ in removedDevices.append(device); return noErr }
         )
-        XCTAssertNoThrow(try set.bind(deviceID: 8, seed: plan039Descriptor()))
-        XCTAssertNoThrow(try set.bind(deviceID: 9, seed: plan039Descriptor()))
+        XCTAssertNoThrow(try set.bind(deviceID: 8, seed: observedDevice()))
+        XCTAssertNoThrow(try set.bind(deviceID: 9, seed: observedDevice()))
         XCTAssertEqual(removedDevices, Array(repeating: 8, count: 5), "old device registrations removed before new bind")
         XCTAssertTrue(set.installed.allSatisfy { $0.deviceID == 9 })
     }
 
     func testPlan039ListenerSetGenerationGuardsAndSuppressesUnchangedEvents() {
         let set = CurrentDeviceListenerSet(add: { _, _ in noErr }, remove: { _, _ in noErr })
-        let seed = plan039Descriptor()
+        let seed = observedDevice()
         XCTAssertNoThrow(try set.bind(deviceID: 10, seed: seed))
         let generation = set.generation
         XCTAssertFalse(
-            set.shouldDeliver(plan039Descriptor(rate: 44_100), eventGeneration: generation &+ 99),
-            "stale generation must not deliver"
-        )
+            set.shouldDeliver(observedDevice(rate: 44_100), eventGeneration: generation &+ 99),
+            "stale generation must not deliver")
+        XCTAssertFalse(set.shouldDeliver(seed, eventGeneration: generation), "unchanged values must not restart audio")
         XCTAssertFalse(
-            set.shouldDeliver(seed, eventGeneration: generation),
-            "unchanged values must not restart audio"
-        )
-        XCTAssertFalse(
-            set.shouldDeliver(plan039Descriptor(name: "Renamed"), eventGeneration: generation),
-            "identity-only change must not restart audio"
-        )
+            set.shouldDeliver(observedDevice(name: "Renamed"), eventGeneration: generation),
+            "identity-only change must not restart audio")
         XCTAssertTrue(
-            set.shouldDeliver(plan039Descriptor(rate: 44_100), eventGeneration: generation),
-            "same-ID rate change reaches the descriptor path"
-        )
+            set.shouldDeliver(observedDevice(rate: 44_100), eventGeneration: generation),
+            "same-ID rate change reaches the descriptor path")
         XCTAssertFalse(
-            set.shouldDeliver(plan039Descriptor(rate: 44_100), eventGeneration: generation),
-            "duplicate of the delivered descriptor coalesces"
-        )
+            set.shouldDeliver(observedDevice(rate: 44_100), eventGeneration: generation),
+            "duplicate of the delivered descriptor coalesces")
         XCTAssertTrue(
-            set.shouldDeliver(plan039Descriptor(channels: 6, labels: [1, 2, 3, 4, 5, 6]), eventGeneration: generation),
-            "width change reaches the descriptor path"
-        )
+            set.shouldDeliver(observedDevice(channels: 6, labels: [1, 2, 3, 4, 5, 6]), eventGeneration: generation),
+            "width change reaches the descriptor path")
     }
 
     func testTransientMissingRouteMetadataRetainsLastCurrentDescriptor() {
@@ -1171,11 +946,11 @@ final class CoreAudioPlatformClientTests: XCTestCase {
             OutputStreamDescriptor(streamIndex: 1, startingChannel: 3, channelCount: 2),
         ]
         let preferred = StereoOutputChannels(left: 3, right: 4)
-        let seed = plan039Descriptor(channels: 4, streams: 2, outputStreams: streams, preferred: preferred)
+        let seed = observedDevice(channels: 4, streams: 2, outputStreams: streams, preferred: preferred)
         let set = CurrentDeviceListenerSet(add: { _, _ in noErr }, remove: { _, _ in noErr })
         XCTAssertNoThrow(try set.bind(deviceID: 13, seed: seed))
 
-        let missingOptionalMetadata = plan039Descriptor(channels: 4, streams: 1, outputStreams: [], preferred: nil)
+        let missingOptionalMetadata = observedDevice(channels: 4, streams: 1, outputStreams: [], preferred: nil)
 
         XCTAssertFalse(set.shouldDeliver(missingOptionalMetadata, eventGeneration: set.generation))
         XCTAssertEqual(set.lastDelivered?.outputStreamCount, 2)
@@ -1188,33 +963,31 @@ final class CoreAudioPlatformClientTests: XCTestCase {
         XCTAssertNoThrow(try set.bind(deviceID: 12))
         let generation = set.generation
         XCTAssertTrue(
-            set.shouldDeliver(plan039Descriptor(), eventGeneration: generation),
-            "first read after bind has no seed and must deliver"
-        )
+            set.shouldDeliver(observedDevice(), eventGeneration: generation),
+            "first read after bind has no seed and must deliver")
         set.unbind()
         XCTAssertFalse(
-            set.shouldDeliver(plan039Descriptor(rate: 44_100), eventGeneration: generation),
-            "events tied to the pre-stop generation are ignored after stop"
-        )
+            set.shouldDeliver(observedDevice(rate: 44_100), eventGeneration: generation),
+            "events tied to the pre-stop generation are ignored after stop")
     }
 
     func testDescriptorFormatChangeIncludesStreamGeometryAndPreferredStereo() {
-        let base = plan039Descriptor()
+        let base = observedDevice()
         XCTAssertFalse(base.hasProcessingFormatChange(from: base))
-        XCTAssertFalse(plan039Descriptor(name: "Renamed").hasProcessingFormatChange(from: base))
-        XCTAssertTrue(plan039Descriptor(rate: 44_100).hasProcessingFormatChange(from: base))
-        XCTAssertTrue(plan039Descriptor(channels: 6).hasProcessingFormatChange(from: base))
-        XCTAssertTrue(plan039Descriptor(streams: 2).hasProcessingFormatChange(from: base))
-        XCTAssertTrue(plan039Descriptor(channels: 2, labels: [1, 2]).hasProcessingFormatChange(from: base))
-        XCTAssertTrue(plan039Descriptor(preferred: .init(left: 1, right: 2)).hasProcessingFormatChange(from: base))
-        XCTAssertTrue(plan039Descriptor(
+        XCTAssertFalse(observedDevice(name: "Renamed").hasProcessingFormatChange(from: base))
+        XCTAssertTrue(observedDevice(rate: 44_100).hasProcessingFormatChange(from: base))
+        XCTAssertTrue(observedDevice(channels: 6).hasProcessingFormatChange(from: base))
+        XCTAssertTrue(observedDevice(streams: 2).hasProcessingFormatChange(from: base))
+        XCTAssertTrue(observedDevice(channels: 2, labels: [1, 2]).hasProcessingFormatChange(from: base))
+        XCTAssertTrue(observedDevice(preferred: .init(left: 1, right: 2)).hasProcessingFormatChange(from: base))
+        XCTAssertTrue(observedDevice(
             outputStreams: [.init(streamIndex: 1, startingChannel: 2, channelCount: 1)]
         ).hasProcessingFormatChange(from: base))
     }
 
-    // MARK: - Plan 039 Step 2: bounded descriptor retries (same seam)
+    // MARK: - Bounded descriptor retries
 
-    private final class Plan039RetryScheduler: CurrentDeviceRetryScheduling {
+    private final class RetryScenario: CurrentDeviceRetryScheduling {
         final class Task: AudioRuntimeCancellation {
             let delay: TimeInterval
             let action: () -> Void
@@ -1237,26 +1010,33 @@ final class CoreAudioPlatformClientTests: XCTestCase {
             return task
         }
 
-        func runNext() {
-            guard let index = tasks.firstIndex(where: { !$0.cancelled }) else { return }
-            tasks[index].run()
+        func runNext() { tasks.first { !$0.cancelled }?.run() }
+
+        func runAll() { while pendingCount > 0 { runNext() } }
+
+        var reads = 0
+        var delivered: [OutputDeviceDescriptor] = []
+        var missing = 0
+
+        func bind(
+            _ id: AudioObjectID, seed: OutputDeviceDescriptor,
+            read: @escaping (Int) -> Result<OutputDeviceDescriptor, Error> = { _ in .failure(AudioRuntimeError.deviceLost) }
+        ) -> CurrentDeviceListenerSet {
+            let set = CurrentDeviceListenerSet(
+                add: { _, _ in noErr }, remove: { _, _ in noErr },
+                read: { _ in
+                    self.reads += 1
+                    return read(self.reads)
+                }, scheduler: self)
+            XCTAssertNoThrow(try set.bind(deviceID: id, seed: seed))
+            return set
         }
 
-        func runAll() {
-            while tasks.contains(where: { !$0.cancelled }) { runNext() }
+        func failRead(_ set: CurrentDeviceListenerSet, device: AudioObjectID, generation: UInt64) -> Bool {
+            set.noteTransientReadFailure(
+                for: device, eventGeneration: generation, onOutput: { self.delivered.append($0) },
+                onMissing: { self.missing += 1 })
         }
-    }
-
-    private func plan039BoundSet(
-        read: @escaping CurrentDeviceListenerSet.ReadDescriptor,
-        scheduler: Plan039RetryScheduler
-    ) -> CurrentDeviceListenerSet {
-        CurrentDeviceListenerSet(
-            add: { _, _ in noErr },
-            remove: { _, _ in noErr },
-            read: read,
-            scheduler: scheduler
-        )
     }
 
     func testPlan039RetryDelaysAreBoundedAtThreeAttempts() {
@@ -1264,56 +1044,38 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     }
 
     func testPlan039RetrySuccessCoalescesBurstsAndClearsPending() {
-        let scheduler = Plan039RetryScheduler()
-        var reads = 0
-        let set = plan039BoundSet(read: { _ in reads += 1; return .failure(AudioRuntimeError.deviceLost) }, scheduler: scheduler)
-        XCTAssertNoThrow(try set.bind(deviceID: 20, seed: plan039Descriptor()))
+        let retry = RetryScenario()
+        let set = retry.bind(20, seed: observedDevice())
         let generation = set.generation
-        var delivered: [OutputDeviceDescriptor] = []
-        var missing = 0
-        XCTAssertTrue(set.noteTransientReadFailure(
-            for: 20, eventGeneration: generation,
-            onOutput: { delivered.append($0) }, onMissing: { missing += 1 }
-        ))
+        XCTAssertTrue(retry.failRead(set, device: 20, generation: generation))
         // A burst before the control read executes: one pending token only.
         set.coalescePendingRetry(for: 20, eventGeneration: generation)
-        XCTAssertTrue(set.noteTransientReadFailure(
-            for: 20, eventGeneration: generation,
-            onOutput: { delivered.append($0) }, onMissing: { missing += 1 }
-        ))
-        XCTAssertEqual(scheduler.pendingCount, 1)
+        XCTAssertTrue(retry.failRead(set, device: 20, generation: generation))
+        XCTAssertEqual(retry.pendingCount, 1)
         XCTAssertTrue(set.hasPendingRetry)
-        scheduler.runNext()
-        XCTAssertEqual(reads, 1)
-        XCTAssertEqual(scheduler.delays, [0.1, 0.25])
-        XCTAssertEqual(scheduler.pendingCount, 1, "second delay armed after the first failure")
-        XCTAssertEqual(delivered.count, 0)
-        XCTAssertEqual(missing, 0)
+        retry.runNext()
+        XCTAssertEqual(retry.reads, 1)
+        XCTAssertEqual(retry.delays, [0.1, 0.25])
+        XCTAssertEqual(retry.pendingCount, 1, "second delay armed after the first failure")
+        XCTAssertEqual(retry.delivered.count, 0)
+        XCTAssertEqual(retry.missing, 0)
     }
 
     func testPlan039RetryDelayedReadabilityDeliversOnce() {
-        let scheduler = Plan039RetryScheduler()
-        var reads = 0
-        let changed = plan039Descriptor(rate: 44_100)
-        let set = plan039BoundSet(read: { _ in
-            reads += 1
-            return reads < 2 ? .failure(AudioRuntimeError.deviceLost) : .success(changed)
-        }, scheduler: scheduler)
-        XCTAssertNoThrow(try set.bind(deviceID: 21, seed: plan039Descriptor()))
+        let retry = RetryScenario()
+        let changed = observedDevice(rate: 44_100)
+        let set = retry.bind(21, seed: observedDevice()) { attempt in
+            attempt < 2 ? .failure(AudioRuntimeError.deviceLost) : .success(changed)
+        }
         let generation = set.generation
-        var delivered: [OutputDeviceDescriptor] = []
-        var missing = 0
-        XCTAssertTrue(set.noteTransientReadFailure(
-            for: 21, eventGeneration: generation,
-            onOutput: { delivered.append($0) }, onMissing: { missing += 1 }
-        ))
-        scheduler.runNext()
-        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(retry.failRead(set, device: 21, generation: generation))
+        retry.runNext()
+        XCTAssertEqual(retry.reads, 1)
         XCTAssertTrue(set.hasPendingRetry)
-        scheduler.runNext()
-        XCTAssertEqual(reads, 2)
-        XCTAssertEqual(delivered, [changed])
-        XCTAssertEqual(missing, 0)
+        retry.runNext()
+        XCTAssertEqual(retry.reads, 2)
+        XCTAssertEqual(retry.delivered, [changed])
+        XCTAssertEqual(retry.missing, 0)
         XCTAssertFalse(set.hasPendingRetry)
         XCTAssertEqual(set.pendingRetryAttempt, 0)
         // The delivered descriptor is now the baseline: a duplicate coalesces.
@@ -1321,81 +1083,56 @@ final class CoreAudioPlatformClientTests: XCTestCase {
     }
 
     func testPlan039RetryExhaustionPublishesUnavailableOnce() {
-        let scheduler = Plan039RetryScheduler()
-        var reads = 0
-        let set = plan039BoundSet(read: { _ in reads += 1; return .failure(AudioRuntimeError.deviceLost) }, scheduler: scheduler)
-        XCTAssertNoThrow(try set.bind(deviceID: 22, seed: plan039Descriptor()))
+        let retry = RetryScenario()
+        let set = retry.bind(22, seed: observedDevice())
         let generation = set.generation
-        var delivered = 0
-        var missing = 0
-        XCTAssertTrue(set.noteTransientReadFailure(
-            for: 22, eventGeneration: generation,
-            onOutput: { _ in delivered += 1 }, onMissing: { missing += 1 }
-        ))
-        scheduler.runAll()
-        XCTAssertEqual(reads, 3, "three bounded attempts after the initial failure")
-        XCTAssertEqual(scheduler.delays, [0.1, 0.25, 1.0])
-        XCTAssertEqual(missing, 1, "unavailable publishes once through the established handler")
-        XCTAssertEqual(delivered, 0)
+        XCTAssertTrue(retry.failRead(set, device: 22, generation: generation))
+        retry.runAll()
+        XCTAssertEqual(retry.reads, 3, "three bounded attempts after the initial failure")
+        XCTAssertEqual(retry.delays, [0.1, 0.25, 1.0])
+        XCTAssertEqual(retry.missing, 1, "unavailable publishes once through the established handler")
+        XCTAssertEqual(retry.delivered.count, 0)
         XCTAssertFalse(set.hasPendingRetry)
     }
 
     func testPlan039RetryOptionalMetadataUnavailableStillDelivers() {
-        // Nil channel labels mean unreadable layout metadata: the descriptor
-        // is delivered with the plan 038 count fallback, not treated as a
-        // transient failure.
-        let scheduler = Plan039RetryScheduler()
-        let unlabeled = plan039Descriptor(rate: 44_100, channels: 2, labels: nil)
-        let set = plan039BoundSet(read: { _ in .success(unlabeled) }, scheduler: scheduler)
-        XCTAssertNoThrow(try set.bind(deviceID: 23, seed: plan039Descriptor()))
+        // A readable descriptor can fall back to its channel count if layout metadata is absent.
+        let unlabeled = observedDevice(rate: 44_100, channels: 2, labels: nil)
+        let set = RetryScenario().bind(23, seed: observedDevice()) { _ in .success(unlabeled) }
         let generation = set.generation
         XCTAssertTrue(set.shouldDeliver(unlabeled, eventGeneration: generation))
         XCTAssertFalse(set.hasPendingRetry, "a readable descriptor never arms a retry")
     }
 
     func testPlan039RetryStopCancelsPendingAndStaleCallbackHasNoEffect() {
-        let scheduler = Plan039RetryScheduler()
-        var reads = 0
-        var delivered = 0
-        var missing = 0
-        let set = plan039BoundSet(read: { _ in reads += 1; return .failure(AudioRuntimeError.deviceLost) }, scheduler: scheduler)
-        XCTAssertNoThrow(try set.bind(deviceID: 24, seed: plan039Descriptor()))
+        let retry = RetryScenario()
+        let set = retry.bind(24, seed: observedDevice())
         let generation = set.generation
-        XCTAssertTrue(set.noteTransientReadFailure(
-            for: 24, eventGeneration: generation,
-            onOutput: { _ in delivered += 1 }, onMissing: { missing += 1 }
-        ))
+        XCTAssertTrue(retry.failRead(set, device: 24, generation: generation))
         XCTAssertTrue(set.hasPendingRetry)
         set.unbind()
         XCTAssertFalse(set.hasPendingRetry, "stop clears the pending token")
-        scheduler.runAll()
-        XCTAssertEqual(reads, 0, "the cancelled token never reads")
-        XCTAssertEqual(delivered, 0)
-        XCTAssertEqual(missing, 0)
-        XCTAssertFalse(set.shouldDeliver(plan039Descriptor(rate: 44_100), eventGeneration: generation))
+        retry.runAll()
+        XCTAssertEqual(retry.reads, 0, "the cancelled token never reads")
+        XCTAssertEqual(retry.delivered.count, 0)
+        XCTAssertEqual(retry.missing, 0)
+        XCTAssertFalse(set.shouldDeliver(observedDevice(rate: 44_100), eventGeneration: generation))
     }
 
     func testPlan039RetryNewerIdentityCancelsStaleChain() {
-        let scheduler = Plan039RetryScheduler()
-        var reads = 0
-        var delivered: [OutputDeviceDescriptor] = []
-        var missing = 0
-        let set = plan039BoundSet(read: { _ in reads += 1; return .failure(AudioRuntimeError.deviceLost) }, scheduler: scheduler)
-        XCTAssertNoThrow(try set.bind(deviceID: 25, seed: plan039Descriptor()))
+        let retry = RetryScenario()
+        let set = retry.bind(25, seed: observedDevice())
         let oldGeneration = set.generation
-        XCTAssertTrue(set.noteTransientReadFailure(
-            for: 25, eventGeneration: oldGeneration,
-            onOutput: { delivered.append($0) }, onMissing: { missing += 1 }
-        ))
+        XCTAssertTrue(retry.failRead(set, device: 25, generation: oldGeneration))
         XCTAssertTrue(set.hasPendingRetry)
         // A newer device identity rebinds (bind cancels via unbind).
-        XCTAssertNoThrow(try set.bind(deviceID: 26, seed: plan039Descriptor()))
+        XCTAssertNoThrow(try set.bind(deviceID: 26, seed: observedDevice()))
         XCTAssertFalse(set.hasPendingRetry, "newer identity cancels the old retry chain")
-        scheduler.runAll()
-        XCTAssertEqual(reads, 0)
-        XCTAssertTrue(delivered.isEmpty)
-        XCTAssertEqual(missing, 0)
+        retry.runAll()
+        XCTAssertEqual(retry.reads, 0)
+        XCTAssertTrue(retry.delivered.isEmpty)
+        XCTAssertEqual(retry.missing, 0)
         // A stale callback for the old generation is ignored.
-        XCTAssertFalse(set.shouldDeliver(plan039Descriptor(rate: 44_100), eventGeneration: oldGeneration))
+        XCTAssertFalse(set.shouldDeliver(observedDevice(rate: 44_100), eventGeneration: oldGeneration))
     }
 }

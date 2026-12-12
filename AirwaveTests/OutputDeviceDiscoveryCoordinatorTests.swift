@@ -6,7 +6,7 @@ import XCTest
 final class OutputDeviceDiscoveryCoordinatorTests: XCTestCase {
     func testInitialInventoryPublishesToManager() throws {
         let context = try DiscoveryContext()
-        let output = discoveryDevice(id: 1, uid: "usb", name: "USB DAC")
+        let output = profileDevice(id: 1, uid: "usb", name: "USB DAC", transport: "USB")
         context.client.outputs = [output]
 
         context.coordinator.launch()
@@ -17,8 +17,8 @@ final class OutputDeviceDiscoveryCoordinatorTests: XCTestCase {
 
     func testListenerUpdatesReplaceSnapshot() throws {
         let context = try DiscoveryContext()
-        let first = discoveryDevice(id: 1, uid: "first", name: "First")
-        let second = discoveryDevice(id: 2, uid: "second", name: "Second")
+        let first = profileDevice(id: 1, uid: "first", name: "First", transport: "USB")
+        let second = profileDevice(id: 2, uid: "second", name: "Second", transport: "USB")
         context.client.outputs = [first]
         context.coordinator.launch()
 
@@ -41,11 +41,11 @@ final class OutputDeviceDiscoveryCoordinatorTests: XCTestCase {
     func testManagerBoundaryFiltersUnsupportedAndDuplicateUIDs() throws {
         let context = try DiscoveryContext()
         context.client.outputs = [
-            discoveryDevice(id: 1, uid: "same", name: "Zulu"),
-            discoveryDevice(id: 2, uid: "same", name: "Alpha"),
-            discoveryDevice(id: 3, uid: "virtual", name: "Virtual", virtual: true),
-            discoveryDevice(id: 4, uid: "mono", name: "Mono", channels: 1),
-            discoveryDevice(id: 5, uid: "", name: "No UID")
+            profileDevice(id: 1, uid: "same", name: "Zulu", transport: "USB"),
+            profileDevice(id: 2, uid: "same", name: "Alpha", transport: "USB"),
+            profileDevice(id: 3, uid: "virtual", name: "Virtual", transport: "USB", virtual: true),
+            profileDevice(id: 4, uid: "mono", name: "Mono", transport: "USB", channels: 1),
+            profileDevice(id: 5, uid: "", name: "No UID", transport: "USB")
         ]
 
         context.coordinator.launch()
@@ -58,24 +58,22 @@ final class OutputDeviceDiscoveryCoordinatorTests: XCTestCase {
     func testDiscoveryBoundaryIncludesPhysicalDevicesWithAmbiguousLayouts() throws {
         let context = try DiscoveryContext()
         context.client.outputs = [
-            discoveryDevice(id: 11, uid: "dual-stereo", name: "Dual Stereo", channels: 4, channelLabels: [1, 2, 1, 2]),
-            discoveryDevice(id: 12, uid: "unknown-3", name: "Unknown 3", channels: 3, channelLabels: [1, 2, 999]),
-            discoveryDevice(id: 13, uid: "mapped-3", name: "Mapped 3", channels: 3, channelLabels: [1, 2, 3]),
-            discoveryDevice(id: 14, uid: "quad", name: "Quad", channels: 4)
+            profileDevice(id: 11, uid: "dual-stereo", name: "Dual Stereo", transport: "USB", channels: 4, channelLabels: [1, 2, 1, 2]),
+            profileDevice(id: 12, uid: "unknown-3", name: "Unknown 3", transport: "USB", channels: 3, channelLabels: [1, 2, 999]),
+            profileDevice(id: 13, uid: "mapped-3", name: "Mapped 3", transport: "USB", channels: 3, channelLabels: [1, 2, 3]),
+            profileDevice(id: 14, uid: "quad", name: "Quad", transport: "USB", channels: 4)
         ]
 
         context.coordinator.launch()
 
         XCTAssertEqual(
-            Set(context.profiles.availableOutputs.map(\.uid)),
-            ["dual-stereo", "unknown-3", "mapped-3", "quad"]
-        )
+            Set(context.profiles.availableOutputs.map(\.uid)), ["dual-stereo", "unknown-3", "mapped-3", "quad"])
     }
 
     func testInitialFailureRecoversThroughLaterCallback() throws {
         let context = try DiscoveryContext()
         context.client.failInitialRead = true
-        let output = discoveryDevice(id: 1, uid: "recovered", name: "Recovered")
+        let output = profileDevice(id: 1, uid: "recovered", name: "Recovered", transport: "USB")
 
         context.coordinator.launch()
         XCTAssertTrue(context.profiles.availableOutputs.isEmpty)
@@ -88,8 +86,8 @@ final class OutputDeviceDiscoveryCoordinatorTests: XCTestCase {
 
     func testRefreshFailureRetainsLastSuccessfulSnapshot() throws {
         let context = try DiscoveryContext()
-        let first = discoveryDevice(id: 1, uid: "first", name: "First")
-        let second = discoveryDevice(id: 2, uid: "second", name: "Second")
+        let first = profileDevice(id: 1, uid: "first", name: "First", transport: "USB")
+        let second = profileDevice(id: 2, uid: "second", name: "Second", transport: "USB")
         context.client.outputs = [first]
         context.coordinator.launch()
 
@@ -156,22 +154,4 @@ private final class DiscoveryClientFake: OutputDeviceDiscovering {
     func emitFailure() {
         // Production Core Audio sends no handler call when refresh read fails.
     }
-}
-
-private func discoveryDevice(
-    id: UInt64,
-    uid: String,
-    name: String,
-    transport: String = "USB",
-    virtual: Bool = false,
-    aggregate: Bool = false,
-    channels: Int = 2,
-    channelLabels: [UInt32]? = nil
-) -> OutputDeviceDescriptor {
-    OutputDeviceDescriptor(
-        id: .init(id), uid: uid, name: name, transport: transport,
-        channelLabels: channelLabels,
-        outputChannelCount: channels, nominalSampleRate: 48_000,
-        isVirtual: virtual, isAggregate: aggregate
-    )
 }

@@ -8,13 +8,8 @@ import XCTest
 final class RoutingTests: XCTestCase {
     @MainActor
     func testSurroundFollowsTheFirstRunnableEffect() async throws {
-        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let store = ProfileStore(url: scratch.appending(path: "profiles.plist"))
-        let domain = "Airwave3RoutingTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defaults.set(false, forKey: "ProcessingEnabled")
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let store = try scratchProfiles()
+        let defaults = try isolatedDefaults(processing: false)
         let output = OutputDevice(
             id: 1, uid: "surround", name: "Surround", sampleRate: 48_000,
             routing: OutputDeviceDescriptor(
@@ -95,13 +90,13 @@ final class RoutingTests: XCTestCase {
         XCTAssertNotNil(host.slotIssues[missing.id])
         XCTAssertNotNil(host.slotIssues[failed.id])
 
-        host.setBypass(bypassed.id, false)
+        host.setEditingBypass(bypassed.id, false)
         try await waitForSpatialWidth(2)
-        host.move(from: IndexSet(integer: 3), to: 0)
+        host.moveEditing(from: IndexSet(integer: 3), to: 0)
         try await waitForSpatialWidth(6)
-        host.move(from: IndexSet(integer: 0), to: 4)
+        host.moveEditing(from: IndexSet(integer: 0), to: 4)
         try await waitForSpatialWidth(2)
-        host.setBypass(bypassed.id, true)
+        host.setEditingBypass(bypassed.id, true)
         try await waitForSpatialWidth(6)
         XCTAssertNil(host.slotIssues[spatial.id])
     }
@@ -213,13 +208,8 @@ final class RoutingTests: XCTestCase {
 
     @MainActor
     func testSavedOutputPairSurvivesResettingTheEffectsAndCanReturnToDefault() throws {
-        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let store = ProfileStore(url: scratch.appending(path: "profiles.plist"))
-        let domain = "Airwave3RoutingTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defaults.set(false, forKey: "ProcessingEnabled")
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let store = try scratchProfiles()
+        let defaults = try isolatedDefaults(processing: false)
         let output = OutputDevice(
             id: 1, uid: "audio-interface", name: "Audio Interface", sampleRate: 48_000,
             routing: OutputDeviceDescriptor(

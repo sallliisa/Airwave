@@ -4,22 +4,17 @@ import XCTest
 
 @MainActor
 final class PresetLibraryCoordinatorTests: XCTestCase {
-    private func url(_ name: String) -> URL {
-        URL(fileURLWithPath: "/tmp/preset-library-tests/\(name)")
-    }
+    private func url(_ name: String) -> URL { URL(fileURLWithPath: "/tmp/preset-library-tests/\(name)") }
 
-    private func makeCoordinator(
-        _ manager: PresetLibraryManagerFake
-    ) -> PresetLibraryCoordinator {
+    private func makeCoordinator(_ manager: PresetLibraryManagerFake) -> PresetLibraryCoordinator {
         PresetLibraryCoordinator(manager: manager, configuration: .equalizer)
     }
 
     func testRejectedFilesSurfaceAsOneMessageAndNothingImports() async {
         let manager = PresetLibraryManagerFake()
         let broken = url("broken.txt")
-        manager.preflight = .init(acceptable: [], conflicts: [], rejected: [
-            .init(filename: "broken.txt", reason: "unsupported directive")
-        ])
+        manager.preflight = .init(
+            acceptable: [], conflicts: [], rejected: [.init(filename: "broken.txt", reason: "unsupported directive")])
         let coordinator = makeCoordinator(manager)
 
         coordinator.receive([broken])
@@ -86,10 +81,8 @@ final class PresetLibraryCoordinatorTests: XCTestCase {
         let manager = PresetLibraryManagerFake()
         let existing = url("Curve.txt")
         manager.preflight = .init(
-            acceptable: [],
-            conflicts: [existing],
-            rejected: [.init(filename: "broken.txt", reason: "unsupported directive")]
-        )
+            acceptable: [], conflicts: [existing],
+            rejected: [.init(filename: "broken.txt", reason: "unsupported directive")])
         let coordinator = makeCoordinator(manager)
 
         coordinator.receive([existing, url("broken.txt")])
@@ -131,10 +124,7 @@ final class PresetLibraryCoordinatorTests: XCTestCase {
         let preset = FakePreset(id: "Curve", name: "Curve")
 
         XCTAssertFalse(coordinator.delete(manager.libraryDeletion(for: preset), decision: .confirm))
-        XCTAssertEqual(
-            coordinator.message?.text,
-            "Curve.txt: the managed file could not be read"
-        )
+        XCTAssertEqual(coordinator.message?.text, "Curve.txt: the managed file could not be read")
 
         manager.failureDetail = nil
         XCTAssertFalse(coordinator.delete(manager.libraryDeletion(for: preset), decision: .confirm))
@@ -142,20 +132,13 @@ final class PresetLibraryCoordinatorTests: XCTestCase {
     }
 
     func testRowsPlaceNoneFirstAndSortOnlyWhenAsked() {
-        let presets = [
-            FakePreset(id: "b", name: "Zulu"),
-            FakePreset(id: "a", name: "Alpha")
-        ]
+        let presets = [FakePreset(id: "b", name: "Zulu"), FakePreset(id: "a", name: "Alpha")]
 
-        let unsorted = PresetLibraryRowModel.rows(
-            presets: presets, selectedID: "a", name: \.name, sortedByName: false
-        )
+        let unsorted = PresetLibraryRowModel.rows(presets: presets, selectedID: "a", name: \.name, sortedByName: false)
         XCTAssertEqual(unsorted.map(\.name), ["None", "Zulu", "Alpha"])
         XCTAssertEqual(unsorted.map(\.isSelected), [false, false, true])
 
-        let sorted = PresetLibraryRowModel.rows(
-            presets: presets, selectedID: nil, name: \.name, sortedByName: true
-        )
+        let sorted = PresetLibraryRowModel.rows(presets: presets, selectedID: nil, name: \.name, sortedByName: true)
         XCTAssertEqual(sorted.map(\.name), ["None", "Alpha", "Zulu"])
         XCTAssertTrue(try XCTUnwrap(sorted.first).isSelected)
         XCTAssertTrue(PresetLibraryRowModel.rows(
@@ -206,16 +189,12 @@ private final class PresetLibraryManagerFake: PresetLibraryManaging {
     private(set) var deleted: [FakePreset] = []
     private(set) var revealCount = 0
 
-    func preflightLibraryImport(_ urls: [URL]) async -> PresetLibraryPreflight {
-        if suspendPreflight {
-            await withCheckedContinuation { preflightWaiters.append($0) }
-        }
+    func preflightImport(_ urls: [URL]) async -> PresetLibraryPreflight {
+        if suspendPreflight { await withCheckedContinuation { preflightWaiters.append($0) } }
         return urls.first.flatMap { preflightsByURL[$0] } ?? preflight
     }
 
-    func resumePreflight(at index: Int) {
-        preflightWaiters[index].resume()
-    }
+    func resumePreflight(at index: Int) { preflightWaiters[index].resume() }
 
     func importLibraryPresets(_ urls: [URL], replacingConflicts: Bool) async -> [PresetLibraryFailure] {
         importCalls.append((urls, replacingConflicts))

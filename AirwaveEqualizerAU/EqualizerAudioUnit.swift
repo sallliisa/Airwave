@@ -102,12 +102,12 @@ nonisolated final class EqualizerAudioUnit: AUAudioUnit {
         var selection: Selection?
         var context: EqualizerAUState.OutputContext?
         var definition: EqualizerDefinition?
-        var resources: EqualizerRenderResources?
+        var resources: RenderResources<ParametricEqualizerState>?
         var sampleRate = 48_000.0
     }
 
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
-    private let renderAccess = EqualizerRenderAccess()
+    private let renderAccess = RenderAccess<ParametricEqualizerState>()
     private let tail = Atomic<UInt64>(0)
     private let inputBus: AUAudioUnitBus
     private let outputBus: AUAudioUnitBus
@@ -330,21 +330,8 @@ nonisolated final class EqualizerAudioUnit: AUAudioUnit {
             try select(selection, source: .editor)
             return
         }
-        let presets = userPresets
-        let names = Set(presets.map { $0.name.localizedLowercase })
-        let numbers = Set(presets.map(\.number))
-        let reference = AUAudioUnitPreset()
-        let name = selection.preset.name
-        reference.name = name
-        var suffix = 2
-        while names.contains(reference.name.localizedLowercase) {
-            reference.name = "\(name) (\(suffix))"
-            suffix += 1
-        }
-        reference.number = -1
-        while numbers.contains(reference.number) { reference.number -= 1 }
         try updatingUserPresets {
-            try select(selection, source: .editor, savingAs: reference)
+            try select(selection, source: .imported)
         }
     }
 
@@ -380,9 +367,11 @@ nonisolated final class EqualizerAudioUnit: AUAudioUnit {
             try state.withLockUnchecked { current in
                 let definition = try current.selection?.resolve(sampleRate: output.sampleRate, context: current.context)
                 let processor = try Self.prepare(definition: definition, sampleRate: output.sampleRate)
-                let resources = EqualizerRenderResources(
-                    processor: processor, sampleRate: output.sampleRate, maxFrames: maxFrames,
-                    inputInterleaved: input.isInterleaved, outputInterleaved: output.isInterleaved
+                let fade = output.sampleRate * ParametricEqualizerProcessor.crossfadeDurationSeconds
+                let resources = RenderResources<ParametricEqualizerState>(
+                    processor: processor, layout: (), sampleRate: output.sampleRate, maxFrames: maxFrames,
+                    inputInterleaved: input.isInterleaved, outputInterleaved: output.isInterleaved,
+                    channels: 2, transition: .immediateFade(frames: max(1, Int(fade.rounded())))
                 )
                 current.definition = definition
                 current.resources = resources
@@ -410,34 +399,20 @@ nonisolated final class EqualizerAudioUnit: AUAudioUnit {
         renderAccess.shouldReset.store(true, ordering: .releasing)
     }
 
-    override var internalRenderBlock: AUInternalRenderBlock {
-        let access = renderAccess
-        return { flags, timestamp, frameCount, bus, output, _, pullInput in
-            guard bus == 0 else { return kAudioUnitErr_InvalidElement }
-            guard let address = access.resources.load(ordering: .acquiring) else {
-                return kAudioUnitErr_Uninitialized
-            }
-            guard let pullInput else { return kAudioUnitErr_NoConnection }
-            let resources = Unmanaged<EqualizerRenderResources>.fromOpaque(address).takeUnretainedValue()
-            if access.shouldReset.exchange(false, ordering: .acquiringAndReleasing) { resources.reset() }
-            return resources.render(
-                flags: flags, timestamp: timestamp, frameCount: frameCount, output: output,
-                bypass: access.bypass.load(ordering: .relaxed), pullInput: pullInput
-            )
-        }
-    }
+    override var internalRenderBlock: AUInternalRenderBlock { renderAccess.renderBlock }
 
     private enum SelectionSource {
         case editor
+        case imported
         case document(EqualizerAUState.OutputContext?)
     }
 
-    private func select(_ selection: Selection?, source: SelectionSource, savingAs userPreset: AUAudioUnitPreset? = nil) throws {
+    private func select(_ selection: Selection?, source: SelectionSource) throws {
         try state.withLockUnchecked { current in
             var selection = selection
             let context: EqualizerAUState.OutputContext?
             switch source {
-            case .editor: context = current.context
+            case .editor, .imported: context = current.context
             case .document(let restored): context = restored
             }
             let sampleRate = current.resources == nil ? outputBus.format.sampleRate : current.sampleRate
@@ -448,11 +423,12 @@ nonisolated final class EqualizerAudioUnit: AUAudioUnit {
             } else {
                 definition = try selection?.resolve(sampleRate: sampleRate, context: context)
                 let processor = try Self.prepare(definition: definition, sampleRate: sampleRate)
-                if let userPreset, var selected = selection {
-                    selected.preset = selected.preset.named(userPreset.name)
-                    let document = EqualizerAUState.document(preset: selected.preset, context: nil)
-                    try userPresetStore.save(userPreset, state: document)
-                    selected.preset.userPresetNumber = userPreset.number
+                if case .imported = source, var selected = selection {
+                    let saved = try userPresetStore.insert(named: selected.preset.name) { name in
+                        EqualizerAUState.document(preset: selected.preset.named(name), context: nil)
+                    }
+                    selected.preset = selected.preset.named(saved.name)
+                    selected.preset.userPresetNumber = saved.number
                     selection = selected
                 }
                 current.resources?.publish(processor)

@@ -6,30 +6,16 @@ enum HostSetupStep: String, CaseIterable, Identifiable {
     var id: Self { self }
     var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
 
-    var title: String {
+    var presentation: (title: String, icon: String, subtitle: String) {
         switch self {
-        case .welcome: "Welcome"
-        case .capture: "Allow System Audio"
-        case .effect: "Add Effects"
-        case .finish: "Finish Setup"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .welcome: "A system-wide audio host for Mac with effect chains for each output and volume control for each app."
-        case .capture: "Airwave needs audio access to apply effects and adjust app volume."
-        case .effect: "Add Audio Units for this output, or continue without effects."
-        case .finish: "Choose how Airwave starts and where it appears."
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .welcome: "sparkles"
-        case .capture: "waveform.badge.mic"
-        case .effect: "slider.horizontal.3"
-        case .finish: "checkmark.seal"
+        case .welcome:
+            ("Welcome", "sparkles", "A system-wide audio host for Mac with effect chains for each output and volume control for each app.")
+        case .capture:
+            ("Allow System Audio", "waveform.badge.mic", "Airwave needs audio access to apply effects and adjust app volume.")
+        case .effect:
+            ("Add Effects", "slider.horizontal.3", "Add Audio Units for this output, or continue without effects.")
+        case .finish:
+            ("Finish Setup", "checkmark.seal", "Choose how Airwave starts and where it appears.")
         }
     }
 }
@@ -42,7 +28,7 @@ struct HostSetupProgress: View {
         HStack(spacing: 7) {
             ForEach(HostSetupStep.allCases) { item in
                 Button { step = item } label: {
-                    Image(systemName: item.icon)
+                    Image(systemName: item.presentation.icon)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(tint(for: item))
                         .frame(width: 32, height: 32)
@@ -52,8 +38,7 @@ struct HostSetupProgress: View {
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
-                .help(item.title)
-                .accessibilityLabel(item.title)
+                .controlTitle(item.presentation.title)
                 .accessibilityAddTraits(step == item ? .isSelected : [])
                 .accessibilityIdentifier("setup-step-\(item.rawValue)")
             }
@@ -97,9 +82,7 @@ struct HostSetupView: View {
             EffectPicker(host: host, allowsMultiple: true) { component in
                 guard let currentOutput else { return false }
                 host.selectEditingDevice(currentOutput.id)
-                let previousCount = host.editingSlots.count
-                host.addEditing(component)
-                return host.editingSlots.count > previousCount
+                return host.addEditing(component)
             }
         }
         .onChange(of: currentOutput?.id) { _, _ in showingEffects = false }
@@ -125,9 +108,12 @@ struct HostSetupView: View {
     }
 
     private func setupPage(_ content: some View) -> some View {
-        HostCompactPage(title: step.title, subtitle: step.subtitle) {
+        HostPage(title: step.presentation.title, subtitle: step.presentation.subtitle, spacing: 24) {
             content.frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.horizontal, 30).padding(.vertical, 24)
+        .frame(maxWidth: 680, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     private var capturePage: some View {
@@ -187,10 +173,7 @@ struct HostSetupView: View {
                     .controlSize(.small)
             }
 
-            VStack(spacing: 0) {
-                HostPreferenceRows(shell: shell)
-            }
-            .background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
+            HostPreferenceRows(shell: shell)
         }
     }
 
@@ -204,7 +187,7 @@ struct HostSetupView: View {
     private func infoCard(_ title: String, icon: String, detail: String? = nil, color: Color = .secondary) -> some View {
         HostSettingsRow(icon: icon, title: title, subtitle: detail, iconColor: color) { EmptyView() }
             .padding(.vertical, 4)
-            .background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
+            .hostPanel()
     }
 
     private var footer: some View {
@@ -259,8 +242,7 @@ struct HostSetupView: View {
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .help(label)
+        .controlTitle(label)
     }
 }
 
@@ -280,7 +262,7 @@ private struct HostSetupWelcome: View {
                     .font(.system(size: 38, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("setup-welcome-title")
-                Text(HostSetupStep.welcome.subtitle)
+                Text(HostSetupStep.welcome.presentation.subtitle)
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

@@ -1,16 +1,10 @@
 import Combine
 import Foundation
 
-/// Resolves a device profile into one complete effect pair. Core Audio resource
-/// ownership deliberately remains in AudioRuntimeController.
-/// Liveness surface the coordinator needs from the runtime controller.
-/// Production `AudioRuntimeController` conforms; tests wrap it with a
-/// counting spy. Exists so plan 037 tests observe live-update counts
-/// without subclassing (controller state is private).
 @MainActor
 protocol AudioRuntimeControlling: AnyObject {
     var canUpdateSpatialLive: Bool { get }
-    var isDeferredTeardownPendingForTesting: Bool { get }
+    var isDeferredTeardownPending: Bool { get }
     @discardableResult
     func updateSpatialLive(isReady: Bool) -> Bool
     func updateCurrentEqualizer(_ definition: EqualizerDefinition?)
@@ -26,31 +20,23 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
         profiles: .shared,
         hrir: .shared,
         equalizer: .shared,
-        controller: .shared
+        controller: AudioRuntimeController.shared
     )
 
     private let profiles: DeviceProfileManager
     private let hrir: HRIRManager
     private let equalizer: EqualizerManager
     private let controller: any AudioRuntimeControlling
-    /// Owned preparer registration. The protocol hides `setProfilePreparer`,
-    /// so the coordinator keeps the concrete controller only for launch.
     private let preparerHost: AudioRuntimeController?
     private var cancellables: Set<AnyCancellable> = []
     private var generation = 0
     private var launched = false
     private var isSanitizing = false
     private var pendingPreparation: (routing: ResolvedOutputRouting, completion: (AudioRuntimeEffectReadiness) -> Void)?
-    /// Route the live pipeline was prepared for; HRIR swaps reuse its source layout and rate.
     private var preparedRouting: ResolvedOutputRouting?
-    /// Latest arrays emitted by the `$presets` subscriptions. `@Published`
-    /// sends during willSet, so a read of the backing property inside the
-    /// sink can still hold the old value; reconciliation below uses these.
+    // @Published emits in willSet, before the backing array changes.
     private var latestHRIRSnapshot: [HRIRPreset] = []
     private var latestEqualizerSnapshot: [EqualizerPreset] = []
-    /// Last applied selected content: HRIR revision and EQ definition.
-    /// A snapshot that changes neither must not restart audio.
-    private var lastAppliedHRIRRevision: HRIRContentIdentity?
     private var lastAppliedEqualizerDefinition: EqualizerDefinition?
 
     init(
@@ -65,16 +51,6 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
         self.equalizer = equalizer
         self.controller = controller
         self.preparerHost = preparerHost ?? (controller as? AudioRuntimeController)
-    }
-
-    /// Production convenience: the controller is its own preparer host.
-    convenience init(
-        profiles: DeviceProfileManager,
-        hrir: HRIRManager,
-        equalizer: EqualizerManager,
-        controller: AudioRuntimeController
-    ) {
-        self.init(profiles: profiles, hrir: hrir, equalizer: equalizer, controller: controller as any AudioRuntimeControlling, preparerHost: controller)
     }
 
     func launch() {
@@ -163,7 +139,6 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
             guard let self, requestedGeneration == self.generation else { return }
             switch result {
             case .success:
-                self.lastAppliedHRIRRevision = self.hrir.contentRevisionForTesting(filename: preset.fileURL.lastPathComponent)
                 self.lastAppliedEqualizerDefinition = definition
                 completion(.init(spatialReady: true, equalizerDefinition: definition))
             case .failure(let message):
@@ -198,79 +173,39 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
             // edits return above and leave the live route untouched.
             controller.reprepareCurrentOutput()
         case .equalizer:
-            let definition = equalizer.preset(id: profiles.currentProfile?.equalizerPresetID)?.definition
-            lastAppliedEqualizerDefinition = definition
-            controller.updateCurrentEqualizer(definition)
+            applyEqualizer()
         case .hrir, .both:
             spatialProfileChanged(includesEqualizer: change.effect == .both)
         }
     }
 
-    /// Swaps the HRIR preset on the live pipeline; the render thread crossfades
-    /// between renderer states. Restarts only when no live pipeline can take it.
+    private var liveRouting: ResolvedOutputRouting? {
+        guard controller.canUpdateSpatialLive, !controller.isDeferredTeardownPending else { return nil }
+        return preparedRouting
+    }
+
+    private var selectedDefinition: EqualizerDefinition? {
+        equalizer.preset(id: profiles.currentProfile?.equalizerPresetID)?.definition
+    }
+
+    private func applyEqualizer() {
+        lastAppliedEqualizerDefinition = selectedDefinition
+        controller.updateCurrentEqualizer(lastAppliedEqualizerDefinition)
+    }
+
     private func spatialProfileChanged(includesEqualizer: Bool) {
-        let definition = equalizer.preset(id: profiles.currentProfile?.equalizerPresetID)?.definition
-        // HRIR→None (plan 021 Step 2): publish the empty-renderer state first so
-        // the renderer crossfades to passthrough, then let the controller hold
-        // the tap past the fade before teardown. Checked BEFORE liveness so the
-        // wedged-pipeline variant of the incident takes this path too.
-        guard let hrirID = profiles.currentProfile?.hrirPresetID,
-              let preset = hrir.presets.first(where: { $0.id == hrirID }) else {
-            generation += 1
-            hrir.deactivatePreset()
-            guard definition == nil else {
-                // An equalizer remains: existing behavior — keep the pipeline
-                // alive, push the EQ live, and fade the renderer out.
-                guard controller.canUpdateSpatialLive, preparedRouting != nil,
-                      !controller.isDeferredTeardownPendingForTesting else {
-                    controller.reprepareCurrentOutput()
-                    return
-                }
-                if includesEqualizer { controller.updateCurrentEqualizer(definition) }
-                _ = controller.updateSpatialLive(isReady: false)
-                return
-            }
-            // Nothing left to run: publish passthrough (the renderer fades)
-            // and let the controller defer the tap teardown past the fade, so
-            // destroying the tap cannot unmute native audio into program audio.
-            if includesEqualizer { controller.updateCurrentEqualizer(nil) }
-            _ = controller.updateSpatialLive(isReady: false)
-            return
-        }
-        guard controller.canUpdateSpatialLive, let routing = preparedRouting else {
-            controller.reprepareCurrentOutput()
-            return
-        }
-        // A preset was re-selected while a previous None-switch teardown is
-        // still inside its hold window: never live-update into a dying chain.
-        if controller.isDeferredTeardownPendingForTesting {
-            controller.reprepareCurrentOutput()
+        if let id = profiles.currentProfile?.hrirPresetID, let preset = hrir.presets.first(where: { $0.id == id }) {
+            guard let routing = liveRouting else { return controller.reprepareCurrentOutput() }
+            activateLiveHRIR(preset: preset, routing: routing, includesEqualizer: includesEqualizer)
             return
         }
 
         generation += 1
-        let requestedGeneration = generation
-        hrir.activatePreset(
-            preset,
-            targetSampleRate: routing.sampleRate,
-            inputLayout: routing.inputLayout
-        ) { [weak self] result in
-            guard let self, requestedGeneration == self.generation else { return }
-            switch result {
-            case .success:
-                self.lastAppliedHRIRRevision = self.hrir.contentRevisionForTesting(filename: preset.fileURL.lastPathComponent)
-                if includesEqualizer {
-                    let definition = self.equalizer.preset(id: self.profiles.currentProfile?.equalizerPresetID)?.definition
-                    self.lastAppliedEqualizerDefinition = definition
-                    self.controller.updateCurrentEqualizer(definition)
-                }
-                self.controller.updateSpatialLive(isReady: true)
-            case .failure(let message):
-                self.hrir.deactivatePreset(immediate: true)
-                self.lastAppliedHRIRRevision = nil
-                self.controller.presetActivationFailed(message)
-            }
-        }
+        hrir.deactivatePreset()
+        // Removing the last effect must let the renderer fade before releasing the tap.
+        if selectedDefinition != nil && liveRouting == nil { return controller.reprepareCurrentOutput() }
+        if includesEqualizer { controller.updateCurrentEqualizer(selectedDefinition) }
+        controller.updateSpatialLive(isReady: false)
     }
 
     private func reconcileLibraries(
@@ -305,45 +240,15 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
         prepare(routing: pending.routing, completion: pending.completion)
     }
 
-    /// 037 step 2/3: the selected HRIR file changed content. Route through
-    /// the existing live-update path; keep pipeline identity and the
-    /// prepared output rate. A removal snapshot clears through
-    /// reconciliation above; this handles the still-selected replacement.
     private func reloadSelectedHRIRIfChanged() {
-        guard let routing = preparedRouting,
-              controller.canUpdateSpatialLive,
-              !controller.isDeferredTeardownPendingForTesting else { return }
-        let selectedID = profiles.currentProfile?.hrirPresetID
-        // Coordinator-side duplicate gate: this exact revision already
-        // applied through an earlier snapshot or the prepare path.
-        if let selectedID,
-           let row = latestHRIRSnapshot.first(where: { $0.id == selectedID }),
-           let stored = hrir.contentRevisionForTesting(filename: row.fileURL.lastPathComponent),
-           stored == lastAppliedHRIRRevision { return }
-        let started = hrir.reloadSelectedPreset(
-            latestHRIRSnapshot,
-            selectedID: selectedID,
-            targetSampleRate: routing.sampleRate,
-            inputLayout: routing.inputLayout
-        ) { [weak self] preset in
-            self?.activateLiveHRIR(preset: preset, routing: routing)
-        }
-        if started, let selectedID,
-           let row = latestHRIRSnapshot.first(where: { $0.id == selectedID }) {
-            lastAppliedHRIRRevision = hrir.contentRevisionForTesting(filename: row.fileURL.lastPathComponent)
-        }
+        guard let routing = liveRouting, let selectedID = profiles.currentProfile?.hrirPresetID,
+              let preset = latestHRIRSnapshot.first(where: { $0.id == selectedID }),
+              hrir.needsReload(preset) else { return }
+        activateLiveHRIR(preset: preset, routing: routing, includesEqualizer: false)
     }
 
-    /// 037 step 2/3: the selected EQ definition changed content. Route
-    /// through the existing live-update path. A duplicate snapshot keeps
-    /// the definition and must not touch audio. Falls back to the backing
-    /// property when the sink has not stored this event yet (direct
-    /// `reload()` calls in tests publish synchronously through willSet).
     private func reloadSelectedEqualizerIfChanged() {
-        guard controller.canUpdateSpatialLive,
-              preparedRouting != nil,
-              !controller.isDeferredTeardownPendingForTesting else { return }
-        guard let selectedID = profiles.currentProfile?.equalizerPresetID else { return }
+        guard liveRouting != nil, let selectedID = profiles.currentProfile?.equalizerPresetID else { return }
         let definition = latestEqualizerSnapshot.first(where: { $0.id == selectedID })?.definition
             ?? equalizer.preset(id: selectedID)?.definition
         guard let definition else { return }
@@ -352,10 +257,7 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
         controller.updateCurrentEqualizer(definition)
     }
 
-    /// Live HRIR activation shared with the profile-change path. Bumps the
-    /// generation so a stale activation cannot publish, then applies the
-    /// ready state without rebuilding the pipeline.
-    private func activateLiveHRIR(preset: HRIRPreset, routing: ResolvedOutputRouting) {
+    private func activateLiveHRIR(preset: HRIRPreset, routing: ResolvedOutputRouting, includesEqualizer: Bool) {
         generation += 1
         let requestedGeneration = generation
         hrir.activatePreset(
@@ -366,10 +268,10 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
             guard let self, requestedGeneration == self.generation else { return }
             switch result {
             case .success:
+                if includesEqualizer { self.applyEqualizer() }
                 self.controller.updateSpatialLive(isReady: true)
             case .failure(let message):
                 self.hrir.deactivatePreset(immediate: true)
-                self.lastAppliedHRIRRevision = nil
                 self.controller.presetActivationFailed(message)
             }
         }

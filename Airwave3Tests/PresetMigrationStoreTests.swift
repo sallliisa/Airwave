@@ -4,8 +4,7 @@ import XCTest
 
 final class PresetMigrationStoreTests: XCTestCase {
     func testImportsAvailableLegacyPresetsAndKeepsStableIDs() throws {
-        let folder = try scratch()
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let folder = try scratchDirectory()
         let legacy = folder.appending(path: "Airwave 2")
         let spatial = legacy.appending(path: "presets")
         let equalizer = legacy.appending(path: "Equalizer Presets")
@@ -58,8 +57,7 @@ final class PresetMigrationStoreTests: XCTestCase {
     }
 
     func testOneMalformedLibraryItemDoesNotHideTheRest() throws {
-        let folder = try scratch()
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let folder = try scratchDirectory()
         let url = folder.appending(path: "Presets.plist")
         let library = PresetMigrationStore(url: url)
         let state = try PropertyListSerialization.data(
@@ -79,12 +77,6 @@ final class PresetMigrationStoreTests: XCTestCase {
         let added = PresetMigrationStore.Entry(id: UUID(), component: .airwaveSpatial, name: "Another", state: state)
         try library.mergeLegacy([added])
         XCTAssertEqual(try library.load(for: .airwaveSpatial), [added, saved])
-    }
-
-    private func scratch() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        return folder
     }
 
     private func writeJSON(_ object: Any, to url: URL) throws {

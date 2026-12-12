@@ -5,6 +5,27 @@ import Synchronization
 @testable import Airwave3
 import XCTest
 
+extension XCTestCase {
+    func scratchDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    func scratchProfiles() throws -> ProfileStore {
+        ProfileStore(url: try scratchDirectory().appending(path: "profiles.plist"))
+    }
+
+    func isolatedDefaults(processing: Bool? = nil) throws -> UserDefaults {
+        let domain = "Airwave3Tests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        addTeardownBlock { defaults.removePersistentDomain(forName: domain) }
+        if let processing { defaults.set(processing, forKey: "ProcessingEnabled") }
+        return defaults
+    }
+}
+
 final class SystemAudioHostTests: XCTestCase {
     private static let airwaveID = ComponentID(AudioComponentDescription(
         componentType: kAudioUnitType_Effect,
@@ -14,10 +35,21 @@ final class SystemAudioHostTests: XCTestCase {
         componentFlagsMask: 0
     ))
 
+    func testOnlyExplicitHardwareTestsCanCaptureSystemAudio() {
+        XCTAssertTrue(AudioCapturePolicy.current.isTestHost)
+        XCTAssertTrue(AudioCapturePolicy(environment: [:]).allowsProcessTaps)
+        for key in ["XCTestConfigurationFilePath", "XCTestSessionIdentifier", "XCInjectBundleInto"] {
+            var environment = [key: "runner"]
+            XCTAssertFalse(AudioCapturePolicy(environment: environment).allowsProcessTaps)
+            environment["SYSTEM_AUDIO_HOST_LIVE"] = "1"
+            XCTAssertTrue(AudioCapturePolicy(environment: environment).allowsProcessTaps)
+            environment["SYSTEM_AUDIO_HOST_TEST_PROFILE"] = "fixture"
+            XCTAssertFalse(AudioCapturePolicy(environment: environment).allowsProcessTaps)
+        }
+    }
+
     func testProfilesKeepOrderedDuplicateInstancesAndSeparateDevices() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = ProfileStore(url: root.appending(path: "profiles.plist"))
+        let store = try scratchProfiles()
 
         let airwave = EffectComponent(id: Self.airwaveID, name: "Spatial", manufacturer: "Airwave")
         var first = EffectSlot(airwave)
@@ -38,8 +70,7 @@ final class SystemAudioHostTests: XCTestCase {
     }
 
     func testLegacyProfilesKeepTheirOrderAndPluginState() throws {
-        let location = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: location) }
+        let location = try scratchDirectory().appending(path: "legacy.plist")
         let airwave = EffectComponent(id: Self.airwaveID, name: "Spatial", manufacturer: "Airwave")
         var first = EffectSlot(airwave)
         first.state = Data([1, 3, 5])
@@ -57,15 +88,13 @@ final class SystemAudioHostTests: XCTestCase {
 
     @MainActor
     func testSavedEqualizerGetsAirwaveAuthorAndKeepsItsPreset() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = ProfileStore(url: root.appending(path: "profiles.plist"))
+        let store = try scratchProfiles()
         var slot = EffectSlot(EffectComponent(id: .airwaveEqualizer, name: "Equalizer", manufacturer: "South Neuhof"))
         slot.state = Data([7, 12])
         slot.isBypassed = true
         try store.save(["headphones": DeviceProfile(name: "Headphones", slots: [slot])])
 
-        let host = HostController(store: store, currentOutput: { throw CocoaError(.fileNoSuchFile) },
+        let host = HostController(store: store, defaults: try isolatedDefaults(), currentOutput: { throw CocoaError(.fileNoSuchFile) },
                                   availableOutputs: { [] })
         defer { host.shutdown() }
 
@@ -80,9 +109,7 @@ final class SystemAudioHostTests: XCTestCase {
 
     @MainActor
     func testSavedSpatialCheckboxBecomesHostBypassWithoutChangingThePreset() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = ProfileStore(url: root.appending(path: "profiles.plist"))
+        let store = try scratchProfiles()
         var slot = EffectSlot(EffectComponent(id: .airwaveSpatial, name: "Spatial", manufacturer: "Airwave"))
         slot.state = try PropertyListSerialization.data(fromPropertyList: [
             "AirwaveSpatial.bypass": true,
@@ -90,7 +117,7 @@ final class SystemAudioHostTests: XCTestCase {
         ], format: .binary, options: 0)
         try store.save(["headphones": DeviceProfile(name: "Headphones", slots: [slot])])
 
-        let host = HostController(store: store, currentOutput: { throw CocoaError(.fileNoSuchFile) },
+        let host = HostController(store: store, defaults: try isolatedDefaults(), currentOutput: { throw CocoaError(.fileNoSuchFile) },
                                   availableOutputs: { [] })
         defer { host.shutdown() }
         XCTAssertEqual(host.effectSlot(slot.id, for: "headphones")?.isBypassed, true)
@@ -117,9 +144,7 @@ final class SystemAudioHostTests: XCTestCase {
 
     @MainActor
     func testChangingTheOutputSelectsItsOwnSavedChain() async throws {
-        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let store = ProfileStore(url: scratch.appending(path: "profiles.plist"))
+        let store = try scratchProfiles()
         let first = OutputDevice(id: 1, uid: "speakers", name: "Speakers", sampleRate: 48_000)
         let second = OutputDevice(id: 2, uid: "headphones", name: "Headphones", sampleRate: 44_100)
         let unavailable = ComponentID(AudioComponentDescription(
@@ -134,7 +159,7 @@ final class SystemAudioHostTests: XCTestCase {
             second.uid: DeviceProfile(name: second.name, sampleRate: second.sampleRate, slots: [secondSlot]),
         ])
         var output = first
-        let host = HostController(store: store, currentOutput: { output }, availableOutputs: { [first] })
+        let host = HostController(store: store, defaults: try isolatedDefaults(), currentOutput: { output }, availableOutputs: { [first] })
         defer { host.shutdown() }
 
         XCTAssertEqual(host.slots, [firstSlot])
@@ -161,13 +186,8 @@ final class SystemAudioHostTests: XCTestCase {
 
     @MainActor
     func testMixerOutputDevicesFollowCoreAudioOrder() async throws {
-        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let store = ProfileStore(url: scratch.appending(path: "profiles.plist"))
-        let suite = "SystemAudioHostTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(false, forKey: "ProcessingEnabled")
+        let store = try scratchProfiles()
+        let defaults = try isolatedDefaults(processing: false)
         let speakers = OutputDevice(id: 1, uid: "speakers", name: "Speakers", sampleRate: 48_000)
         let headphones = OutputDevice(id: 2, uid: "headphones", name: "Headphones", sampleRate: 48_000)
         let bluetooth = OutputDevice(id: 3, uid: "bluetooth", name: "Bluetooth", sampleRate: 48_000)
@@ -266,9 +286,7 @@ final class SystemAudioHostTests: XCTestCase {
 
     @MainActor
     func testAppMixerKeepsVolumeWhenMutedAndRestoresItAfterRelaunch() throws {
-        let suite = "SystemAudioHostTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         let id = "test.browser"
         let app = AppMixerApplication(id: id, name: "Browser", icon: nil, bundleID: id,
                                       processIDs: [123], hasActiveOutput: true)
@@ -295,9 +313,7 @@ final class SystemAudioHostTests: XCTestCase {
 
     @MainActor
     func testAppMixerKeepsPinnedOutputAcrossRelaunchAndClearsItWithoutChangingVolume() throws {
-        let suite = "SystemAudioHostTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         let id = "test.music"
         let mixer = AppMixer(defaults: defaults)
         mixer.update([AppMixerApplication(id: id, name: "Music", icon: nil, bundleID: id,
@@ -321,10 +337,54 @@ final class SystemAudioHostTests: XCTestCase {
     }
 
     @MainActor
+    func testPinnedMusicKeepsItsLevelThroughFallbackAndReconnect() throws {
+        let defaults = try isolatedDefaults()
+        let mixer = AppMixer(defaults: defaults)
+        let music = AppMixerApplication(
+            id: "music", name: "Music", icon: nil, bundleID: nil,
+            processIDs: [123], hasActiveOutput: true)
+        let call = AppMixerApplication(
+            id: "call", name: "Call", icon: nil, bundleID: nil,
+            processIDs: [456], hasActiveOutput: true)
+        let pin = AppMixerOutput(uid: "headphones", name: "Headphones")
+        mixer.update([music, call])
+        mixer.setVolume(25, for: music.id)
+        mixer.setOutput(pin, for: music.id)
+
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+        buffer.frameLength = 1
+        let samples = try XCTUnwrap(buffer.floatChannelData)
+        samples[0][0] = 1
+        samples[1][0] = -1
+        func check(_ devices: Set<String>, system: String, separate: Bool, line: UInt = #line) throws {
+            let plan = mixer.routing(to: devices, systemOutputUID: system)
+            let remote = plan.pinned[pin.uid] ?? []
+            XCTAssertEqual(plan.system.flatMap(\.processIDs).sorted(), separate ? [456] : [123, 456], line: line)
+            XCTAssertEqual(remote.flatMap(\.processIDs), separate ? [123] : [], line: line)
+            XCTAssertEqual(plan.adjustedProcessIDs, [123], line: line)
+            XCTAssertEqual(mixer.rows.first { $0.id == music.id }?.output, pin, line: line)
+
+            let source = try XCTUnwrap((separate ? remote : plan.system).first { $0.processIDs == [123] }, line: line)
+            let tap = StereoTapInput(
+                left: BufferChannel(buffer: 0, offset: 0, stride: 1),
+                right: BufferChannel(buffer: 1, offset: 0, stride: 1), gain: source.gain)
+            var left: Float = 0
+            var right: Float = 0
+            let input = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+            XCTAssertTrue(tap.mix(from: input, into: &left, &right, frames: 1, gainStep: 1), line: line)
+            XCTAssertEqual(left, 0.25, line: line)
+            XCTAssertEqual(right, -0.25, line: line)
+        }
+        try check(["speakers", pin.uid], system: "speakers", separate: true)
+        try check(["speakers"], system: "speakers", separate: false)
+        try check(["speakers", pin.uid], system: pin.uid, separate: false)
+        try check(["speakers", pin.uid], system: "speakers", separate: true)
+    }
+
+    @MainActor
     func testSystemSoundsKeepTheirAdjustmentWithTheFriendlyLabel() throws {
-        let suite = "SystemAudioHostTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         for id in ["systemsoundserverd", "/usr/sbin/systemsoundserverd"] {
             let mixer = AppMixer(defaults: defaults)
             mixer.update([AppMixerApplication(id: id, name: "systemsoundserverd", icon: nil, bundleID: nil,
@@ -345,9 +405,7 @@ final class SystemAudioHostTests: XCTestCase {
 
     @MainActor
     func testAppMixerKeepsPlaybackRouteAcrossUnityGain() throws {
-        let suite = "SystemAudioHostTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         let app = AppMixerApplication(id: "test.browser", name: "Browser", icon: nil, bundleID: nil,
                                       processIDs: [123], hasActiveOutput: true)
         let mixer = AppMixer(defaults: defaults)
@@ -417,13 +475,10 @@ final class SystemAudioHostTests: XCTestCase {
 
     @MainActor
     func testCaptureCheckKeepsHostResponsiveWhileCoreAudioWaits() async throws {
-        let id = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
-        defaults.set(false, forKey: "ProcessingEnabled")
-        defer { defaults.removePersistentDomain(forName: id) }
+        let defaults = try isolatedDefaults(processing: false)
         let output = OutputDevice(id: 42, uid: "speakers", name: "Speakers", sampleRate: 48_000)
         let host = HostController(
-            store: ProfileStore(url: FileManager.default.temporaryDirectory.appending(path: id)),
+            store: try scratchProfiles(),
             defaults: defaults, currentOutput: { output }, availableOutputs: { [output] },
             makeVerificationRoute: { _, _, _ in
                 XCTAssertFalse(Thread.isMainThread, "The HAL can wait for permission or a device on this call.")
@@ -445,8 +500,9 @@ final class SystemAudioHostTests: XCTestCase {
     @MainActor
     func testLiveAirwaveRoute() async throws {
         let environment = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(environment["SYSTEM_AUDIO_HOST_LIVE"] == "1",
-                          "Run Scripts/verify live to test the current output with quiet playback.")
+        try XCTSkipUnless(
+            environment["SYSTEM_AUDIO_HOST_LIVE"] == "1",
+            "Set TEST_RUNNER_SYSTEM_AUDIO_HOST_LIVE=1 for the live output test.")
         let output = try SystemAudioRoute.currentOutput()
         let component = try XCTUnwrap(EffectCatalog.discover().first { $0.id == Self.airwaveID })
         let effect = try await LiveEffect.load(
@@ -484,12 +540,11 @@ final class SystemAudioHostTests: XCTestCase {
 
     @MainActor
     func testLiveMixerSeparatesTwoSourcesBeforeAirwave() async throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["SYSTEM_AUDIO_HOST_LIVE"] == "1",
-                          "Run Scripts/verify live to test the mixer with quiet playback.")
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SYSTEM_AUDIO_HOST_LIVE"] == "1",
+            "Set TEST_RUNNER_SYSTEM_AUDIO_HOST_LIVE=1 for the live mixer test.")
         let output = try SystemAudioRoute.currentOutput()
-        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: scratch) }
+        let scratch = try scratchDirectory()
         let firstTone = 1_125.0
         let secondTone = 3_000.0
         let firstFile = try tone(firstTone, to: scratch.appending(path: "first.wav"))
@@ -508,9 +563,7 @@ final class SystemAudioHostTests: XCTestCase {
         let chain = RenderChain()
         chain.replace(with: [effect])
         let detector = MixerToneDetector(firstTone, secondTone, sampleRate: output.sampleRate, chain: chain)
-        let suite = "SystemAudioHostTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         let mixer = AppMixer(defaults: defaults)
         mixer.update([AppMixerApplication(id: fixtureBundleID, name: "Live Tone", icon: nil,
                                           bundleID: fixtureBundleID, processIDs: [], hasActiveOutput: true)])
@@ -614,12 +667,8 @@ final class SystemAudioHostTests: XCTestCase {
             (try? SystemAudioRoute.currentOutput().uid) == speakers.uid
         }
 
-        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let suite = "SystemAudioHostTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let scratch = try scratchDirectory()
+        let defaults = try isolatedDefaults()
         let store = ProfileStore(url: scratch.appending(path: "profiles.plist"))
         var equalizer = EffectSlot(EffectComponent(id: .airwaveEqualizer, name: "Equalizer", manufacturer: "Airwave"))
         equalizer.state = try PropertyListSerialization.data(
@@ -789,12 +838,8 @@ final class SystemAudioHostTests: XCTestCase {
             (try? SystemAudioRoute.currentOutput().uid) == primary.uid
         }
 
-        let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let domain = "SystemAudioHostTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let scratch = try scratchDirectory()
+        let defaults = try isolatedDefaults()
         let fixtureID = "com.southneuhof.SystemAudioHost.HandoffTone"
         let frequency = 1125.0
         let toneFile = try tone(frequency, to: scratch.appending(path: "handoff.caf"), seconds: 36)

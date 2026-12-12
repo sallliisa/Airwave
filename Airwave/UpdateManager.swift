@@ -58,11 +58,8 @@ final class UpdateManager: NSObject, ObservableObject {
     private var model = UpdateStateModel() {
         didSet { state = model.state }
     }
-    private static var isTestHost: Bool {
-        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    }
     private lazy var updaterController = SPUStandardUpdaterController(
-        startingUpdater: !Self.isTestHost,
+        startingUpdater: !AudioCapturePolicy.current.isTestHost,
         updaterDelegate: self,
         userDriverDelegate: nil
     )
@@ -73,7 +70,7 @@ final class UpdateManager: NSObject, ObservableObject {
         ) as? String ?? "Unknown"
         super.init()
 
-        guard !Self.isTestHost else { return }
+        guard !AudioCapturePolicy.current.isTestHost else { return }
         _ = updaterController
 
         // Sparkle owns the 24-hour schedule. This extra information-only probe

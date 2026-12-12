@@ -7,9 +7,7 @@ import XCTest
 final class LegacyAirwaveUpgradeTests: XCTestCase {
     @MainActor
     func testMigratesTheOldContainerIntoEditableChainsOnce() throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        try fixture.populate()
+        let fixture = try populatedFixture()
         let source = try LegacyAirwaveUpgrade.installedSource(
             defaults: fixture.defaults, home: fixture.home, applicationSupport: fixture.home
         )
@@ -49,9 +47,7 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
 
     @MainActor
     func testMissingPresetKeepsOtherEffectsBypassedUntilReplaced() throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        try fixture.populate()
+        let fixture = try populatedFixture()
         let existing = ["existing": DeviceProfile(name: "Existing", slots: [])]
         try fixture.store.save(existing)
         try FileManager.default.removeItem(at: fixture.eqURL)
@@ -84,9 +80,7 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
 
     @MainActor
     func testRehearsalMigrationBackfillsLibraryWithoutChangingExistingProfile() throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        try fixture.populate()
+        let fixture = try populatedFixture()
         fixture.defaults.set(true, forKey: LegacyAirwaveUpgrade.migrationKey)
         let existing = ["speakers": DeviceProfile(name: "Customized", slots: [])]
         try fixture.store.save(existing)
@@ -99,9 +93,7 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
 
     @MainActor
     func testUnreadableLegacyProfilesStillImportPresetsAndCanRetry() throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        try fixture.populate()
+        let fixture = try populatedFixture()
         let corrupt = LegacyAirwaveUpgrade.Source(
             preferences: [LegacyAirwaveUpgrade.profilesKey: Data("corrupt".utf8)], library: fixture.library
         )
@@ -124,16 +116,19 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
         return try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
     }
 
+    private func populatedFixture() throws -> Fixture {
+        let fixture = Fixture(home: try scratchDirectory(), defaults: try isolatedDefaults())
+        try fixture.populate()
+        return fixture
+    }
+
     private struct Fixture {
-        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let home: URL
         let sandbox = "Library/Containers/com.southneuhof.Airwave/Data/Library"
-        let name = "Airwave3Tests.\(UUID())"
         let hrirID = UUID()
         let equalizerID = UUID()
         let eq = Data("Preamp: -4 dB".utf8)
         let defaults: UserDefaults
-
-        init() throws { defaults = try XCTUnwrap(UserDefaults(suiteName: name)) }
 
         var preferencesURL: URL { home.appending(path: "\(sandbox)/Preferences/com.southneuhof.Airwave.plist") }
         var library: URL { home.appending(path: "\(sandbox)/Application Support/Airwave") }
@@ -174,11 +169,6 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
             try write(manifest, to: library.appending(path: "Equalizer Presets/manifest.json"))
             try write(eq, to: eqURL)
             try write(Data("Preamp: -2 dB".utf8), to: library.appending(path: "Equalizer Presets/Headphones.txt"))
-        }
-
-        func remove() {
-            defaults.removePersistentDomain(forName: name)
-            try? FileManager.default.removeItem(at: home)
         }
 
         private func write(_ data: Data, to url: URL) throws {

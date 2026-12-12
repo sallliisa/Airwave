@@ -8,28 +8,15 @@ final class ConvolutionEngineTests: XCTestCase {
 
     private func makeEngine() -> StereoConvolutionEngine {
         let impulse = [Float](arrayLiteral: 1, 0, 0, 0, 0, 0, 0, 0)
-        return try! XCTUnwrap(StereoConvolutionEngine(
-            leftEarHRIR: impulse,
-            rightEarHRIR: impulse,
-            blockSize: blockSize
-        ))
+        return try! XCTUnwrap(
+            StereoConvolutionEngine(leftEarHRIR: impulse, rightEarHRIR: impulse, blockSize: blockSize))
     }
 
     /// Drives both ears and returns the left-ear output.
     private func process(_ engine: StereoConvolutionEngine, input: [Float]) -> [Float] {
         var left = [Float](repeating: 0, count: blockSize)
         var right = [Float](repeating: 0, count: blockSize)
-        input.withUnsafeBufferPointer { inputPtr in
-            left.withUnsafeMutableBufferPointer { leftPtr in
-                right.withUnsafeMutableBufferPointer { rightPtr in
-                    engine.process(
-                        input: inputPtr.baseAddress!,
-                        outputLeft: leftPtr.baseAddress!,
-                        outputRight: rightPtr.baseAddress!
-                    )
-                }
-            }
-        }
+        engine.process(input: input, outputLeft: &left, outputRight: &right)
         XCTAssertEqual(left, right, "both ears share one impulse response")
         return left
     }
@@ -172,11 +159,9 @@ final class ResamplerTests: XCTestCase {
         let output = try Resampler.resampleHighQuality(input: [1], fromRate: 44_100, toRate: 48_000)
         XCTAssertFalse(output.isEmpty)
         XCTAssertTrue(output.allSatisfy(\.isFinite))
-        XCTAssertThrowsError(try Resampler.resampleHighQuality(
-            input: [Float](repeating: 0, count: Resampler.maximumOutputFrames),
-            fromRate: 44_100,
-            toRate: 96_000
-        ))
+        XCTAssertThrowsError(
+            try Resampler.resampleHighQuality(
+                input: [Float](repeating: 0, count: Resampler.maximumOutputFrames), fromRate: 44_100, toRate: 96_000))
         for rate in [0.0, -1, .infinity] {
             XCTAssertThrowsError(try Resampler.resampleHighQuality(input: [1], fromRate: rate, toRate: 48_000))
             XCTAssertThrowsError(try Resampler.resampleHighQuality(input: [1], fromRate: 48_000, toRate: rate))
@@ -196,11 +181,8 @@ final class ResamplerTests: XCTestCase {
     func testAbove96000FrameOutputIsRejected() {
         // 24,001 frames at 48 kHz need 96,004 frames at 192 kHz.
         let input = [Float](repeating: 0.1, count: 24_001)
-        XCTAssertThrowsError(try Resampler.resampleHighQuality(
-            input: input,
-            fromRate: 48_000,
-            toRate: 192_000
-        )) { error in
+        XCTAssertThrowsError(try Resampler.resampleHighQuality(input: input, fromRate: 48_000, toRate: 192_000)) {
+            error in
             guard case ResamplerError.outputTooLarge = error else {
                 return XCTFail("expected outputTooLarge, got \(error)")
             }
@@ -209,16 +191,10 @@ final class ResamplerTests: XCTestCase {
 
     func testEqualRateRespectsOutputLimit() throws {
         let exact = [Float](repeating: 0.25, count: Resampler.maximumOutputFrames)
-        XCTAssertEqual(
-            try Resampler.resampleHighQuality(input: exact, fromRate: 48_000, toRate: 48_000),
-            exact
-        )
+        XCTAssertEqual(try Resampler.resampleHighQuality(input: exact, fromRate: 48_000, toRate: 48_000), exact)
         let over = [Float](repeating: 0.25, count: Resampler.maximumOutputFrames + 1)
-        XCTAssertThrowsError(try Resampler.resampleHighQuality(
-            input: over,
-            fromRate: 48_000,
-            toRate: 48_000
-        )) { error in
+        XCTAssertThrowsError(try Resampler.resampleHighQuality(input: over, fromRate: 48_000, toRate: 48_000)) {
+            error in
             guard case ResamplerError.outputTooLarge = error else {
                 return XCTFail("expected outputTooLarge, got \(error)")
             }
@@ -227,17 +203,16 @@ final class ResamplerTests: XCTestCase {
 }
 
 @MainActor
-final class HRIRResamplingActivationTests: XCTestCase {
-    private func makeManager() -> (HRIRManager, URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let manager = HRIRManager(
-            presetsDirectory: root.appendingPathComponent("hrir"),
-            startWatcher: false,
-            bundledPresetCatalog: BundledPresetCatalog(hrirFiles: [])
-        )
-        return (manager, root)
-    }
+private func makeManager() -> (HRIRManager, URL) {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let manager = HRIRManager(
+        presetsDirectory: root.appendingPathComponent("hrir"), startWatcher: false,
+        bundledPresetCatalog: BundledPresetCatalog(hrirFiles: []))
+    return (manager, root)
+}
 
+@MainActor
+final class HRIRResamplingActivationTests: XCTestCase {
     private func bundledURL(named name: String) -> URL {
         // Tests run in the host app process, so the HRIR assets live in
         // the main bundle. Copy to temp so AVAudioFile opens a
@@ -250,12 +225,9 @@ final class HRIRResamplingActivationTests: XCTestCase {
         return copy
     }
 
-    private func activate(
-        manager: HRIRManager,
-        preset: HRIRPreset,
-        rate: Double,
-        layout: InputLayout = .stereo
-    ) async -> HRIRActivationResult {
+    private func activate(manager: HRIRManager, preset: HRIRPreset, rate: Double, layout: InputLayout = .stereo) async
+        -> HRIRActivationResult
+    {
         await withCheckedContinuation { continuation in
             manager.activatePreset(preset, targetSampleRate: rate, inputLayout: layout) { result in
                 continuation.resume(returning: result)
@@ -263,41 +235,24 @@ final class HRIRResamplingActivationTests: XCTestCase {
         }
     }
 
-    func testBundledPresetActivatesAt48kHz() async throws {
+    private func checkBundledActivation(rate: Double) async {
         let (manager, root) = makeManager()
         defer { try? FileManager.default.removeItem(at: root) }
         await manager.waitForLibrarySync()
         let url = bundledURL(named: "NeutralSH1.0.wav")
         defer { try? FileManager.default.removeItem(at: url) }
-        let preset = HRIRPreset(
-            id: UUID(), name: "NeutralSH1.0",
-            fileURL: url, channelCount: 14, sampleRate: 48_000
-        )
+        let preset = HRIRPreset(id: UUID(), name: "NeutralSH1.0", fileURL: url, channelCount: 14, sampleRate: 48_000)
 
-        let result = await activate(manager: manager, preset: preset, rate: 48_000)
+        let result = await activate(manager: manager, preset: preset, rate: rate)
 
         XCTAssertEqual(result, .success)
         XCTAssertTrue(manager.isConvolutionActive)
         XCTAssertNil(manager.errorMessage)
     }
 
-    func testBundledPresetActivatesAt44_1kHz() async throws {
-        let (manager, root) = makeManager()
-        defer { try? FileManager.default.removeItem(at: root) }
-        await manager.waitForLibrarySync()
-        let url = bundledURL(named: "NeutralSH1.0.wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let preset = HRIRPreset(
-            id: UUID(), name: "NeutralSH1.0",
-            fileURL: url, channelCount: 14, sampleRate: 48_000
-        )
+    func testBundledPresetActivatesAt48kHz() async throws { await checkBundledActivation(rate: 48_000) }
 
-        let result = await activate(manager: manager, preset: preset, rate: 44_100)
-
-        XCTAssertEqual(result, .success)
-        XCTAssertTrue(manager.isConvolutionActive)
-        XCTAssertNil(manager.errorMessage)
-    }
+    func testBundledPresetActivatesAt44_1kHz() async throws { await checkBundledActivation(rate: 44_100) }
 
     func testFailedConversionKeepsPriorRenderer() async throws {
         let (manager, root) = makeManager()
@@ -305,10 +260,7 @@ final class HRIRResamplingActivationTests: XCTestCase {
         await manager.waitForLibrarySync()
         let url = bundledURL(named: "NeutralSH1.0.wav")
         defer { try? FileManager.default.removeItem(at: url) }
-        let working = HRIRPreset(
-            id: UUID(), name: "NeutralSH1.0",
-            fileURL: url, channelCount: 14, sampleRate: 48_000
-        )
+        let working = HRIRPreset(id: UUID(), name: "NeutralSH1.0", fileURL: url, channelCount: 14, sampleRate: 48_000)
 
         let first = await activate(manager: manager, preset: working, rate: 48_000)
         XCTAssertEqual(first, .success)
@@ -320,9 +272,7 @@ final class HRIRResamplingActivationTests: XCTestCase {
         // must keep the working renderer.
         let failed = await activate(manager: manager, preset: working, rate: 2_000_000)
 
-        guard case .failure = failed else {
-            return XCTFail("expected failure, got \(failed)")
-        }
+        guard case .failure = failed else { return XCTFail("expected failure, got \(failed)") }
         XCTAssertEqual(manager.activePreset?.id, activeID)
         XCTAssertTrue(manager.isConvolutionActive)
         XCTAssertNotNil(manager.errorMessage)
@@ -332,35 +282,18 @@ final class HRIRResamplingActivationTests: XCTestCase {
 @MainActor
 final class WAVLoaderBoundsTests: XCTestCase {
     func testHeaderMatchesFullDecodeFor16BitStereoWithOddFrameCount() throws {
-        // 16-bit PCM file with an odd frame count (1001): data bytes = 4004.
-        // A width-blind reader that assumes 32-bit samples divides by
-        // channelCount * 4 = 8 and rejects the file (remainder 4) or reports
-        // 500 frames. The header reader must use the format block alignment
-        // (4 bytes/frame) and report 1001, matching full decode. Written by
-        // hand so the test does not depend on AVAudioFile integer layouts.
-        let url = try writeRawPCM16Stereo(frames: 1_001)
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        let header = try WAVLoader.headerInfo(from: url)
-        XCTAssertEqual(header.channelCount, 2)
-        XCTAssertEqual(header.frameCount, 1_001)
-
-        let full = try WAVLoader.load(from: url)
-        XCTAssertEqual(full.frameCount, header.frameCount)
-        XCTAssertEqual(full.channelCount, header.channelCount)
+        try checkPCMHeader(bits: 16, frames: 1_001)
     }
 
-    func testHeaderMatchesFullDecodeFor24BitStereo() throws {
-        // 24-bit PCM file: block alignment is 6 bytes/frame. A reader that
-        // assumes 32-bit samples divides by 8 and mis-reports 750 frames for
-        // 1000 real frames (6000 bytes). Written by hand; AVAudioFile has no
-        // 24-bit common format, and its integer layouts hang the test host.
-        let url = try writeRawPCM24Stereo(frames: 1_000)
-        defer { try? FileManager.default.removeItem(at: url) }
+    func testHeaderMatchesFullDecodeFor24BitStereo() throws { try checkPCMHeader(bits: 24, frames: 1_000) }
 
+    private func checkPCMHeader(bits: UInt16, frames: Int) throws {
+        let url = try writeRawPCM(bits: bits, frames: frames)
+        defer { try? FileManager.default.removeItem(at: url) }
         let header = try WAVLoader.headerInfo(from: url)
         let full = try WAVLoader.load(from: url)
-        XCTAssertEqual(header.frameCount, 1_000)
+        XCTAssertEqual(header.channelCount, 2)
+        XCTAssertEqual(header.frameCount, frames)
         XCTAssertEqual(full.frameCount, header.frameCount)
         XCTAssertEqual(full.channelCount, header.channelCount)
     }
@@ -381,18 +314,7 @@ final class WAVLoaderBoundsTests: XCTestCase {
     func testHeaderRejectsMissingDataChunk() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: url) }
-        var bytes = Data("RIFF".utf8)
-        var size = UInt32(36).littleEndian
-        bytes.append(Data(bytes: &size, count: 4))
-        bytes.append(Data("WAVE".utf8))
-        bytes.append(Data("fmt ".utf8))
-        var fmtSize = UInt32(16).littleEndian
-        bytes.append(Data(bytes: &fmtSize, count: 4))
-        var fmt = Data(count: 16)
-        fmt[0] = 3; fmt[2] = 2; fmt[4] = 0x80; fmt[5] = 0xBB; fmt[6] = 0; fmt[7] = 0
-        fmt[12] = 8; fmt[14] = 32
-        bytes.append(fmt)
-        try bytes.write(to: url)
+        try stereoHeader(bits: 32, dataSize: nil).write(to: url)
 
         XCTAssertThrowsError(try WAVLoader.headerInfo(from: url)) { error in
             guard case WAVError.fileReadError = error else {
@@ -418,95 +340,37 @@ final class WAVLoaderBoundsTests: XCTestCase {
     func testSparseOversizedFileFailsWithoutAllocation() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: url) }
-        // Sparse 64 MiB + 1 byte file: header claims 2 Float32 channels at
-        // 48 kHz; only the header is written, so the test allocates nothing
-        // near the advertised frame count.
-        FileManager.default.createFile(atPath: url.path, contents: nil)
+        // Truncation grows a sparse file without allocating all its advertised sample data.
+        let size = WAVLoader.maximumFileSize + 1
+        try stereoHeader(bits: 32, dataSize: size - 44).write(to: url)
         let handle = try FileHandle(forWritingTo: url)
-        var riff = Data("RIFF".utf8)
-        var riffSize = UInt32(WAVLoader.maximumFileSize + 1 - 8).littleEndian
-        riff.append(Data(bytes: &riffSize, count: 4))
-        riff.append(Data("WAVE".utf8))
-        riff.append(Data("fmt ".utf8))
-        var fmtSize = UInt32(16).littleEndian
-        riff.append(Data(bytes: &fmtSize, count: 4))
-        var fmt = Data(count: 16)
-        fmt[0] = 3; fmt[2] = 2
-        fmt[4] = 0x80; fmt[5] = 0xBB; fmt[6] = 0; fmt[7] = 0
-        fmt[12] = 8; fmt[14] = 32
-        riff.append(fmt)
-        riff.append(Data("data".utf8))
-        var dataSize = UInt32(WAVLoader.maximumFileSize + 1 - 44).littleEndian
-        riff.append(Data(bytes: &dataSize, count: 4))
-        try handle.write(contentsOf: riff)
-        try handle.truncate(atOffset: UInt64(WAVLoader.maximumFileSize + 1))
+        try handle.truncate(atOffset: UInt64(size))
         try handle.close()
 
         XCTAssertThrowsError(try WAVLoader.load(from: url)) { error in
-            guard case WAVError.fileTooLarge = error else {
-                return XCTFail("expected fileTooLarge, got \(error)")
-            }
+            guard case WAVError.fileTooLarge = error else { return XCTFail("expected fileTooLarge, got \(error)") }
         }
     }
 
-    private func writeWAV(
-        channels: Int,
-        frames: Int,
-        sampleRate: Double = 48_000,
-        format commonFormat: AVAudioCommonFormat = .pcmFormatFloat32
-    ) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
-        let layout = try XCTUnwrap(AVAudioChannelLayout(
-            layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)
-        ))
-        let format = try XCTUnwrap(AVAudioFormat(
-            commonFormat: commonFormat,
-            sampleRate: sampleRate,
-            interleaved: false,
-            channelLayout: layout
-        ))
-        let file = try AVAudioFile(forWriting: url, settings: format.settings)
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
-        buffer.frameLength = AVAudioFrameCount(frames)
-        if let floatData = buffer.floatChannelData {
-            for channel in 0..<channels {
-                let samples = floatData[channel]
-                for frame in 0..<frames { samples[frame] = frame == 0 ? 0.5 : 0 }
-            }
-        } else if let int16Data = buffer.int16ChannelData {
-            for channel in 0..<channels {
-                let samples = int16Data[channel]
-                for frame in 0..<frames { samples[frame] = frame == 0 ? 16_000 : 0 }
-            }
-        } else if let int32Data = buffer.int32ChannelData {
-            for channel in 0..<channels {
-                let samples = int32Data[channel]
-                for frame in 0..<frames { samples[frame] = frame == 0 ? 1_000_000_000 : 0 }
-            }
-        } else {
-            throw XCTSkip("unsupported test buffer layout")
+    // AVAudioFile may insert metadata chunks. Find the payload rather than assuming a fixed offset.
+    private func payload(_ id: String, in bytes: Data) throws -> Range<Int> {
+        var cursor = 12
+        while cursor + 8 <= bytes.count {
+            let key = bytes[cursor..<(cursor + 4)]
+            let length = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: cursor + 4, as: UInt32.self) }
+            let start = cursor + 8
+            let end = start + Int(UInt32(littleEndian: length))
+            if key.elementsEqual(id.utf8), end <= bytes.count { return start..<end }
+            if key.elementsEqual("data".utf8) { break }
+            cursor = end + end % 2
         }
-        try file.write(from: buffer)
-        return url
+        throw WAVError.fileReadError("Fixture has no complete \(id) chunk")
     }
 
-    /// Inserts a metadata chunk after the fmt chunk, so the data chunk moves
-    /// past small-prefix readers. The file stays valid for full decoding.
     private func insertChunk(id: String, size: Int, into url: URL) throws {
         var bytes = try Data(contentsOf: url)
-        let raw = [UInt8](bytes.prefix(64))
-        var cursor = 12
-        var fmtEnd: Int?
-        while cursor + 8 <= raw.count {
-            let chunkID = String(bytes: raw[cursor..<(cursor + 4)], encoding: .ascii) ?? ""
-            let chunkSize = Int(raw[cursor + 4]) | (Int(raw[cursor + 5]) << 8)
-                | (Int(raw[cursor + 6]) << 16) | (Int(raw[cursor + 7]) << 24)
-            let advance = 8 + chunkSize + (chunkSize % 2)
-            if chunkID == "fmt " { fmtEnd = cursor + advance; break }
-            guard advance > 0 else { break }
-            cursor += advance
-        }
-        let insertAt = try XCTUnwrap(fmtEnd)
+        let end = try payload("fmt ", in: bytes).upperBound
+        let insertAt = end + end % 2
         var chunk = Data(id.utf8)
         var chunkSize = UInt32(size).littleEndian
         chunk.append(Data(bytes: &chunkSize, count: 4))
@@ -518,24 +382,8 @@ final class WAVLoaderBoundsTests: XCTestCase {
         try bytes.write(to: url)
     }
 
-    /// Writes one Float32 sample in place through AVAudioFile's layout.
-    /// The first frame of channel 0 sits at the data-chunk start for the
-    /// non-interleaved Float32 files this helper writes.
     private func overwriteFloatSample(url: URL, channel: Int, frame: Int, value: Float) throws {
-        let bytes = try Data(contentsOf: url)
-        let raw = [UInt8](bytes)
-        var cursor = 12
-        var dataStart: Int?
-        while cursor + 8 <= raw.count {
-            let chunkID = String(bytes: raw[cursor..<(cursor + 4)], encoding: .ascii) ?? ""
-            let chunkSize = Int(raw[cursor + 4]) | (Int(raw[cursor + 5]) << 8)
-                | (Int(raw[cursor + 6]) << 16) | (Int(raw[cursor + 7]) << 24)
-            if chunkID == "data" { dataStart = cursor + 8; break }
-            let advance = 8 + chunkSize + (chunkSize % 2)
-            guard advance > 0 else { break }
-            cursor += advance
-        }
-        let start = try XCTUnwrap(dataStart)
+        let start = try payload("data", in: Data(contentsOf: url)).lowerBound
         let header = try WAVLoader.headerInfo(from: url)
         // AVAudioFile writes non-interleaved Float32 files channel by channel.
         let offset = start + channel * header.frameCount * 4 + frame * 4
@@ -546,84 +394,37 @@ final class WAVLoaderBoundsTests: XCTestCase {
         try handle.write(contentsOf: Data(bytes: &bits, count: 4))
     }
 
-    /// Writes a hand-built 16-bit PCM stereo WAV (interleaved, block
-    /// alignment 4). Avoids AVAudioFile integer layouts, which hang the
-    /// test host (non-interleaved flag ignored, then watchdog kills it).
-    private func writeRawPCM16Stereo(frames: Int, sampleRate: UInt32 = 48_000) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
+    // Malformed Float32 fixtures retain their zero byte rate. Omit the data chunk when testing its absence.
+    private func stereoHeader(bits: UInt16, dataSize: Int?) -> Data {
+        let alignment = 2 * bits / 8
         var bytes = Data("RIFF".utf8)
-        let dataBytes = frames * 2 * 2
-        var riffSize = UInt32(36 + dataBytes).littleEndian
-        bytes.append(Data(bytes: &riffSize, count: 4))
-        bytes.append(Data("WAVE".utf8))
-        bytes.append(Data("fmt ".utf8))
-        var fmtSize = UInt32(16).littleEndian
-        bytes.append(Data(bytes: &fmtSize, count: 4))
-        var fmt = Data(count: 16)
-        fmt[0] = 1 // PCM
-        fmt[2] = 2 // channels
-        fmt[4] = UInt8(sampleRate & 0xFF); fmt[5] = UInt8((sampleRate >> 8) & 0xFF)
-        fmt[6] = UInt8((sampleRate >> 16) & 0xFF); fmt[7] = UInt8((sampleRate >> 24) & 0xFF)
-        let byteRate = sampleRate * 4
-        fmt[8] = UInt8(byteRate & 0xFF); fmt[9] = UInt8((byteRate >> 8) & 0xFF)
-        fmt[10] = UInt8((byteRate >> 16) & 0xFF); fmt[11] = UInt8((byteRate >> 24) & 0xFF)
-        fmt[12] = 4; fmt[13] = 0 // block alignment
-        fmt[14] = 16; fmt[15] = 0 // bits per sample
-        bytes.append(fmt)
-        bytes.append(Data("data".utf8))
-        var dataSize = UInt32(dataBytes).littleEndian
-        bytes.append(Data(bytes: &dataSize, count: 4))
-        var samples = Data(count: dataBytes)
-        samples.withUnsafeMutableBytes { pointer in
-            let words = pointer.bindMemory(to: Int16.self)
-            for frame in 0..<frames {
-                words[frame * 2] = frame == 0 ? 16_000 : 0
-                words[frame * 2 + 1] = 0
-            }
+        func append(_ value: some FixedWidthInteger) {
+            withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
         }
-        bytes.append(samples)
-        try bytes.write(to: url)
-        return url
+        append(UInt32(36 + (dataSize ?? 0)))
+        bytes.append(contentsOf: "WAVEfmt ".utf8)
+        append(UInt32(16))
+        append(UInt16(bits == 32 ? 3 : 1))
+        append(UInt16(2))
+        append(UInt32(48_000))
+        append(bits == 32 ? UInt32(0) : UInt32(48_000) * UInt32(alignment))
+        append(alignment)
+        append(bits)
+        if let dataSize {
+            bytes.append(contentsOf: "data".utf8)
+            append(UInt32(dataSize))
+        }
+        return bytes
     }
 
-    /// Writes a hand-built 24-bit PCM stereo WAV (interleaved, block
-    /// alignment 6).
-    private func writeRawPCM24Stereo(frames: Int, sampleRate: UInt32 = 48_000) throws -> URL {
+    // AVAudioFile can hang on integer layouts. Write interleaved PCM directly.
+    private func writeRawPCM(bits: UInt16, frames: Int) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
-        var bytes = Data("RIFF".utf8)
-        let dataBytes = frames * 2 * 3
-        var riffSize = UInt32(36 + dataBytes).littleEndian
-        bytes.append(Data(bytes: &riffSize, count: 4))
-        bytes.append(Data("WAVE".utf8))
-        bytes.append(Data("fmt ".utf8))
-        var fmtSize = UInt32(16).littleEndian
-        bytes.append(Data(bytes: &fmtSize, count: 4))
-        var fmt = Data(count: 16)
-        fmt[0] = 1 // PCM
-        fmt[2] = 2 // channels
-        fmt[4] = UInt8(sampleRate & 0xFF); fmt[5] = UInt8((sampleRate >> 8) & 0xFF)
-        fmt[6] = UInt8((sampleRate >> 16) & 0xFF); fmt[7] = UInt8((sampleRate >> 24) & 0xFF)
-        let byteRate = sampleRate * 6
-        fmt[8] = UInt8(byteRate & 0xFF); fmt[9] = UInt8((byteRate >> 8) & 0xFF)
-        fmt[10] = UInt8((byteRate >> 16) & 0xFF); fmt[11] = UInt8((byteRate >> 24) & 0xFF)
-        fmt[12] = 6; fmt[13] = 0 // block alignment
-        fmt[14] = 24; fmt[15] = 0 // bits per sample
-        bytes.append(fmt)
-        bytes.append(Data("data".utf8))
-        var dataSize = UInt32(dataBytes).littleEndian
-        bytes.append(Data(bytes: &dataSize, count: 4))
-        var samples = Data(count: dataBytes)
-        samples.withUnsafeMutableBytes { pointer in
-            let raw = pointer.bindMemory(to: UInt8.self)
-            for frame in 0..<frames {
-                // First left sample = 0x400000 (positive quarter scale).
-                let value: UInt32 = frame == 0 ? 0x400000 : 0
-                raw[frame * 6] = UInt8(value & 0xFF)
-                raw[frame * 6 + 1] = UInt8((value >> 8) & 0xFF)
-                raw[frame * 6 + 2] = UInt8((value >> 16) & 0xFF)
-            }
-        }
-        bytes.append(samples)
+        let dataSize = 2 * Int(bits) / 8 * frames
+        var bytes = stereoHeader(bits: bits, dataSize: dataSize)
+        let impulse: [UInt8] = bits == 16 ? [0x80, 0x3e] : [0, 0, 0x40]
+        bytes.append(contentsOf: impulse)
+        bytes.append(Data(count: dataSize - impulse.count))
         try bytes.write(to: url)
         return url
     }
@@ -657,29 +458,10 @@ final class WAVLoaderBoundsTests: XCTestCase {
     func testHeaderReadRejectsExcessChannelsBeforeAllocation() throws {
         let url = try writeWAV(channels: 14, frames: 8)
         defer { try? FileManager.default.removeItem(at: url) }
-        // AVAudioFile writes its own header layout, so corrupt the channel
-        // count field in place and check the bounded reader rejects it. The
-        // field sits at byte 22 in the files this helper writes; find it by
-        // scanning the bounded prefix for the fmt chunk instead of trusting
-        // a fixed offset for foreign files.
-        let prefix = try Data(contentsOf: url).prefix(4 * 1_024)
-        let bytes = [UInt8](prefix)
-        var cursor = 12
-        var fmtOffset: Int?
-        while cursor + 8 <= bytes.count {
-            let id = String(bytes: bytes[cursor..<(cursor + 4)], encoding: .ascii) ?? ""
-            let size = Int(bytes[cursor + 4]) | (Int(bytes[cursor + 5]) << 8)
-                | (Int(bytes[cursor + 6]) << 16) | (Int(bytes[cursor + 7]) << 24)
-            if id == "fmt " { fmtOffset = cursor; break }
-            if id == "data" { break }
-            let advance = 8 + size + (size % 2)
-            guard advance > 0, cursor + advance <= bytes.count else { break }
-            cursor += advance
-        }
-        let fmt = try XCTUnwrap(fmtOffset)
+        let fmt = try payload("fmt ", in: Data(contentsOf: url).prefix(4 * 1_024))
         let handle = try FileHandle(forUpdating: url)
         defer { try? handle.close() }
-        try handle.seek(toOffset: UInt64(fmt + 10))
+        try handle.seek(toOffset: UInt64(fmt.lowerBound + 2))
         var channels: UInt16 = 40
         try handle.write(contentsOf: Data(bytes: &channels, count: 2))
 
@@ -691,14 +473,8 @@ final class WAVLoaderBoundsTests: XCTestCase {
     }
 
     func testHeaderReadCapKeepsBundledPresetsValid() throws {
-        // The bundled presets ship in assets/hrtf. Derive the source-tree root
-        // from this file's path so the check works under xcodebuild.
-        let thisFile = URL(fileURLWithPath: #filePath).standardizedFileURL
-        let root = thisFile
-            .deletingLastPathComponent() // ConvolutionEngineTests.swift
-            .deletingLastPathComponent() // AirwaveTests
         for name in ["NeutralSH1.0", "RoomSH1.0", "StageSH1.0"] {
-            let url = root.appendingPathComponent("assets/hrtf/\(name).wav")
+            let url = try TestResources.hrir(name)
             let header = try WAVLoader.headerInfo(from: url)
             XCTAssertEqual(header.channelCount, 14)
             XCTAssertEqual(header.sampleRate, 48_000)
@@ -709,37 +485,6 @@ final class WAVLoaderBoundsTests: XCTestCase {
 
 @MainActor
 final class HRIRLibraryImportTests: XCTestCase {
-    private func makeManager() -> (HRIRManager, URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let manager = HRIRManager(
-            presetsDirectory: root.appendingPathComponent("hrir"),
-            startWatcher: false,
-            bundledPresetCatalog: BundledPresetCatalog(hrirFiles: [])
-        )
-        return (manager, root)
-    }
-
-    private func writeWAV(to url: URL, channels: Int = 2, frames: Int = 8, gain: Float = 0.5) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let layout = try XCTUnwrap(AVAudioChannelLayout(
-            layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)
-        ))
-        let format = try XCTUnwrap(AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: 48_000,
-            interleaved: false,
-            channelLayout: layout
-        ))
-        let file = try AVAudioFile(forWriting: url, settings: format.settings)
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
-        buffer.frameLength = AVAudioFrameCount(frames)
-        for channel in 0..<channels {
-            let samples = try XCTUnwrap(buffer.floatChannelData)[channel]
-            for frame in 0..<frames { samples[frame] = frame == 0 ? gain : 0 }
-        }
-        try file.write(from: buffer)
-    }
-
     func testAsyncImportPublishesValidPresetAndKeepsArraysOnMain() async throws {
         let (manager, root) = makeManager()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -771,16 +516,10 @@ final class HRIRLibraryImportTests: XCTestCase {
         let oldTicket = await manager.takeImportTicketForTesting()
         let newTicket = await manager.takeImportTicketForTesting()
         let newResult = await manager.importPresetsStagedForTesting(
-            [second],
-            collisionPolicy: .replace,
-            ticketTaker: { newTicket }
-        )
+            [second], collisionPolicy: .replace, ticketTaker: { newTicket })
         XCTAssertEqual(newResult.imported.count, 1)
         let oldResult = await manager.importPresetsStagedForTesting(
-            [first],
-            collisionPolicy: .replace,
-            ticketTaker: { oldTicket }
-        )
+            [first], collisionPolicy: .replace, ticketTaker: { oldTicket })
 
         XCTAssertTrue(oldResult.imported.isEmpty)
         XCTAssertEqual(manager.presets.count, 1)
@@ -804,10 +543,7 @@ final class HRIRLibraryImportTests: XCTestCase {
         XCTAssertEqual(secondOutput.imported.count, 1)
 
         XCTAssertEqual(manager.presets.count, 2)
-        XCTAssertEqual(
-            Set(manager.presets.map { $0.fileURL.lastPathComponent }),
-            ["First.wav", "Second.wav"]
-        )
+        XCTAssertEqual(Set(manager.presets.map { $0.fileURL.lastPathComponent }), ["First.wav", "Second.wav"])
     }
 
     func testFailedReplacementKeepsPriorManagedFile() async throws {
@@ -843,8 +579,7 @@ final class HRIRLibraryImportTests: XCTestCase {
         // no matching renderers, so activation fails; retry with the bundled
         // 14-channel fixture for a working active preset.
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            manager.activatePreset(preset, targetSampleRate: 48_000, inputLayout: .stereo) { _ in
-                continuation.resume()
+            manager.activatePreset(preset, targetSampleRate: 48_000, inputLayout: .stereo) { _ in continuation.resume()
             }
         }
         let activeBeforeStale: HRIRPreset?
@@ -880,11 +615,7 @@ final class HRIRLibraryImportTests: XCTestCase {
         let staleTicket = await manager.takeImportTicketForTesting()
         _ = await manager.takeImportTicketForTesting()
         let stale = await manager.importPresetsStagedForTesting(
-            [source],
-            collisionPolicy: .replace,
-            generation: staleTicket,
-            workerGate: nil
-        )
+            [source], collisionPolicy: .replace, generation: staleTicket, workerGate: nil)
 
         XCTAssertTrue(stale.imported.isEmpty)
         XCTAssertNotNil(manager.presets.first { $0.id == presetID })
@@ -903,12 +634,7 @@ final class HRIRLibraryImportTests: XCTestCase {
         let ticket = await manager.takeImportTicketForTesting()
         let importTask = Task {
             await manager.importPresetsStagedForTesting(
-                [source],
-                collisionPolicy: .replace,
-                generation: ticket,
-                workerGate: { gate.value },
-                onWorkerEntry: {}
-            )
+                [source], collisionPolicy: .replace, generation: ticket, workerGate: { gate.value }, onWorkerEntry: {})
         }
         // Wait until the worker blocks inside validation, then supersede the
         // generation and cancel the request. The stale commit must not run.
@@ -920,9 +646,8 @@ final class HRIRLibraryImportTests: XCTestCase {
 
         XCTAssertTrue(result.imported.isEmpty)
         XCTAssertTrue(manager.presets.isEmpty)
-        let managed = try FileManager.default.contentsOfDirectory(
-            atPath: manager.presetsDirectoryForTesting.path
-        ).filter { $0.hasSuffix(".wav") && !$0.hasPrefix(".") }
+        let managed = try FileManager.default.contentsOfDirectory(atPath: manager.presetsDirectoryForTesting.path)
+            .filter { $0.hasSuffix(".wav") && !$0.hasPrefix(".") }
         XCTAssertTrue(managed.isEmpty)
     }
 }
@@ -960,17 +685,9 @@ final class ConvolutionCharacterizationTests: XCTestCase {
     // MARK: - Helpers
 
     /// Runs the production engine block by block. Updated alongside the engine API.
-    private static func render(
-        input: [Float],
-        leftIR: [Float],
-        rightIR: [Float],
-        blockSize: Int
-    ) -> ([Float], [Float]) {
-        let engine = StereoConvolutionEngine(
-            leftEarHRIR: leftIR,
-            rightEarHRIR: rightIR,
-            blockSize: blockSize
-        )!
+    private static func render(input: [Float], leftIR: [Float], rightIR: [Float], blockSize: Int) -> ([Float], [Float])
+    {
+        let engine = StereoConvolutionEngine(leftEarHRIR: leftIR, rightEarHRIR: rightIR, blockSize: blockSize)!
         var left = [Float](repeating: 0, count: input.count)
         var right = [Float](repeating: 0, count: input.count)
         input.withUnsafeBufferPointer { inputPtr in
@@ -980,8 +697,7 @@ final class ConvolutionCharacterizationTests: XCTestCase {
                         engine.process(
                             input: inputPtr.baseAddress!.advanced(by: block),
                             outputLeft: leftPtr.baseAddress!.advanced(by: block),
-                            outputRight: rightPtr.baseAddress!.advanced(by: block)
-                        )
+                            outputRight: rightPtr.baseAddress!.advanced(by: block))
                     }
                 }
             }
@@ -993,9 +709,7 @@ final class ConvolutionCharacterizationTests: XCTestCase {
         var output = [Float](repeating: 0, count: input.count)
         for n in 0..<input.count {
             var sum: Float = 0
-            for k in 0..<min(impulseResponse.count, n + 1) {
-                sum += impulseResponse[k] * input[n - k]
-            }
+            for k in 0..<min(impulseResponse.count, n + 1) { sum += impulseResponse[k] * input[n - k] }
             output[n] = sum
         }
         return output
@@ -1028,4 +742,25 @@ final class ConvolutionCharacterizationTests: XCTestCase {
             return Float(Int32(truncatingIfNeeded: state >> 32)) / Float(Int32.max)
         }
     }
+}
+
+@discardableResult
+func writeWAV(
+    to url: URL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav"),
+    channels: Int = 2, frames: Int = 8, gain: Float = 0.5
+) throws -> URL {
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let layout = try XCTUnwrap(
+        AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)))
+    let format = try XCTUnwrap(
+        AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, interleaved: false, channelLayout: layout))
+    let file = try AVAudioFile(forWriting: url, settings: format.settings)
+    let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+    buffer.frameLength = AVAudioFrameCount(frames)
+    for channel in 0..<channels {
+        let samples = try XCTUnwrap(buffer.floatChannelData)[channel]
+        for frame in 0..<frames { samples[frame] = frame == 0 ? gain : 0 }
+    }
+    try file.write(from: buffer)
+    return url
 }

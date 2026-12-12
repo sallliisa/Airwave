@@ -142,6 +142,21 @@ final class SpatialAUCompatibilityTests: XCTestCase {
         XCTAssertEqual(other.fullStateForDocument?["AirwaveSpatial.impulseResponse"] as? Data, wav)
     }
 
+    func testImportPreservesAnExistingPresetAfterTrimmingTheFilename() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let unit = try makeUnit(presetStore: NativeUserPresetStore(effect: "Spatial", root: root))
+        let original = try XCTUnwrap(unit.userPresets.first { $0.name == "RoomSH1.0" })
+        let key = "AirwaveSpatial.impulseResponse"
+        let wav = try XCTUnwrap(unit.presetState(for: original)[key] as? Data)
+        let file = root.appending(path: "RoomSH1.0 .wav")
+        try impulseResponse().write(to: file)
+        try unit.importPreset(from: file)
+        XCTAssertEqual(unit.currentPreset?.name, "RoomSH1.0 (2)")
+        XCTAssertEqual(unit.fullStateForDocument?["AirwaveSpatial.presetName"] as? String, "RoomSH1.0 (2)")
+        XCTAssertEqual(try unit.presetState(for: original)[key] as? Data, wav)
+    }
+
     func testBundledPresetsJoinTheLibraryWithoutDuplicatingExistingCopies() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -14,24 +14,18 @@ enum WindowFronting {
             if window.isMiniaturized { window.deminiaturize(nil) }
 
             NSRunningApplication.current.activate(options: [.activateAllWindows])
-            NSApp.activate(ignoringOtherApps: true)
-            window.orderFrontRegardless()
-            window.makeKeyAndOrderFront(nil)
+            window.takeFocus()
 
             Task { @MainActor in
                 await Task.yield()
                 guard window.isVisible else { return }
-                NSApp.activate(ignoringOtherApps: true)
-                window.orderFrontRegardless()
-                window.makeKeyAndOrderFront(nil)
+                window.takeFocus()
             }
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(150))
                 guard window.isVisible else { return }
                 NSRunningApplication.current.activate(options: [.activateAllWindows])
-                NSApp.activate(ignoringOtherApps: true)
-                window.orderFrontRegardless()
-                window.makeKeyAndOrderFront(nil)
+                window.takeFocus()
             }
             return
         }

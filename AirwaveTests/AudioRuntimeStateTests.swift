@@ -22,20 +22,14 @@ final class AudioRuntimeStateTests: XCTestCase {
     }
 
     func testSourceAwareRoutingAllowsDuplicateStereoInterfaceAndRejectsInvalidSavedPair() {
-        let interface = OutputDeviceDescriptor(
-            id: .init(7), uid: "interface", name: "Interface", transport: "USB",
-            channelLabels: [1, 2, 1, 2], outputChannelCount: 4, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        let interface = profileDevice(id: 7, uid: "interface", name: "Interface", transport: "USB", channels: 4,
+                                      channelLabels: [1, 2, 1, 2])
         let runtime = AudioRuntimeState(currentOutput: interface, captureAccess: .verified)
 
         XCTAssertTrue(runtime.isCurrentOutputRoutable)
         XCTAssertTrue(runtime.isSetupHealthy)
 
-        runtime.setHealthIssue(
-            .invalidOutputRouting(reason: "Choose two distinct channels."),
-            for: .routing
-        )
+        runtime.setHealthIssue(.invalidOutputRouting(reason: "Choose two distinct channels."), for: .routing)
         XCTAssertFalse(runtime.isCurrentOutputRoutable)
         XCTAssertFalse(runtime.isSetupHealthy)
     }
@@ -63,11 +57,8 @@ final class AudioRuntimeStateTests: XCTestCase {
         runtime.setHealthIssue(.permissionRequired, for: .permission)
         runtime.setHealthIssue(.equalizerFailed(reason: "latest"), for: .equalizer)
 
-        XCTAssertEqual(runtime.healthIssues, [
-            .permissionRequired,
-            .noUsableOutput,
-            .equalizerFailed(reason: "latest")
-        ])
+        XCTAssertEqual(
+            runtime.healthIssues, [.permissionRequired, .noUsableOutput, .equalizerFailed(reason: "latest")])
         XCTAssertTrue(runtime.hasBlockingHealthIssue)
         XCTAssertFalse(runtime.isSetupHealthy)
 
@@ -79,10 +70,6 @@ final class AudioRuntimeStateTests: XCTestCase {
     }
 
     private func output(channels: Int = 2) -> OutputDeviceDescriptor {
-        OutputDeviceDescriptor(
-            id: .init(1), uid: "built-in", name: "Built-in Output", transport: "Built-in",
-            channelLabels: nil, outputChannelCount: channels, nominalSampleRate: 48_000,
-            isVirtual: false, isAggregate: false
-        )
+        profileDevice(id: 1, uid: "built-in", name: "Built-in Output", transport: "Built-in", channels: channels)
     }
 }

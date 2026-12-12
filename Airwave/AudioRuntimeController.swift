@@ -32,29 +32,16 @@ protocol AudioRuntimeScheduling: AnyObject {
     func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void) -> AudioRuntimeCancellation
 }
 
-protocol AudioRuntimeCancellation: AnyObject { func cancel() }
+nonisolated protocol AudioRuntimeCancellation: AnyObject { func cancel() }
+
+nonisolated extension DispatchWorkItem: AudioRuntimeCancellation {}
 
 @MainActor
 final class DispatchRuntimeScheduler: AudioRuntimeScheduling {
-    private final class Token: AudioRuntimeCancellation {
-        var workItem: DispatchWorkItem?
-        func cancel() { workItem?.cancel(); workItem = nil }
-
-        func fire(_ action: @escaping @MainActor () -> Void) {
-            guard workItem != nil else { return }
-            workItem = nil
-            action()
-        }
-    }
-
     func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void) -> AudioRuntimeCancellation {
-        let token = Token()
-        let item = DispatchWorkItem {
-            MainActor.assumeIsolated { token.fire(action) }
-        }
-        token.workItem = item
+        let item = DispatchWorkItem { MainActor.assumeIsolated { action() } }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-        return token
+        return item
     }
 }
 
@@ -94,7 +81,6 @@ final class AudioRuntimeController {
     private var retryAttempt = 0
     private var generation = 0
     private var effectReadiness = AudioRuntimeEffectReadiness(spatialReady: false, equalizerDefinition: nil)
-    private var preparedEffectKinds: Set<AudioEffectKind>?
     private var captureVerified = false
     private var captureProbeRequested = false
     private var explicitCaptureTest = false
@@ -109,12 +95,9 @@ final class AudioRuntimeController {
     private var hasPreparedDesiredOutput = false
 
     private var hasExplicitOutputRouting: Bool { desiredRouting?.isExplicitAssignment == true }
-    private var needsAudioPipeline: Bool {
-        effectReadiness.hasSelectedEffect || hasExplicitOutputRouting || captureProbeRequested
-    }
-    private var hasRunnableEffects: Bool {
-        preparedEffectKinds.map { !$0.isEmpty } ?? effectReadiness.hasSelectedEffect
-    }
+    private var isRunning: Bool { launched && !sleeping && !terminated }
+    private var requiresRouting: Bool { effectReadiness.hasSelectedEffect || hasExplicitOutputRouting }
+    private var needsAudioPipeline: Bool { requiresRouting || captureProbeRequested }
 
     init(
         state: AudioRuntimeState,
@@ -165,165 +148,74 @@ final class AudioRuntimeController {
     }
 
     func updateReadiness(_ effectReadiness: AudioRuntimeEffectReadiness, invalidation: AudioRuntimeInvalidation) {
-        let changed = self.effectReadiness != effectReadiness
+        guard self.effectReadiness != effectReadiness else { return }
         self.effectReadiness = effectReadiness
-        guard changed else { return }
         if invalidation == .equalizerTarget, let effectGraph, pipeline != nil, captureVerified {
             let result = effectGraph.updateEqualizer(definition: effectReadiness.equalizerDefinition)
             handleLiveEffectUpdate(result)
             return
         }
-        preparedEffectKinds = nil
-        guard stopForInvalidation() else { return }
-        captureProbeRequested = explicitCaptureTest
-            || (!captureVerified && (effectReadiness.hasSelectedEffect || hasExplicitOutputRouting))
-        reconcile()
+        restartAfterInvalidation()
     }
 
     func updateCurrentEqualizer(_ definition: EqualizerDefinition?) {
-        updateReadiness(
-            AudioRuntimeEffectReadiness(
-                spatialReady: effectReadiness.spatialReady,
-                equalizerDefinition: definition,
-                spatialError: effectReadiness.spatialError
-            ),
-            invalidation: .equalizerTarget
-        )
+        updateReadiness(.init(spatialReady: effectReadiness.spatialReady, equalizerDefinition: definition,
+                              spatialError: effectReadiness.spatialError), invalidation: .equalizerTarget)
     }
 
-    /// True when a spatial preset can be swapped without rebuilding the pipeline.
     var canUpdateSpatialLive: Bool {
-        launched && !sleeping && !terminated
-            && pipeline != nil && captureVerified
-            && state.status.isProcessing
+        isRunning && pipeline != nil && captureVerified && state.status.isProcessing
     }
 
-    /// True while a passthrough-hold teardown is scheduled but has not yet
-    /// destroyed the tap/aggregate/IO. During this window no new pipeline may
-    /// start, and a preset re-selected mid-window is routed down the full
-    /// restart path instead of a live update into an already-dying chain.
-    private var isDeferredTeardownPending: Bool {
-        pipeline?.isDeferredTeardownPending ?? false
-    }
+    var isDeferredTeardownPending: Bool { pipeline?.isDeferredTeardownPending == true }
 
-    /// Testable/internal view of a pending passthrough-hold teardown.
-    var isDeferredTeardownPendingForTesting: Bool { isDeferredTeardownPending }
-
-    /// Applies a spatial readiness change without stopping the tap. The renderer
-    /// state was already published to the render thread, which crossfades to it.
-    /// Falls back to the full restart path when the pipeline is not live.
     @discardableResult
     func updateSpatialLive(isReady: Bool) -> Bool {
-        let readiness = AudioRuntimeEffectReadiness(
-            spatialReady: isReady,
-            equalizerDefinition: effectReadiness.equalizerDefinition
-        )
-        let isPipelineLive = canUpdateSpatialLive
-        if readiness != effectReadiness,
-           !readiness.hasSelectedEffect,
-           hasExplicitOutputRouting {
-            effectReadiness = readiness
-            preparedEffectKinds = []
-            captureProbeRequested = false
-            state.setHealthIssue(nil, for: .spatial)
-            state.setHealthIssue(nil, for: .pipeline)
-            if isPipelineLive {
-                state.publish(.routing, output: state.currentOutput, captureAccess: .verified)
-                scheduleStabilityReset(for: generation)
-                return true
-            }
+        let next = AudioRuntimeEffectReadiness(spatialReady: isReady, equalizerDefinition: effectReadiness.equalizerDefinition)
+        let live = canUpdateSpatialLive
+        let changed = next != effectReadiness
+        guard changed || (live && next.hasSelectedEffect) else { return false }
+        effectReadiness = next
+        let routingOnly = !next.hasSelectedEffect && hasExplicitOutputRouting
+        if routingOnly { captureProbeRequested = false }
+        guard routingOnly || (live && next.hasSelectedEffect) else {
+            stopAndPublishInactive()
+            return false
+        }
+        state.setHealthIssue(nil, for: .spatial)
+        state.setHealthIssue(nil, for: .pipeline)
+        guard live else {
             guard stopForInvalidation() else { return false }
             captureProbeRequested = !captureVerified
             reconcile()
             return false
         }
-        guard canUpdateSpatialLive, readiness.hasSelectedEffect else {
-            AirwaveLog.audio.info(
-                "updateSpatialLive refused (isReady \(isReady, privacy: .public), pipelineLive \(isPipelineLive, privacy: .public), effectRemains \(readiness.hasSelectedEffect, privacy: .public))."
-            )
-            // HRIR→None with no equalizer remaining: adopt the emptied
-            // readiness, publish the empty-renderer state (the renderer
-            // crossfades to passthrough — already implemented) and keep the
-            // tap running past the fade via the hold window, so destroying
-            // the tap can never unmute native audio into program audio.
-            guard readiness != effectReadiness else { return false }
-            effectReadiness = readiness
-            preparedEffectKinds = nil
-            let stopped = stopForInvalidation(allowingPassthroughHold: true)
-            if stopped {
-                captureProbeRequested = false
-                state.publish(.inactive, output: state.currentOutput)
-            }
-            return false
-        }
-        effectReadiness = readiness
-        preparedEffectKinds = nil
-        state.setHealthIssue(nil, for: .spatial)
-        state.setHealthIssue(nil, for: .pipeline)
-        AirwaveLog.audio.info(
-            "updateSpatialLive accepted (isReady \(isReady, privacy: .public))."
-        )
-        state.publish(
-            .processing,
-            output: state.currentOutput,
-            warning: state.warningMessage,
-            captureAccess: .verified
-        )
+        state.publish(routingOnly ? .routing : .processing, output: state.currentOutput,
+                      warning: routingOnly ? nil : state.warningMessage, captureAccess: .verified)
         scheduleStabilityReset(for: generation)
         return true
     }
 
+    private func stopAndPublishInactive() {
+        guard stopForInvalidation(.fadeToPassthrough) else { return }
+        captureProbeRequested = false
+        state.publish(.inactive, output: state.currentOutput)
+    }
+
     func reprepareCurrentOutput() {
-        guard launched, !sleeping, !terminated else { return }
-        // A re-select inside the passthrough-hold window ends the hold
-        // early: cancel the in-flight preparation WITHOUT deactivating the
-        // freshly re-selected HRIR state (cancelPreparation nils it), reclaim
-        // the pending teardown, then stop the same object synchronously. The
-        // I/O loop was already stopped before the hold, so reclaiming never
-        // resumes program audio; the teardown's late-firing block becomes a
-        // no-op. Without this the restart refuses its stop behind the fade
-        // window and parks in passthrough until the hold elapses. The
-        // reclaimed handles stay registered (native audio stays muted) until
-        // the synchronous post-reclaim stop below destroys them.
-        if let pipeline, pipeline.isDeferredTeardownPending {
-            Logger.log("[AudioRuntime] Reclaiming pending passthrough-hold teardown for restart (\(ObjectIdentifier(pipeline)))")
-            AirwaveLog.audioRuntime.info("Reclaiming pending passthrough-hold teardown for restart.")
-            generation += 1
-            hasPreparedDesiredOutput = false
-            retryToken?.cancel(); retryToken = nil
-            stabilityToken?.cancel(); stabilityToken = nil
-            pipeline.reclaimPendingTeardown()
-            do {
-                try pipeline.stop()
-                self.pipeline = nil
-                state.setHealthIssue(nil, for: .recovery)
-            } catch {
-                scheduleCleanupRetry(error)
-                return
-            }
-            captureProbeRequested = explicitCaptureTest
-                || ((effectReadiness.hasSelectedEffect || hasExplicitOutputRouting) && !captureVerified)
-            reconcile()
-            return
-        }
-        guard stopForInvalidation() else { return }
-        hasPreparedDesiredOutput = false
-        // Rebuilding the effect graph does not revoke capture capability. Keep
-        // verified state so HRIR swaps restart processing directly instead of
-        // waiting for another unrelated passive signal.
-        captureProbeRequested = explicitCaptureTest
-            || ((effectReadiness.hasSelectedEffect || hasExplicitOutputRouting) && !captureVerified)
+        guard isRunning else { return }
+        restartAfterInvalidation(.reclaim)
+    }
+
+    private func restartAfterInvalidation(_ mode: StopMode = .immediate) {
+        guard stopForInvalidation(mode) else { return }
+        captureProbeRequested = explicitCaptureTest || (!captureVerified && requiresRouting)
         reconcile()
     }
 
     func presetDidChange(isReady: Bool) {
-        updateReadiness(
-            AudioRuntimeEffectReadiness(
-                spatialReady: isReady,
-                equalizerDefinition: effectReadiness.equalizerDefinition
-            ),
-            invalidation: .spatial
-        )
+        updateReadiness(.init(spatialReady: isReady, equalizerDefinition: effectReadiness.equalizerDefinition),
+                        invalidation: .spatial)
     }
 
     func presetActivationFailed(_ message: String) {
@@ -337,7 +229,6 @@ final class AudioRuntimeController {
         state.setHealthIssue(.spatialPresetFailed(reason: message), for: .spatial)
 
         guard retainsRouting else {
-            preparedEffectKinds = nil
             guard stopForInvalidation() else { return }
             state.publish(.nativePassthrough(reason: message), output: state.currentOutput)
             return
@@ -356,7 +247,6 @@ final class AudioRuntimeController {
             if let effectGraph {
                 handleLiveEffectUpdate(effectGraph.updateEqualizer(definition: equalizerDefinition))
             } else {
-                preparedEffectKinds = []
                 state.setHealthIssue(nil, for: .pipeline)
                 state.publish(.routing, output: state.currentOutput, captureAccess: .verified)
             }
@@ -372,13 +262,13 @@ final class AudioRuntimeController {
         retryAttempt = 0
         retryToken?.cancel()
         retryToken = nil
-        captureProbeRequested = explicitCaptureTest || effectReadiness.hasSelectedEffect || hasExplicitOutputRouting
+        captureProbeRequested = explicitCaptureTest || requiresRouting
         if captureProbeRequested { state.setCaptureAccess(.checking) }
         reconcile()
     }
 
     func requestSystemAudioAccess() {
-        guard launched, !sleeping, !terminated, !explicitCaptureTest else { return }
+        guard isRunning, !explicitCaptureTest else { return }
         guard stopForInvalidation() else { return }
         // Explicit tests always start from a fresh capture verification. Do
         // not let a previous processing session bypass the probe.
@@ -401,6 +291,10 @@ final class AudioRuntimeController {
     func applicationWillResignActive() {
         appIsActive = false
         replayedAfterActivation = false
+        stopProbe()
+    }
+
+    private func stopProbe() {
         stimulusToken?.cancel()
         stimulusToken = nil
         verificationTimeoutToken?.cancel()
@@ -430,7 +324,7 @@ final class AudioRuntimeController {
         guard !terminated else { return }
         sleeping = false
         captureVerified = false
-        captureProbeRequested = effectReadiness.hasSelectedEffect || hasExplicitOutputRouting
+        captureProbeRequested = requiresRouting
         state.setCaptureAccess(.unverified)
         reconcile()
     }
@@ -439,7 +333,6 @@ final class AudioRuntimeController {
         terminated = true
         outputLossToken?.cancel()
         outputLossToken = nil
-        stimulusPlayer.stop()
         platform.stopObservingDefaultOutput()
         _ = stopForInvalidation()
         desiredRouting = nil
@@ -448,19 +341,13 @@ final class AudioRuntimeController {
     }
 
     private func defaultOutputChanged(_ output: OutputDeviceDescriptor?) {
-        guard launched, !sleeping, !terminated else { return }
+        guard isRunning else { return }
         outputLossToken?.cancel()
         outputLossToken = nil
-        // Plan 039 Step 1: same-identity events still reprepare when the
-        // processing format changed (rate, width, stream count, layout).
-        // Pure identity duplicates with an unchanged format and a live
-        // processing pipeline return early; everything else flows through
-        // the existing invalidation path so a changed format cannot leave
-        // old filters attached to a new rate.
+        // Same-device notifications still invalidate a changed format.
         if let output, let current = state.currentOutput, output.id == current.id,
            !output.hasProcessingFormatChange(from: current),
            pipeline != nil, state.status.isProcessing { return }
-        if let output, output == state.currentOutput, pipeline != nil, state.status.isProcessing { return }
         desiredOutput = output
         desiredRouting = nil
         state.setCurrentRouting(nil)
@@ -491,13 +378,9 @@ final class AudioRuntimeController {
     }
 
     private func reconcile() {
-        guard launched, !sleeping, !terminated else { return }
+        guard isRunning else { return }
         if let desiredOutput, hasPreparedDesiredOutput {
-            guard needsAudioPipeline, let routing = desiredRouting else {
-                publishInactive(output: desiredOutput)
-                return
-            }
-            start(on: routing)
+            startIfNeeded(on: desiredOutput)
             return
         }
         guard profilePreparer != nil || effectReadiness.hasSelectedEffect || captureProbeRequested else {
@@ -519,11 +402,7 @@ final class AudioRuntimeController {
         hasPreparedDesiredOutput = false
         guard let profilePreparer else {
             hasPreparedDesiredOutput = true
-            guard needsAudioPipeline else {
-                publishInactive(output: output)
-                return
-            }
-            start(on: routing)
+            startIfNeeded(on: output)
             return
         }
         let preparationGeneration = generation
@@ -539,18 +418,21 @@ final class AudioRuntimeController {
                 for: .spatial
             )
             self.hasPreparedDesiredOutput = true
-            self.preparedEffectKinds = nil
             if !self.captureVerified {
                 self.captureProbeRequested = self.explicitCaptureTest
                     || readiness.hasSelectedEffect
                     || routing.isExplicitAssignment
             }
-            guard self.needsAudioPipeline else {
-                self.publishInactive(output: output)
-                return
-            }
-            self.start(on: routing)
+            self.startIfNeeded(on: output)
         }
+    }
+
+    private func startIfNeeded(on output: OutputDeviceDescriptor) {
+        guard needsAudioPipeline, let routing = desiredRouting else {
+            publishInactive(output: output)
+            return
+        }
+        start(on: routing)
     }
 
     private func publishInactive(output: OutputDeviceDescriptor) {
@@ -572,45 +454,31 @@ final class AudioRuntimeController {
         // stopping fails, retain the old pipeline and leave its graph untouched.
         guard stopLivePipeline() else { return }
 
-        let preparation: AudioEffectPreparationResult?
-        if let effectGraph {
-            let result = effectGraph.prepare(for: routing, equalizerDefinition: effectReadiness.equalizerDefinition)
-            preparedEffectKinds = result.runnableEffects
-            publishEqualizerIssue(result.equalizerWarning)
-            guard purpose != .processing || !result.noEffectCanRun || routing.isExplicitAssignment else {
-                state.publish(.nativePassthrough(reason: result.equalizerWarning?.errorDescription ?? "No compatible audio effect is available for this output."), output: output)
+        let preparation = effectGraph?.prepare(for: routing, equalizerDefinition: effectReadiness.equalizerDefinition)
+        let warning = preparation?.equalizerWarning?.errorDescription
+        if let preparation {
+            publishEqualizerIssue(preparation.equalizerWarning)
+            if purpose == .processing, preparation.noEffectCanRun, !routing.isExplicitAssignment {
+                let reason = warning ?? "No compatible audio effect is available for this output."
+                state.publish(.nativePassthrough(reason: reason), output: output)
                 return
             }
-            preparation = result
-        } else {
-            preparedEffectKinds = nil
-            preparation = nil
         }
+        let hasRunnableEffects = preparation.map { !$0.noEffectCanRun } ?? effectReadiness.hasSelectedEffect
 
         let currentGeneration = generation
         let candidate = pipelineFactory()
         let candidateIdentity = ObjectIdentifier(candidate)
         pipeline = candidate
-        let captureAccess: AudioRuntimeState.CaptureAccess?
-        switch purpose {
-        case .verification:
-            captureAccess = explicitCaptureTest ? .checking : .unverified
-        case .processing:
-            captureAccess = nil
-        }
-        state.publish(.starting, output: output, warning: preparation?.equalizerWarning?.errorDescription, captureAccess: captureAccess)
+        let captureAccess: AudioRuntimeState.CaptureAccess? = purpose == .processing
+            ? nil : (explicitCaptureTest ? .checking : .unverified)
+        state.publish(.starting, output: output, warning: warning, captureAccess: captureAccess)
         do {
             try candidate.start(on: routing, purpose: purpose) { [weak self] event in
                 guard let self else { return }
-                let work = { @MainActor in
-                    self.handleCaptureVerification(
-                        event,
-                        purpose: purpose,
-                        generation: currentGeneration,
-                        pipelineIdentity: candidateIdentity,
-                        routing: routing,
-                        warning: preparation?.equalizerWarning?.errorDescription
-                    )
+                let work: @MainActor @Sendable () -> Void = {
+                    self.handleCaptureVerification(event, purpose: purpose, generation: currentGeneration,
+                                                   pipelineIdentity: candidateIdentity, routing: routing)
                 }
                 if Thread.isMainThread { MainActor.assumeIsolated { work() } }
                 else { DispatchQueue.main.async(execute: work) }
@@ -625,7 +493,7 @@ final class AudioRuntimeController {
                 state.publish(
                     hasRunnableEffects ? .processing : .routing,
                     output: output,
-                    warning: preparation?.equalizerWarning?.errorDescription,
+                    warning: warning,
                     captureAccess: .verified
                 )
                 scheduleStabilityReset(for: currentGeneration)
@@ -668,15 +536,13 @@ final class AudioRuntimeController {
         verificationTimeoutToken = scheduler.schedule(after: Self.captureVerificationTimeout) { [weak self] in
             guard let self, currentGeneration == self.generation, !self.captureVerified else { return }
             guard self.appIsActive else { return }
-            self.stimulusPlayer.stop()
             self.captureProbeRequested = false
             self.explicitCaptureTest = false
             _ = self.stopForInvalidation()
-            self.state.setHealthIssue(
-                .captureTestFailed(reason: "Capture test timed out. Retry the test sound."),
-                for: .capture
-            )
-            self.state.publish(.nativePassthrough(reason: "Capture test timed out. Retry the test sound."), output: self.state.currentOutput, captureAccess: .failed(reason: "Capture test timed out. Retry the test sound."))
+            let reason = "Capture test timed out. Retry the test sound."
+            self.state.setHealthIssue(.captureTestFailed(reason: reason), for: .capture)
+            self.state.publish(.nativePassthrough(reason: reason), output: self.state.currentOutput,
+                               captureAccess: .failed(reason: reason))
         }
     }
 
@@ -685,8 +551,7 @@ final class AudioRuntimeController {
         purpose: AudioPipelinePurpose,
         generation eventGeneration: Int,
         pipelineIdentity eventPipelineIdentity: ObjectIdentifier,
-        routing: ResolvedOutputRouting,
-        warning: String?
+        routing: ResolvedOutputRouting
     ) {
         guard eventGeneration == generation,
               desiredRouting == routing,
@@ -699,16 +564,11 @@ final class AudioRuntimeController {
             captureVerified = true
             captureProbeRequested = false
             explicitCaptureTest = false
-            stimulusToken?.cancel(); stimulusToken = nil
-            verificationTimeoutToken?.cancel(); verificationTimeoutToken = nil
-            stimulusPlayer.stop()
-            // Fatal-in-order: if the probe pipeline cannot be released, no new
-            // pipeline may be built while its tap/aggregate/IO still exist.
+            stopProbe()
             guard stopLivePipeline() else {
                 handleFailure(AudioRuntimeError.cleanupFailed("Stop verification pipeline"), output: output)
                 return
             }
-            pipeline = nil
             clearCaptureAndPipelineIssuesAfterSuccess()
             state.setCaptureAccess(.verified)
             if needsAudioPipeline { start(on: routing) }
@@ -730,9 +590,6 @@ final class AudioRuntimeController {
         shouldScheduleRetry: Bool = false
     ) {
         let wasExplicitCaptureTest = explicitCaptureTest
-        stimulusPlayer.stop()
-        verificationTimeoutToken?.cancel(); verificationTimeoutToken = nil
-        stimulusToken?.cancel(); stimulusToken = nil
         let didStop = stopForInvalidation()
         if case AudioRuntimeError.permissionDenied = error {
             captureVerified = false
@@ -795,128 +652,80 @@ final class AudioRuntimeController {
         }
     }
 
-    /// True when the pending readiness leaves no effect running at all
-    /// (spatial cleared and no equalizer remains) — the plan-021 trigger for
-    /// deferring tap teardown past the passthrough fade.
-    private var noEffectRemainsAfterUpdate: Bool {
-        !effectReadiness.spatialReady && effectReadiness.equalizerDefinition == nil
+    private enum StopMode { case immediate, fadeToPassthrough, reclaim }
+
+    private func stopForInvalidation(_ mode: StopMode = .immediate) -> Bool {
+        generation += 1
+        // Cancelling profile preparation would also deactivate a freshly reselected HRIR.
+        if mode == .reclaim, pipeline?.isDeferredTeardownPending == true {
+            pipeline?.reclaimPendingTeardown()
+        } else {
+            stopProbe()
+            profilePreparer?.cancelPreparation()
+        }
+        hasPreparedDesiredOutput = false
+        retryToken?.cancel()
+        retryToken = nil
+        stabilityToken?.cancel()
+        stabilityToken = nil
+        return stopLivePipeline(hold: mode == .fadeToPassthrough && !requiresRouting)
     }
 
-    /// Stops the live pipeline for an invalidation. With `allowingPassthroughHold`
-    /// set and no effect remaining, the final teardown is deferred by a short
-    /// hold window (see `AudioPipeline.stop(holdingPassthroughFade:onTeardownComplete:)`)
-    /// so destroying the tap can never unmute native audio into program audio.
-    /// Until the deferred destruction completes, the pipeline object stays
-    /// owned and no replacement may be created.
-    private func stopForInvalidation(allowingPassthroughHold: Bool = false) -> Bool {
-        generation += 1
-        verificationTimeoutToken?.cancel(); verificationTimeoutToken = nil
-        stimulusToken?.cancel(); stimulusToken = nil
-        stimulusPlayer.stop()
-        profilePreparer?.cancelPreparation()
-        // Profile cancellation deactivates HRIR state. Any subsequent start
-        // must run profile preparation again before creating a processing tap.
-        hasPreparedDesiredOutput = false
-        retryToken?.cancel(); retryToken = nil
-        stabilityToken?.cancel(); stabilityToken = nil
+    // Only a successful stop releases ownership. A retry must finish the same chain.
+    private func stopLivePipeline(hold: Bool = false) -> Bool {
         guard let pipeline else { return true }
         do {
-            if allowingPassthroughHold, noEffectRemainsAfterUpdate, !hasExplicitOutputRouting {
+            if hold {
                 try pipeline.stop(holdingPassthroughFade: true) { [weak self] error in
-                    guard let self else { return }
                     MainActor.assumeIsolated {
-                        self.finishDeferredTeardown(of: pipeline, error: error)
+                        guard let self, self.pipeline === pipeline else { return }
+                        if let error { self.scheduleCleanupRetry(error) }
+                        else { self.releasePipeline() }
                     }
                 }
-                Logger.log("[AudioRuntime] Passthrough-hold teardown armed for \(ObjectIdentifier(pipeline))")
-                AirwaveLog.audioRuntime.info(
-                    "Passthrough-hold teardown armed for pipeline \(String(describing: ObjectIdentifier(pipeline)))."
-                )
-                return true
+            } else {
+                try pipeline.stop()
+                releasePipeline()
             }
-            try pipeline.stop()
-            self.pipeline = nil
-            state.setHealthIssue(nil, for: .recovery)
             return true
-        }
-        catch { scheduleCleanupRetry(error); return false }
-    }
-
-    /// Completes a passthrough-hold teardown: releases the reference on
-    /// success, or schedules a cleanup retry against THE SAME pipeline object
-    /// on failure. Exclusive ownership is preserved throughout — no candidate
-    /// pipeline is created while any handle of this object is still registered.
-    private func finishDeferredTeardown(of finished: AudioPipelineControlling, error: Error?) {
-        if let current = pipeline, ObjectIdentifier(current) != ObjectIdentifier(finished) {
-            // A different object owns the slot now; nothing to finalize.
-            return
-        }
-        guard error == nil else {
-            scheduleCleanupRetry(error!)
-            return
-        }
-        pipeline = nil
-        state.setHealthIssue(nil, for: .recovery)
-        Logger.log("[AudioRuntime] Deferred teardown released pipeline \(ObjectIdentifier(finished))")
-        AirwaveLog.audioRuntime.info("Deferred passthrough teardown completed.")
-    }
-
-    /// Stops the live pipeline without dropping it on failure. Pipeline
-    /// ownership is exclusive: while any tap/aggregate/IO resources remain
-    /// alive, no candidate pipeline may be created, so a failed stop is fatal
-    /// in order and recovery goes through `scheduleCleanupRetry`, which keeps
-    /// retrying this same object.
-    @discardableResult
-    private func stopLivePipeline() -> Bool {
-        guard let pipeline else { return true }
-        do {
-            try pipeline.stop()
-            self.pipeline = nil
-            state.setHealthIssue(nil, for: .recovery)
-            Logger.log("[AudioRuntime] Released live pipeline \(ObjectIdentifier(pipeline))")
-            return true
-        }
-        catch {
+        } catch {
             scheduleCleanupRetry(error)
             return false
         }
     }
 
+    private func releasePipeline() {
+        pipeline = nil
+        state.setHealthIssue(nil, for: .recovery)
+    }
+
     private func scheduleRetry(reason: String, output: OutputDeviceDescriptor?) {
-        guard retryToken == nil, needsAudioPipeline, !sleeping, !terminated else { return }
-        let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
-        retryAttempt += 1
-        let retryGeneration = generation
-        state.publish(.recovering(reason: "\(reason) Retrying in \(Int(delay))s."), output: output)
-        retryToken = scheduler.schedule(after: delay) { [weak self] in
-            guard let self, self.generation == retryGeneration else { return }
-            self.retryToken = nil
-            self.captureProbeRequested = true
-            self.reconcile()
-        }
+        guard needsAudioPipeline, !sleeping, !terminated else { return }
+        scheduleRecovery(reason: reason, output: output, cleanup: false)
     }
 
     private func scheduleCleanupRetry(_ error: Error) {
+        AirwaveLog.audio.error("Audio teardown failed: \(String(describing: error), privacy: .public)")
+        scheduleRecovery(reason: "Releasing audio resources.", output: desiredOutput, cleanup: true)
+    }
+
+    private func scheduleRecovery(reason: String, output: OutputDeviceDescriptor?, cleanup: Bool) {
         guard retryToken == nil else { return }
         let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
         retryAttempt += 1
         let retryGeneration = generation
-        let reason = "Releasing audio resources. Retrying in \(Int(delay))s."
-        state.setHealthIssue(.resourceRecovery(reason: reason), for: .recovery)
-        state.publish(.recovering(reason: reason), output: desiredOutput)
-        AirwaveLog.audio.info(
-            "Cleanup retry scheduled in \(delay)s (generation \(retryGeneration)): \(reason, privacy: .public)"
-        )
+        let message = "\(reason) Retrying in \(Int(delay))s."
+        if cleanup { state.setHealthIssue(.resourceRecovery(reason: message), for: .recovery) }
+        state.publish(.recovering(reason: message), output: output)
         retryToken = scheduler.schedule(after: delay) { [weak self] in
             guard let self, self.generation == retryGeneration else { return }
             self.retryToken = nil
-            guard self.stopForInvalidation() else { return }
-            if (self.effectReadiness.hasSelectedEffect || self.hasExplicitOutputRouting) && !self.explicitCaptureTest {
+            if cleanup {
+                guard self.stopForInvalidation() else { return }
+                if self.requiresRouting && !self.explicitCaptureTest { self.captureProbeRequested = true }
+            } else {
                 self.captureProbeRequested = true
             }
-            AirwaveLog.audio.info(
-                "Cleanup retry fired (generation \(retryGeneration)); reconciling."
-            )
             self.reconcile()
         }
     }
@@ -925,12 +734,12 @@ final class AudioRuntimeController {
         stabilityToken?.cancel()
         stabilityToken = scheduler.schedule(after: 30) { [weak self] in
             guard let self, self.generation == currentGeneration, self.state.status.isProcessing else { return }
-            self.retryAttempt = 0; self.stabilityToken = nil
+            self.retryAttempt = 0
+            self.stabilityToken = nil
         }
     }
 
     private func handleLiveEffectUpdate(_ result: AudioEffectPreparationResult) {
-        preparedEffectKinds = result.runnableEffects
         publishEqualizerIssue(result.equalizerWarning)
         if result.noEffectCanRun, !effectReadiness.spatialReady {
             if hasExplicitOutputRouting {
@@ -939,10 +748,7 @@ final class AudioRuntimeController {
                 scheduleStabilityReset(for: generation)
                 return
             }
-            if stopForInvalidation(allowingPassthroughHold: true) {
-                captureProbeRequested = false
-                state.publish(.inactive, output: state.currentOutput)
-            }
+            stopAndPublishInactive()
             return
         }
         state.setHealthIssue(nil, for: .pipeline)

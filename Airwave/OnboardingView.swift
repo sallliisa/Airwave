@@ -1,83 +1,31 @@
 import SwiftUI
 
-enum OnboardingNavigationDirection {
-    case forward
-    case backward
-}
-
 struct OnboardingView: View {
     @ObservedObject var viewModel: OnboardingViewModel
-    @Binding var navigationDirection: OnboardingNavigationDirection
     var canReturnToSettings = false
-    var onComplete: () -> Void = {}
     var onReturnToSettings: () -> Void = {}
     var onOpenEqualizerSettings: () -> Void = {}
     @ObservedObject private var runtime = AudioRuntimeState.shared
-    @ObservedObject private var hrirManager = HRIRManager.shared
     @ObservedObject private var profiles = DeviceProfileManager.shared
-    @ObservedObject private var launchAtLogin = LaunchAtLoginManager.shared
-    @ObservedObject private var menuVisibility = MenuBarVisibilityManager.shared
-    @EnvironmentObject private var menuViewModel: MenuBarViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         ZStack {
-            AirwavePalette.canvas.ignoresSafeArea()
-            content
+            AirwavePageLayout(mode: .compact, page: viewModel.currentStep) {
+                stepHeader
+                stepBody
+            }
             AirwaveScrollEdgeFades()
         }
-        .overlay(alignment: .bottom) {
-            footer
-                .padding(.horizontal, 24)
-                .padding(.bottom, 24)
-        }
-        .frame(
-            width: SettingsWindowPresenter.contentSize.width,
-            height: SettingsWindowPresenter.contentSize.height
-        )
-        .preferredColorScheme(.dark)
+        .overlay(alignment: .bottom) { footer.padding(.horizontal, 24).padding(.bottom, 24) }
     }
 
-    private var content: some View {
-        AirwavePageLayout(mode: .compact) {
-            ZStack(alignment: .topLeading) {
-                VStack(alignment: .leading, spacing: AirwaveLayout.pageHeaderContentMinimumSpacing) {
-                    stepHeader
-                    stepBody
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .id(viewModel.currentStep)
-                .transition(pageTransition)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-    }
-
-    private var currentPageNumber: Int { viewModel.currentStep.pageNumber }
-
-    private var pageTransition: AnyTransition {
-        reduceMotion ? .opacity : .airwaveBlurScaleReveal
-    }
-
-    private var pageAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.16) : AirwaveMotion.pageTransition
-    }
+    private var pageAnimation: Animation { AirwaveMotion.onboarding(reduceMotion) }
 
     private func navigate(to step: OnboardingStepV2) {
         guard step != viewModel.currentStep else { return }
-        navigationDirection = step.index > viewModel.currentStep.index ? .forward : .backward
         withAnimation(pageAnimation) { viewModel.selectStep(step) }
     }
-
-    private func navigateForward() {
-        navigationDirection = .forward
-        withAnimation(pageAnimation) { viewModel.advance() }
-    }
-
-    private func navigateBackward() {
-        navigationDirection = .backward
-        withAnimation(pageAnimation) { viewModel.goBack() }
-    }
-
 
     private var stepHeader: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -98,17 +46,9 @@ struct OnboardingView: View {
         case .liveHealth:
             runtime.hasBlockingHealthIssue
                 ? "Health & Troubleshooting"
-                : (isRuntimeReady ? "All is set. Airwave is now set up." : "Finish setup to use Airwave.")
-        default: "Step \(currentPageNumber - 1) of 2"
+                : (runtime.isSetupHealthy ? "All is set. Airwave is now set up." : "Finish setup to use Airwave.")
+        default: "Step \(viewModel.currentStep.pageNumber - 1) of 2"
         }
-    }
-
-    private var canComplete: Bool {
-        viewModel.canComplete(allowingUnknownCapture: canReturnToSettings)
-    }
-
-    private var isRuntimeReady: Bool {
-        runtime.isSetupHealthy
     }
 
     @ViewBuilder
@@ -205,7 +145,7 @@ struct OnboardingView: View {
         }
         .padding(AirwaveLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AirwavePalette.raised, in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
+        .airwaveCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Capture troubleshooting suggestions")
     }
@@ -216,19 +156,10 @@ struct OnboardingView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
 
-            AirwaveHRIRPicker(
-                manager: hrirManager,
-                selectedID: profiles.currentProfile?.hrirPresetID,
-                onSelect: menuViewModel.selectPreset,
-                onDelete: { preset in
-                    if profiles.currentProfile?.hrirPresetID == preset.id {
-                        menuViewModel.selectPreset(nil)
-                    }
-                }
-            )
+            AirwaveHRIRPicker(target: .current)
             .frame(height: 260, alignment: .top)
             .disabled(profiles.currentDeviceUID == nil)
-            .background(AirwavePalette.raised, in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
+            .airwaveCard()
         }
     }
 
@@ -237,10 +168,10 @@ struct OnboardingView: View {
         return VStack(alignment: .leading, spacing: AirwaveLayout.sectionSpacing) {
             if runtime.healthIssues.isEmpty {
                 statusCard(
-                    icon: isRuntimeReady
+                    icon: runtime.isSetupHealthy
                         ? "checkmark.seal.fill"
                         : (presentation.isAttention ? "exclamationmark.triangle.fill" : "info.circle.fill"),
-                    color: isRuntimeReady ? .green : (presentation.isAttention ? .orange : .secondary),
+                    color: runtime.isSetupHealthy ? .green : (presentation.isAttention ? .orange : .secondary),
                     title: presentation.title,
                     detail: presentation.detail
                 )
@@ -267,12 +198,7 @@ struct OnboardingView: View {
                     subtitle: "Choose whether Airwave starts automatically."
                 )
 
-                VStack(spacing: 0) {
-                    applicationToggleRow(icon: "play.circle.fill", title: "Launch at Login", subtitle: "Start Airwave automatically when you log in", isOn: $launchAtLogin.isEnabled)
-                    Divider().padding(.leading, 42)
-                    applicationToggleRow(icon: "menubar.rectangle", title: "Show in Menu Bar", subtitle: "Keep Airwave available from the macOS menu bar.", isOn: menuVisibility.visibilityBinding)
-                }
-                .background(AirwavePalette.raised, in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
+                AirwavePreferences(onboarding: true).airwaveCard()
             }
         }
     }
@@ -292,7 +218,7 @@ struct OnboardingView: View {
         }
         .padding(AirwaveLayout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
+        .airwaveCard(.orange.opacity(0.09))
     }
 
     private func suggestionRow(_ suggestion: String) -> some View {
@@ -312,18 +238,6 @@ struct OnboardingView: View {
         case .openEqualizer: onOpenEqualizerSettings()
         }
     }
-
-    private func applicationToggleRow(
-        icon: String,
-        title: String,
-        subtitle: String,
-        isOn: Binding<Bool>
-    ) -> some View {
-        AirwaveSettingsRow(icon: icon, title: title, subtitle: subtitle) {
-            Toggle("", isOn: isOn).labelsHidden().toggleStyle(.switch)
-        }
-    }
-
 
     private var footer: some View {
         let isCompletion = viewModel.currentStep == .liveHealth
@@ -347,26 +261,20 @@ struct OnboardingView: View {
 
             Spacer()
 
-            AirwaveIconButton(
-                systemImage: "chevron.left",
-                accessibilityLabel: "Back",
-                help: "Back",
-                isProminent: false,
-                isEnabled: viewModel.currentStep != .welcome,
-                action: navigateBackward
-            )
+            AirwaveIconButton(systemImage: "chevron.left", accessibilityLabel: "Back",
+                              isEnabled: viewModel.currentStep != .welcome) {
+                withAnimation(pageAnimation) { viewModel.goBack() }
+            }
 
             AirwaveIconButton(
                 systemImage: isCompletion ? "play.fill" : "arrow.right",
-                accessibilityLabel: primaryLabel,
-                help: primaryLabel,
-                isProminent: true,
-                isEnabled: isCompletion ? canComplete : true
+                accessibilityLabel: primaryLabel, isProminent: true,
+                isEnabled: !isCompletion || viewModel.canComplete(allowingUnknownCapture: canReturnToSettings)
             ) {
                 if isCompletion {
-                    if viewModel.complete(allowingUnknownCapture: canReturnToSettings) { onComplete() }
+                    if viewModel.complete(allowingUnknownCapture: canReturnToSettings) { onReturnToSettings() }
                 } else {
-                    navigateForward()
+                    withAnimation(pageAnimation) { viewModel.advance() }
                 }
             }
             .keyboardShortcut(.defaultAction)
@@ -374,32 +282,14 @@ struct OnboardingView: View {
     }
 
     private var captureAccessCard: some View {
-        let icon: String
-        let color: Color
-        let detail: String
-        switch viewModel.captureAccessPresentation {
-        case .unverified:
-            icon = "circle"
-            color = .secondary
-            detail = "Airwave will play a short sound and listen for captured system audio."
-        case .checking:
-            icon = "hourglass"
-            color = .secondary
-            detail = "A short test sound may play while Airwave verifies captured PCM."
-        case .verified:
-            icon = "checkmark.seal.fill"
-            color = .green
-            detail = "Airwave successfully captured system audio."
-        case .permissionRequired:
-            icon = "exclamationmark.triangle.fill"
-            color = .orange
-            detail = "Enable Airwave in Privacy & Security, then test again."
-        case .failed(let reason):
-            icon = "exclamationmark.triangle.fill"
-            color = .orange
-            detail = reason
+        let status: (icon: String, color: Color, detail: String) = switch viewModel.captureAccessPresentation {
+        case .unverified: ("circle", .secondary, "Airwave will play a short sound and listen for captured system audio.")
+        case .checking: ("hourglass", .secondary, "A short test sound may play while Airwave verifies captured PCM.")
+        case .verified: ("checkmark.seal.fill", .green, "Airwave successfully captured system audio.")
+        case .permissionRequired: ("exclamationmark.triangle.fill", .orange, "Enable Airwave in Privacy & Security, then test again.")
+        case .failed(let reason): ("exclamationmark.triangle.fill", .orange, reason)
         }
-        return statusCard(icon: icon, color: color, title: "System Audio Capture", detail: detail)
+        return statusCard(icon: status.icon, color: status.color, title: "System Audio Capture", detail: status.detail)
     }
 
     private var readinessPresentation: OnboardingReadinessPresentation {
@@ -407,7 +297,7 @@ struct OnboardingView: View {
             captureAccess: viewModel.captureAccessPresentation,
             hasPreset: profiles.currentProfile?.hrirPresetID != nil,
             runtimeStatus: runtime.status,
-            isReady: isRuntimeReady,
+            isReady: runtime.isSetupHealthy,
             hasCaptureFailureGuidance: viewModel.captureFailureGuidance != nil
         )
     }
@@ -422,7 +312,7 @@ struct OnboardingView: View {
             Spacer()
         }
         .padding(AirwaveLayout.cardPadding)
-        .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
+        .airwaveCard(color.opacity(0.09))
     }
 
     private func infoCard(_ title: String, systemImage: String, text: String) -> some View {
@@ -435,7 +325,7 @@ struct OnboardingView: View {
             Spacer(minLength: 0)
         }
         .padding(AirwaveLayout.cardPadding)
-        .background(AirwavePalette.raised, in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
+        .airwaveCard()
     }
 
 }

@@ -30,18 +30,14 @@ nonisolated struct DeviceManagementConfirmation: Equatable {
 @MainActor
 final class DeviceManagementCoordinator: ObservableObject {
     @Published private(set) var pendingConfirmation: DeviceManagementConfirmation?
-    /// Cached so a render pass never rebuilds the list, and so callers can
-    /// observe row changes instead of diffing a computed property.
     @Published private(set) var rows: [DeviceManagementRow] = []
-    /// Fires when a cache rebuild dropped the row a caller had selected.
-    var onRowsInvalidatedSelection: ((String) -> Void)?
 
     private let profileManager: DeviceProfileManager
     private let hrirManager: HRIRManager
     private let equalizerManager: EqualizerManager
     private let resetOperation: (String) -> Bool
     private let forgetOperation: (String) -> Bool
-    private var cancellables: Set<AnyCancellable> = []
+    private var observation: AnyCancellable?
 
     init(
         profileManager: DeviceProfileManager,
@@ -53,35 +49,22 @@ final class DeviceManagementCoordinator: ObservableObject {
         self.profileManager = profileManager
         self.hrirManager = hrirManager
         self.equalizerManager = equalizerManager
-        self.resetOperation = resetOperation ?? { [weak profileManager] uid in
-            profileManager?.resetProfile(deviceUID: uid) ?? false
-        }
-        self.forgetOperation = forgetOperation ?? { [weak profileManager] uid in
-            profileManager?.forgetProfile(deviceUID: uid) ?? false
-        }
+        self.resetOperation = resetOperation ?? profileManager.resetProfile(deviceUID:)
+        self.forgetOperation = forgetOperation ?? profileManager.forgetProfile(deviceUID:)
         rebuildRows()
-        profileManager.objectWillChange
+        observation = profileManager.objectWillChange
             .merge(with: hrirManager.objectWillChange, equalizerManager.objectWillChange)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.rebuildRows() }
-            .store(in: &cancellables)
     }
 
     private func rebuildRows() {
-        let rebuilt = makeRows()
-        guard rebuilt != rows else { return }
-        rows = rebuilt
-    }
-
-    private func makeRows() -> [DeviceManagementRow] {
-        profileManager.targets.map { target in
+        let rebuilt = profileManager.targets.map { target in
             let profile = target.savedProfile
             let hrirName = profile?.hrirPresetID.flatMap { id in
                 hrirManager.presets.first { $0.id == id }?.name
             } ?? "None"
-            let equalizerName = profile?.equalizerPresetID.flatMap { id in
-                equalizerManager.presets.first { $0.id == id }?.displayName
-            } ?? "None"
+            let equalizerName = equalizerManager.preset(id: profile?.equalizerPresetID)?.displayName ?? "None"
             return DeviceManagementRow(
                 id: target.deviceUID,
                 deviceName: target.deviceName,
@@ -93,9 +76,10 @@ final class DeviceManagementCoordinator: ObservableObject {
                 canReset: profile?.hrirPresetID != nil
                     || profile?.equalizerPresetID != nil
                     || profile?.outputChannels != nil,
-                canForget: profile != nil && target.deviceUID != profileManager.currentDeviceUID
+                canForget: profile != nil && !target.isCurrent
             )
         }
+        if rows != rebuilt { rows = rebuilt }
     }
 
     private func displayTransport(_ transport: String) -> String {
@@ -158,146 +142,65 @@ final class DeviceManagementCoordinator: ObservableObject {
 }
 
 struct DeviceManagementView: View {
-    @StateObject private var coordinator: DeviceManagementCoordinator
-    @StateObject private var outputPresentation: ConfigureOutputPopoverCoordinator
+    @StateObject private var coordinator = DeviceManagementCoordinator(
+        profileManager: .shared, hrirManager: .shared, equalizerManager: .shared
+    )
+    @StateObject private var outputPresentation = ConfigureOutputPopoverCoordinator(profiles: .shared)
     @State private var selectedDeviceUID: String?
 
-    init(
-        profileManager: DeviceProfileManager,
-        hrirManager: HRIRManager,
-        equalizerManager: EqualizerManager
-    ) {
-        self.init(
-            profileManager: profileManager,
-            hrirManager: hrirManager,
-            equalizerManager: equalizerManager,
-            makeOutputEditor: nil
-        )
-    }
-
-    private init(
-        profileManager: DeviceProfileManager,
-        hrirManager: HRIRManager,
-        equalizerManager: EqualizerManager,
-        makeOutputEditor: ConfigureOutputPopoverCoordinator.EditorFactory?
-    ) {
-        _coordinator = StateObject(wrappedValue: DeviceManagementCoordinator(
-            profileManager: profileManager,
-            hrirManager: hrirManager,
-            equalizerManager: equalizerManager
-        ))
-        _outputPresentation = StateObject(wrappedValue: ConfigureOutputPopoverCoordinator(
-            profiles: profileManager,
-            makeEditor: makeOutputEditor
-        ))
-    }
-
-    @MainActor
-    init() {
-        let viewModel = MenuBarViewModel.shared
-        let profiles = viewModel.profileManager
-        self.init(
-            profileManager: profiles,
-            hrirManager: viewModel.hrirManager,
-            equalizerManager: .shared,
-            makeOutputEditor: { [weak viewModel] deviceUID, deviceName in
-                ConfigureOutputCoordinator(
-                    deviceUID: deviceUID,
-                    deviceName: deviceName,
-                    profiles: profiles,
-                    saveOperation: { [weak viewModel] channels, uid in
-                        viewModel?.setOutputChannels(channels, for: uid) ?? false
-                    }
-                )
-            }
-        )
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: AirwaveLayout.sectionContentSpacing) {
-            VStack(spacing: 0) {
-                ZStack {
-                    if coordinator.rows.isEmpty {
-                        emptyState
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(coordinator.rows) { row in
-                                    deviceRow(row)
-                                    if row.id != coordinator.rows.last?.id {
-                                        Divider().padding(.leading, 16)
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                Divider()
-
-                actionFooter
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AirwavePalette.raised, in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
+        VStack(spacing: 0) {
+            devices.frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            actionFooter
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .airwaveCard()
         .onAppear { selectedDeviceUID = nil }
         .onChange(of: coordinator.rows) { _, rows in
-            // The cache rebuilt; drop a selection whose device is gone.
-            if let selectedDeviceUID, !rows.contains(where: { $0.id == selectedDeviceUID }) {
-                self.selectedDeviceUID = nil
-            }
-            outputPresentation.pruneDrafts(retaining: Set(rows.map(\.id)))
+            let devices = Set(rows.map(\.id))
+            if let selectedDeviceUID, !devices.contains(selectedDeviceUID) { self.selectedDeviceUID = nil }
+            outputPresentation.pruneDrafts(retaining: devices)
         }
         .onDisappear { outputPresentation.discardAllDrafts() }
         .confirmationDialog(
             coordinator.pendingConfirmation?.title ?? "",
             isPresented: Binding(
                 get: { coordinator.pendingConfirmation != nil },
-                set: { isPresented in
-                    if !isPresented { coordinator.cancelConfirmation() }
-                }
-            )
-        ) {
-            if let confirmation = coordinator.pendingConfirmation {
-                Button(confirmation.destructiveButtonTitle, role: .destructive) {
-                    if coordinator.confirmPendingAction() {
-                        outputPresentation.discardDraft(for: confirmation.deviceUID)
-                    }
-                }
+                set: { if !$0 { coordinator.cancelConfirmation() } }
+            ),
+            presenting: coordinator.pendingConfirmation
+        ) { confirmation in
+            Button(confirmation.destructiveButtonTitle, role: .destructive) {
+                if coordinator.confirmPendingAction() { outputPresentation.discardDraft(for: confirmation.deviceUID) }
             }
             Button("Cancel", role: .cancel, action: coordinator.cancelConfirmation)
-        } message: {
-            if let confirmation = coordinator.pendingConfirmation {
-                Text(confirmation.message)
-            }
-        }
+        } message: { Text($0.message) }
     }
 
-    private var emptyState: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "headphones")
-                .font(.system(size: 24))
-                .foregroundStyle(.secondary)
-            Text("No physical outputs available")
-                .font(.system(size: 13, weight: .semibold))
-            Text("Connected physical outputs and devices Airwave remembers will appear here.")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
+    @ViewBuilder
+    private var devices: some View {
+        if coordinator.rows.isEmpty {
+            AirwaveEmptyLibraryState(
+                systemImage: "headphones", title: "No physical outputs available",
+                description: "Connected physical outputs and devices Airwave remembers will appear here."
+            )
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(coordinator.rows) { row in
+                        deviceRow(row)
+                        if row.id != coordinator.rows.last?.id { Divider().padding(.leading, 16) }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .padding(AirwaveLayout.cardPadding)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("No physical outputs available. Connected physical outputs and devices Airwave remembers will appear here.")
     }
 
     private func deviceRow(_ row: DeviceManagementRow) -> some View {
-        Button {
-            selectedDeviceUID = row.id
-        } label: {
+        let selected = selectedDeviceUID == row.id
+        return Button { selectedDeviceUID = row.id } label: {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(row.deviceName)
@@ -323,50 +226,32 @@ struct DeviceManagementView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(
-            selectedDeviceUID == row.id
-                ? AirwavePalette.hover
-                : .clear,
-            in: RoundedRectangle(cornerRadius: 6)
-        )
-        .accessibilityAddTraits(selectedDeviceUID == row.id ? .isSelected : [])
-        .accessibilityValue(selectedDeviceUID == row.id ? "Selected" : "Not selected")
-    }
-
-    private var selectedRow: DeviceManagementRow? {
-        guard let selectedDeviceUID else { return nil }
-        return coordinator.rows.first { $0.id == selectedDeviceUID }
+        .background(selected ? AirwavePalette.hover : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityValue(selected ? "Selected" : "Not selected")
     }
 
     private var actionFooter: some View {
-        HStack(spacing: 8) {
+        let selectedRow = coordinator.rows.first { $0.id == selectedDeviceUID }
+        return HStack(spacing: 8) {
             Button("Configure output…") {
                 guard let selectedRow else { return }
                 outputPresentation.present(deviceUID: selectedRow.id, deviceName: selectedRow.deviceName)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.bordered).controlSize(.small)
             .disabled(selectedRow?.canConfigureOutput != true)
             .accessibilityLabel(
                 selectedRow.map { "Configure output for \($0.deviceName)" } ?? "Configure output"
             )
             .popover(isPresented: Binding(
                 get: { outputPresentation.presentedDeviceUID != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        outputPresentation.dismissTransiently()
-                    }
-                }
+                set: { if !$0 { outputPresentation.dismissTransiently() } }
             )) {
                 if let editor = outputPresentation.presentedEditor {
                     ConfigureOutputView(
                         coordinator: editor,
-                        onCancel: {
-                            outputPresentation.cancelPresentedDraft(for: editor.deviceUID)
-                        },
-                        onSave: {
-                            outputPresentation.savePresentedDraft(for: editor.deviceUID)
-                        }
+                        onCancel: { outputPresentation.cancelPresentedDraft(for: editor.deviceUID) },
+                        onSave: { outputPresentation.savePresentedDraft(for: editor.deviceUID) }
                     )
                 }
             }
@@ -379,27 +264,17 @@ struct DeviceManagementView: View {
             }
             Spacer(minLength: 0)
             Button("Reset Profile") {
-                if let selectedDeviceUID {
-                    coordinator.requestReset(deviceUID: selectedDeviceUID)
-                }
+                if let selectedDeviceUID { coordinator.requestReset(deviceUID: selectedDeviceUID) }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.bordered).controlSize(.small)
             .disabled(selectedRow?.canReset != true)
-            .accessibilityLabel(
-                selectedRow.map { "Reset Profile for \($0.deviceName)" } ?? "Reset Profile"
-            )
+            .accessibilityLabel(selectedRow.map { "Reset Profile for \($0.deviceName)" } ?? "Reset Profile")
             Button("Forget Device") {
-                if let selectedDeviceUID {
-                    coordinator.requestForget(deviceUID: selectedDeviceUID)
-                }
+                if let selectedDeviceUID { coordinator.requestForget(deviceUID: selectedDeviceUID) }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.bordered).controlSize(.small)
             .disabled(selectedRow?.canForget != true)
-            .accessibilityLabel(
-                selectedRow.map { "Forget \($0.deviceName)" } ?? "Forget Device"
-            )
+            .accessibilityLabel(selectedRow.map { "Forget \($0.deviceName)" } ?? "Forget Device")
         }
         .padding(AirwaveLayout.cardPadding)
     }

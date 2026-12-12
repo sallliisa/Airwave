@@ -32,7 +32,7 @@ struct SettingsDebugHealthSection: View {
                         title: "Retry Audio Setup",
                         subtitle: "Ask the runtime to retry immediately"
                     ) {
-                        actionButton("Retry", action: viewModel.retryAudio)
+                        Button("Retry", action: viewModel.retryAudio).airwaveActionButton()
                     }
                 }
                 if runtime.status == .needsPermission {
@@ -42,25 +42,17 @@ struct SettingsDebugHealthSection: View {
                         title: "System Audio Capture",
                         subtitle: "Open the macOS privacy setting for Airwave"
                     ) {
-                        actionButton("Open Settings", action: viewModel.openSystemAudioRecordingSettings)
+                        Button("Open Settings", action: viewModel.openSystemAudioRecordingSettings).airwaveActionButton()
                     }
                 }
             }
-            .background(AirwavePalette.raised, in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
+            .airwaveCard()
         }
     }
 
     private var sampleRate: String {
         guard let rate = runtime.currentOutput?.nominalSampleRate else { return "—" }
         return "\(Int(rate.rounded())) Hz"
-    }
-
-    private func actionButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .fixedSize()
-            .frame(width: 180, alignment: .trailing)
     }
 
     private func debugRow(_ title: String, value: String) -> some View {

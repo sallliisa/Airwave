@@ -21,6 +21,16 @@ enum HostAppearance {
     }
 }
 
+extension View {
+    func controlTitle(_ title: String) -> some View {
+        help(title).accessibilityLabel(title)
+    }
+
+    func hostPanel() -> some View {
+        background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
+    }
+}
+
 @MainActor
 struct HostWindow: View {
     static let contentSize = CGSize(width: 720, height: 540)
@@ -35,19 +45,7 @@ struct HostWindow: View {
 
     private var showsSetup: Bool { shell.page == .setup }
     private var modeTransition: AnyTransition { reduceMotion ? .opacity : .hostPageReveal }
-    private var selectedTab: ShellPage {
-        switch shell.page {
-        case .setup: .effects
-        case .effects, .mixer, .settings: shell.page
-        }
-    }
-
-    private var setupStep: Binding<HostSetupStep> {
-        Binding(
-            get: { HostSetupStep(rawValue: shell.setupCheckpoint) ?? .welcome },
-            set: { shell.setupCheckpoint = $0.rawValue }
-        )
-    }
+    private var selectedTab: ShellPage { showsSetup ? .effects : shell.page }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,7 +53,7 @@ struct HostWindow: View {
 
             ZStack(alignment: .top) {
                 if showsSetup {
-                    HostSetupView(host: host, shell: shell, step: setupStep)
+                    HostSetupView(host: host, shell: shell, step: $shell.setupCheckpoint)
                         .transition(modeTransition)
                 } else {
                     workspace
@@ -84,7 +82,7 @@ struct HostWindow: View {
                 .overlay(alignment: .leading) {
                     HStack(spacing: 4) {
                         HostBrand()
-                        if !showsSetup, let notice = host.processingNotice, notice.isWarning {
+                        if !showsSetup, let notice = host.processingNotice {
                             HostNoticeButton(notice: notice, openTroubleshooting: openTroubleshooting)
                                 .accessibilityIdentifier("route-status")
                                 .transition(modeTransition)
@@ -95,7 +93,7 @@ struct HostWindow: View {
 
             ZStack {
                 if showsSetup {
-                    HostSetupProgress(host: host, step: setupStep)
+                    HostSetupProgress(host: host, step: $shell.setupCheckpoint)
                         .transition(modeTransition)
                 } else {
                     tabs.transition(modeTransition)
@@ -148,30 +146,28 @@ struct HostWindow: View {
 
     private func openTroubleshooting() {
         shell.showSetup()
-        setupStep.wrappedValue = .capture
+        shell.setupCheckpoint = .capture
     }
 
     private var tabs: some View {
         HStack(spacing: 4) {
-            HostWorkspaceButton(title: "Mixer", icon: "slider.vertical.3", isSelected: shell.page == .mixer) {
-                shell.page = .mixer
-            }
-            .accessibilityIdentifier("app-mixer")
-            HostWorkspaceButton(title: "Effects", icon: "slider.horizontal.3",
-                                isSelected: shell.page == .effects,
-                                action: shell.showEffects)
-                .accessibilityIdentifier("effects")
-            HostWorkspaceButton(title: "Settings", icon: "gearshape", isSelected: shell.page == .settings) {
-                shell.page = .settings
-            }
-            .accessibilityIdentifier("application-settings")
+            tab(.mixer, "Mixer", "slider.vertical.3", id: "app-mixer")
+            tab(.effects, "Effects", "slider.horizontal.3", id: "effects")
+            tab(.settings, "Settings", "gearshape", id: "application-settings")
         }
+    }
+
+    private func tab(_ page: ShellPage, _ title: String, _ icon: String, id: String) -> some View {
+        HostWorkspaceButton(title: title, icon: icon, isSelected: shell.page == page) {
+            if page == .effects { shell.showEffects() }
+            else { shell.page = page }
+        }
+        .accessibilityIdentifier(id)
     }
 
     private var quitButton: some View {
         HostHeaderIconButton(symbol: "rectangle.portrait.and.arrow.right", tint: .red) { confirmsQuit = true }
-            .help("Quit Airwave")
-            .accessibilityLabel("Quit Airwave")
+            .controlTitle("Quit Airwave")
             .accessibilityIdentifier("quit-host")
     }
 }
@@ -283,14 +279,19 @@ private struct HostNoticeButton: View {
     }
 }
 
-private struct HostAudioPage<Content: View>: View {
+struct HostPage<Content: View>: View {
     let title: String
     let subtitle: String
+    var spacing = HostAppearance.audioPageSpacing
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
-            HostPageHeader(title: title, subtitle: subtitle)
+        VStack(alignment: .leading, spacing: spacing) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             content()
         }
     }
@@ -331,34 +332,17 @@ private struct HostEmptyState: View {
     }
 }
 
+private extension HostDeviceTarget {
+    var resetTitle: String { isConnected ? "Reset Effects" : "Remove Saved Profile" }
+}
+
 @MainActor
 private struct HostEffectsPage: View {
     @ObservedObject var host: HostController
 
-    private enum ProfileAction {
-        case resetEffects(HostDeviceTarget)
-        case removeProfile(HostDeviceTarget)
-
-        var title: String {
-            switch self {
-            case .resetEffects: "Reset Effects"
-            case .removeProfile: "Remove Saved Profile"
-            }
-        }
-
-        var message: String {
-            switch self {
-            case .resetEffects(let device):
-                "This clears the effect chain for \(device.name)."
-            case .removeProfile(let device):
-                "This removes \(device.name) from Airwave, along with its saved effects and channel settings."
-            }
-        }
-    }
-
     @State private var showingEffects = false
     @State private var configuringOutput: HostDeviceTarget?
-    @State private var profileAction: ProfileAction?
+    @State private var pendingReset: HostDeviceTarget?
     @State private var deviceActionsHovered = false
     @State private var liveOutputHovered = false
     @FocusState private var deviceActionsFocused: Bool
@@ -371,7 +355,7 @@ private struct HostEffectsPage: View {
     }
 
     var body: some View {
-        HostAudioPage(title: "Effects", subtitle: "Build an effect chain for each audio output.") {
+        HostPage(title: "Effects", subtitle: "Build an effect chain for each audio output.") {
             if host.editingSlots.isEmpty {
                 emptyChain.overlay(alignment: .topLeading) {
                     if !devices.isEmpty { deviceBar }
@@ -387,28 +371,25 @@ private struct HostEffectsPage: View {
             }
         }
         .sheet(isPresented: $showingEffects) {
-            EffectPicker(host: host) { component in
-                guard host.editingDeviceUID != nil else { return false }
-                host.addEditing(component)
-                return true
-            }
+            EffectPicker(host: host, add: host.addEditing)
         }
         .sheet(item: $configuringOutput) { target in
             HostOutputConfigurationView(host: host, target: target)
         }
-        .confirmationDialog(profileAction?.title ?? "", isPresented: Binding(
-            get: { profileAction != nil },
-            set: { if !$0 { profileAction = nil } }
-        ), titleVisibility: .visible, presenting: profileAction) { action in
-            Button(action.title, role: .destructive) {
-                switch action {
-                case .resetEffects(let device): host.resetEffects(for: device.id)
-                case .removeProfile(let device): host.removeSavedProfile(for: device.id)
-                }
+        .confirmationDialog(pendingReset?.resetTitle ?? "", isPresented: Binding(
+            get: { pendingReset != nil }, set: { if !$0 { pendingReset = nil } }
+        ), titleVisibility: .visible, presenting: pendingReset) { device in
+            Button(device.resetTitle, role: .destructive) {
+                if device.isConnected { host.resetEffects(for: device.id) }
+                else { host.removeSavedProfile(for: device.id) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { action in
-            Text(action.message)
+        } message: { device in
+            if device.isConnected {
+                Text("This clears the effect chain for \(device.name).")
+            } else {
+                Text("This removes \(device.name) from Airwave, along with its saved effects and channel settings.")
+            }
         }
         .onChange(of: host.editingDeviceUID) { _, _ in
             showingEffects = false
@@ -499,15 +480,14 @@ private struct HostEffectsPage: View {
     }
 
     private func deviceActions(for device: HostDeviceTarget) -> some View {
-        let action: ProfileAction = device.isConnected ? .resetEffects(device) : .removeProfile(device)
-        return HostActionMenuButton(title: "More actions for \(device.name)", groups: [
+        HostActionMenuButton(title: "More actions for \(device.name)", groups: [
             [.init(title: "Configure Output…",
                    isEnabled: (2...16).contains(device.outputChannelCount) || device.outputChannels != nil) {
                 configuringOutput = device
             }],
-            [.init(title: "\(action.title)…", isEnabled: device.isConnected ? !host.editingSlots.isEmpty : device.hasProfile,
+            [.init(title: "\(device.resetTitle)…", isEnabled: device.isConnected ? !host.editingSlots.isEmpty : device.hasProfile,
                    isDestructive: true) {
-                profileAction = action
+                pendingReset = device
             }]
         ], hovered: deviceActionsHovered, focused: deviceActionsFocused, compact: true)
         .onHover { deviceActionsHovered = $0 }
@@ -547,23 +527,6 @@ struct HostBrand: View {
     }
 }
 
-private struct HostPageHeader: View {
-    let title: String
-    let subtitle: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.largeTitle.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            Text(subtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
 struct HostSettingsRow<Trailing: View>: View {
     let icon: String
     let title: String
@@ -592,24 +555,6 @@ struct HostSettingsRow<Trailing: View>: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .frame(minHeight: 44)
-    }
-}
-
-struct HostCompactPage<Content: View>: View {
-    let title: String
-    let subtitle: String
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            HostPageHeader(title: title, subtitle: subtitle)
-            content()
-        }
-        .padding(.horizontal, 30)
-        .padding(.top, 24)
-        .padding(.bottom, 24)
-        .frame(maxWidth: 680, maxHeight: .infinity, alignment: .topLeading)
-        .frame(maxWidth: .infinity, alignment: .top)
     }
 }
 
@@ -703,11 +648,11 @@ private struct HostMixerPage: View {
     @ObservedObject var host: HostController
 
     var body: some View {
-        let recent = host.mixerRows.filter(\.isRecent)
+        let recent = host.recentMixerRows
         let saved = host.mixerRows.filter { $0.isAdjusted && !$0.isRecent }
         let connectedDevices = host.connectedOutputDevices
         let routableDevices = connectedDevices.filter(\.canRouteApps)
-        HostAudioPage(title: "Mixer", subtitle: "Set volume and output for individual apps.") {
+        HostPage(title: "Mixer", subtitle: "Set volume and output for individual apps.") {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
@@ -758,7 +703,7 @@ private struct HostMixerPage: View {
                 if rows.last?.id != row.id { Divider().padding(.leading, 42) }
             }
         }
-        .background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
+        .hostPanel()
     }
 }
 
@@ -833,6 +778,15 @@ private struct HostOutputVolumeRows: View {
                             HostVolumeSlider(value: level, maximum: 1, label: "\(device.name) volume",
                                              identifier: "output-volume.\(device.id)")
                                 .frame(height: HostAppearance.volumeSliderHeight)
+                            Color.clear.frame(width: 30)
+                                .overlay {
+                                    if device.isCurrent {
+                                        Image(systemName: "keyboard")
+                                            .foregroundStyle(.secondary)
+                                            .help("Your Mac’s volume keys control this output.")
+                                            .accessibilityLabel("Controlled by volume keys")
+                                    }
+                                }
                         } else {
                             Spacer()
                             Text("Volume unavailable")
@@ -949,8 +903,7 @@ private struct HostMixerRow: View {
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .help(muteAction)
-            .accessibilityLabel(muteAction)
+            .controlTitle(muteAction)
             .accessibilityIdentifier("app-mixer-mute.\(row.id)")
 
         }
@@ -970,14 +923,10 @@ private struct HostSettingsPage: View {
     @ObservedObject var updates: HostUpdateManager
 
     var body: some View {
-        HostAudioPage(title: "Settings", subtitle: "Manage startup, menu bar access, and updates.") {
+        HostPage(title: "Settings", subtitle: "Manage startup, menu bar access, and updates.") {
             ScrollView {
                 VStack(spacing: 16) {
-                    VStack(spacing: 0) {
-                        HostPreferenceRows(shell: shell)
-                    }
-                    .background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
-
+                    HostPreferenceRows(shell: shell)
                     utilityRows
                 }
                 .frame(maxWidth: 520)
@@ -1026,7 +975,7 @@ private struct HostSettingsPage: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
+        .hostPanel()
     }
 }
 
@@ -1034,18 +983,21 @@ struct HostPreferenceRows: View {
     @ObservedObject var shell: ShellModel
 
     var body: some View {
-        HostSettingsRow(icon: "play.circle.fill", title: "Launch at Login",
-                        subtitle: shell.loginItemError,
-                        iconColor: shell.loginItemError == nil ? .secondary : .orange) {
-            Toggle("Launch at Login", isOn: Binding(get: { shell.launchesAtLogin }, set: shell.setLaunchAtLogin))
-                .labelsHidden().toggleStyle(.switch)
-                .accessibilityIdentifier("launch-at-login")
+        VStack(spacing: 0) {
+            preference("Launch at Login", icon: "play.circle.fill", id: "launch-at-login",
+                       isOn: { shell.launchesAtLogin }, set: shell.setLaunchAtLogin, error: shell.loginItemError)
+            Divider().padding(.leading, 42)
+            preference("Show in Menu Bar", icon: "menubar.rectangle", id: "show-in-menu-bar",
+                       isOn: { shell.showsMenuBar }, set: shell.setMenuBarVisible)
         }
-        Divider().padding(.leading, 42)
-        HostSettingsRow(icon: "menubar.rectangle", title: "Show in Menu Bar") {
-            Toggle("Show in Menu Bar", isOn: Binding(get: { shell.showsMenuBar }, set: shell.setMenuBarVisible))
-                .labelsHidden().toggleStyle(.switch)
-                .accessibilityIdentifier("show-in-menu-bar")
+        .hostPanel()
+    }
+
+    private func preference(_ title: String, icon: String, id: String, isOn: @escaping () -> Bool,
+                            set: @escaping (Bool) -> Void, error: String? = nil) -> some View {
+        HostSettingsRow(icon: icon, title: title, subtitle: error, iconColor: error == nil ? .secondary : .orange) {
+            Toggle(title, isOn: Binding(get: isOn, set: set))
+                .labelsHidden().toggleStyle(.switch).accessibilityIdentifier(id)
         }
     }
 }
@@ -1057,7 +1009,6 @@ struct HostMenuPopover: View {
     let openWindow: () -> Void
     let openSetup: () -> Void
     let quit: () -> Void
-    @State private var mixerRows: [AppMixerRow] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1096,7 +1047,7 @@ struct HostMenuPopover: View {
     private var processingStatus: some View {
         let notice = host.processingNotice
         let canResume = shell.setupCompleted && !host.isEnabled
-        if canResume || notice?.isWarning == true {
+        if canResume || notice != nil {
             VStack(alignment: .leading, spacing: 8) {
                 if canResume {
                     HStack {
@@ -1110,7 +1061,7 @@ struct HostMenuPopover: View {
                             .accessibilityIdentifier("menu-resume-processing")
                     }
                 }
-                if let notice, notice.isWarning {
+                if let notice {
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(notice.message)
@@ -1139,7 +1090,7 @@ struct HostMenuPopover: View {
     }
 
     private var appVolume: some View {
-        let currentIDs = Set(host.mixerRows.map(\.id))
+        let mixerRows = host.recentMixerRows
         return VStack(alignment: .leading, spacing: 0) {
             Text("Applications")
                 .font(.system(size: 12, weight: .semibold))
@@ -1158,7 +1109,6 @@ struct HostMenuPopover: View {
                     LazyVStack(spacing: 0) {
                         ForEach(mixerRows) { row in
                             HostMixerRow(host: host, row: row, compact: true)
-                                .disabled(!currentIDs.contains(row.id))
                         }
                     }
                 }
@@ -1167,13 +1117,6 @@ struct HostMenuPopover: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear { mixerRows = host.mixerRows.filter(\.isRecent) }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
-            guard let window = notification.object as? NSWindow,
-                  HostWindowLifecycle.isMenuBarPopover(window) else { return }
-            mixerRows = host.mixerRows.filter(\.isRecent)
-        }
-        .onReceive(host.$mixerRows, perform: updateMixerRows)
     }
 
     private var outputVolume: some View {
@@ -1191,14 +1134,6 @@ struct HostMenuPopover: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-    }
-
-    private func updateMixerRows(_ rows: [AppMixerRow]) {
-        let currentByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
-        let shownIDs = Set(mixerRows.map(\.id))
-        mixerRows = mixerRows.map { row in
-            currentByID[row.id] ?? row
-        } + rows.filter { $0.isRecent && !shownIDs.contains($0.id) }
     }
 
     private var divider: some View { Divider().padding(.horizontal, 10) }
@@ -1267,8 +1202,7 @@ struct HostEditorHeader: View {
                 host.setBypass(slot.id, !bypassed, for: deviceUID)
             }
             .disabled(current == nil || current?.migrationIssue != nil)
-            .help(actionTitle)
-            .accessibilityLabel(actionTitle)
+            .controlTitle(actionTitle)
             .accessibilityValue(state)
             .accessibilityIdentifier("editor-bypass-effect")
         }
@@ -1308,6 +1242,7 @@ struct EffectChain: View {
     private var spring: Animation? { reduceMotion ? nil : .interactiveSpring(duration: 0.24, extraBounce: 0) }
 
     var body: some View {
+        let issues = host.editingSlotIssues
         let source = drag.flatMap { active in slots.firstIndex { $0.id == active.id } }
         let target = source.flatMap { index in drag.map { insertionIndex(for: $0, from: index) } }
         ScrollView {
@@ -1315,22 +1250,12 @@ struct EffectChain: View {
                 ForEach(Array(slots.enumerated()), id: \.element.id) { index, slot in
                     let isDragged = drag?.id == slot.id
                     EffectRow(
-                        slot: slot,
-                        issue: host.editingSlotIssues[slot.id],
-                        isLifted: isDragged && !reduceMotion,
-                        isFirst: index == 0,
-                        hasDivider: index != slots.count - 1,
-                        canMoveUp: index > 0,
-                        canMoveDown: index < slots.count - 1,
-                        openEditor: { host.openEditingEditor(slot.id) },
-                        toggleBypass: { host.setEditingBypass(slot.id, !slot.isBypassed) },
-                        remove: { host.removeEditing(slot.id) },
+                        host: host, slot: slot, issue: issues[slot.id],
+                        isLifted: isDragged && !reduceMotion, index: index, count: slots.count,
                         move: { distance in withAnimation(spring) { move(from: index, to: index + distance) } },
                         startDrag: { start, location in startDrag(slot.id, from: start, at: location) },
                         updateDrag: { drag?.location = $0 },
-                        endDrag: endDrag,
-                        canDrag: slots.count > 1,
-                        hover: $hover
+                        endDrag: endDrag, hover: $hover
                     )
                     .offset(y: rowPosition(index, source: source, target: target))
                     .zIndex(liftedID == slot.id ? 1 : 0)
@@ -1349,7 +1274,7 @@ struct EffectChain: View {
                 }
             }
             .frame(height: chainHeight, alignment: .top)
-            .background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
+            .hostPanel()
         }
         .defaultScrollAnchor(.top)
         .scrollPosition($scrollPosition)
@@ -1470,38 +1395,39 @@ private struct EffectRow: View {
         let target: Target
     }
 
+    let host: HostController
     let slot: EffectSlot
     let issue: String?
     let isLifted: Bool
-    let isFirst: Bool
-    let hasDivider: Bool
-    let canMoveUp: Bool
-    let canMoveDown: Bool
-    let openEditor: () -> Void
-    let toggleBypass: () -> Void
-    let remove: () -> Void
+    let index: Int
+    let count: Int
     let move: (Int) -> Void
     let startDrag: (CGPoint, CGPoint) -> Void
     let updateDrag: (CGPoint) -> Void
     let endDrag: (CGPoint) -> Void
-    let canDrag: Bool
     @Binding var hover: Hover?
     @FocusState private var focus: Target?
 
     private let actionSpacing: CGFloat = 2
     private let actionInset: CGFloat = 8
+    private var isLast: Bool { index + 1 == count }
+    private func openEditor() { host.openEditingEditor(slot.id) }
+
     private var hovered: Target? { hover?.slotID == slot.id ? hover?.target : nil }
     private var hoverShape: UnevenRoundedRectangle {
-        let top = isFirst ? HostAppearance.cornerRadius : 0
-        let bottom = hasDivider ? 0 : HostAppearance.cornerRadius
+        let top = index == 0 ? HostAppearance.cornerRadius : 0
+        let bottom = isLast ? HostAppearance.cornerRadius : 0
         return UnevenRoundedRectangle(
             topLeadingRadius: top, bottomLeadingRadius: bottom,
             bottomTrailingRadius: bottom, topTrailingRadius: top
         )
     }
     private var showsPower: Bool { slot.migrationIssue == nil }
+    private var actions: [Target] {
+        [.actions] + (showsPower ? [.power] : []) + (issue == nil ? [] : [.issue])
+    }
     private var actionsWidth: CGFloat {
-        let count = CGFloat(1 + (showsPower ? 1 : 0) + (issue != nil ? 1 : 0))
+        let count = CGFloat(actions.count)
         return count * HostActionAppearance.size + (count - 1) * actionSpacing + actionInset
     }
 
@@ -1524,14 +1450,13 @@ private struct EffectRow: View {
             .buttonStyle(.plain)
             .focused($focus, equals: .card)
             .focusEffectDisabled()
-            .help("Open \(slot.name) controls")
-            .accessibilityLabel("Open \(slot.name) controls")
+            .controlTitle("Open \(slot.name) controls")
             .accessibilityValue(slot.isBypassed ? "Bypassed" : "Enabled")
             .accessibilityIdentifier("open-editor")
             .overlay {
                 EffectCardPointer(
                     click: openEditor, start: startDrag, move: updateDrag, end: endDrag,
-                    canDrag: canDrag, hover: updateHover
+                    canDrag: count > 1, hover: updateHover
                 )
                 .accessibilityHidden(true)
             }
@@ -1558,7 +1483,7 @@ private struct EffectRow: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if hasDivider, !isLifted { Divider().padding(.leading, 46).allowsHitTesting(false) }
+            if !isLast, !isLifted { Divider().padding(.leading, 46).allowsHitTesting(false) }
         }
         .clipShape(.rect(cornerRadius: isLifted ? HostAppearance.cornerRadius : 0))
         .shadow(color: isLifted ? .black.opacity(0.35) : .clear, radius: 9, y: 4)
@@ -1571,7 +1496,7 @@ private struct EffectRow: View {
 
     private var power: some View {
         let title = slot.isBypassed ? "Enable \(slot.name)" : "Bypass \(slot.name)"
-        return Button(action: toggleBypass) {
+        return Button { host.setEditingBypass(slot.id, !slot.isBypassed) } label: {
             Image(systemName: "power")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(HostAppearance.powerTint(isOn: !slot.isBypassed))
@@ -1580,8 +1505,7 @@ private struct EffectRow: View {
         .buttonStyle(.plain)
         .focused($focus, equals: .power)
         .focusEffectDisabled()
-        .help(title)
-        .accessibilityLabel(title)
+        .controlTitle(title)
         .accessibilityValue(slot.isBypassed ? "Off" : "On")
         .accessibilityIdentifier("bypass-effect")
     }
@@ -1589,10 +1513,10 @@ private struct EffectRow: View {
     private var moreActions: some View {
         HostActionMenuButton(title: "More actions for \(slot.name)", groups: [
             [
-                .init(title: "Move Up", isEnabled: canMoveUp) { move(-1) },
-                .init(title: "Move Down", isEnabled: canMoveDown) { move(1) },
+                .init(title: "Move Up", isEnabled: index > 0) { move(-1) },
+                .init(title: "Move Down", isEnabled: !isLast) { move(1) },
             ],
-            [.init(title: "Remove Effect", isDestructive: true, action: remove)],
+            [.init(title: "Remove Effect", isDestructive: true) { host.removeEditing(slot.id) }],
         ], hovered: hovered == .actions, focused: focus == .actions)
         .focused($focus, equals: .actions)
         .accessibilityIdentifier("effect-actions")
@@ -1606,9 +1530,8 @@ private struct EffectRow: View {
         let size = HostActionAppearance.size
         let step = size + actionSpacing
         let x = width - actionInset - point.x
-        let targets: [Target] = [.actions] + (showsPower ? [.power] : []) + (issue == nil ? [] : [.issue])
         let control = abs(point.y - HostAppearance.audioRowHeight / 2) <= size / 2
-            ? targets.enumerated().first { (step * CGFloat($0.offset)..<(step * CGFloat($0.offset) + size)).contains(x) }?.element
+            ? actions.enumerated().first { (step * CGFloat($0.offset)..<(step * CGFloat($0.offset) + size)).contains(x) }?.element
             : nil
         hover = Hover(slotID: slot.id, target: control ?? .card)
     }
@@ -1686,24 +1609,19 @@ private struct HostActionMenuButton: View {
                 .accessibilityHidden(true)
         }
         .focusEffectDisabled()
-        .help(title)
-        .accessibilityLabel(title)
+        .controlTitle(title)
     }
 
     private func showMenu() {
         guard anchor.window != nil else { return }
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let targets = groups.map { $0.map(MenuAction.init) }
-        for (index, group) in targets.enumerated() {
+        for (index, group) in groups.enumerated() {
             if index > 0 { menu.addItem(.separator()) }
-            for target in group { menu.addItem(target.makeItem()) }
+            for item in group { menu.addItem(ActionItem(item)) }
         }
-
         let bottom = anchor.isFlipped ? anchor.bounds.maxY : anchor.bounds.minY
-        withExtendedLifetime(targets) {
-            _ = menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bottom), in: anchor)
-        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bottom), in: anchor)
     }
 
     private struct MenuAnchor: NSViewRepresentable {
@@ -1713,24 +1631,20 @@ private struct HostActionMenuButton: View {
         func updateNSView(_ view: NSView, context: Context) {}
     }
 
-    private final class MenuAction: NSObject {
-        let item: Item
+    private final class ActionItem: NSMenuItem {
+        private var handler: (() -> Void)?
 
-        init(_ item: Item) {
-            self.item = item
-        }
-
-        func makeItem() -> NSMenuItem {
-            let menuItem = NSMenuItem(title: item.title, action: #selector(invoke), keyEquivalent: "")
-            menuItem.target = self
-            menuItem.isEnabled = item.isEnabled
+        convenience init(_ item: Item) {
+            self.init(title: item.title, action: #selector(invoke), keyEquivalent: "")
+            handler = item.action
+            target = self
+            isEnabled = item.isEnabled
             if item.isDestructive {
-                menuItem.attributedTitle = NSAttributedString(string: item.title, attributes: [.foregroundColor: NSColor.systemRed])
+                attributedTitle = NSAttributedString(string: item.title, attributes: [.foregroundColor: NSColor.systemRed])
             }
-            return menuItem
         }
 
-        @objc private func invoke() { item.action() }
+        @objc private func invoke() { handler?() }
     }
 }
 

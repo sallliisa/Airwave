@@ -4,7 +4,7 @@ The release workflow selects the `Airwave3` scheme for 3.x. The archive contains
 
 ## Build and check a local candidate
 
-1. Use full Xcode. Run the `Airwave3` and `Airwave3UI` scheme tests in Debug, then clean. Airwave 3 CI runs on pushes and pull requests targeting the v3 branches.
+1. Use full Xcode. Run the `Airwave3` and `Airwave3UI` scheme tests in Debug, then clean. Airwave 3 CI runs both suites and checks the Spatial presets on pushes and pull requests to `main` and the v3 branches.
 2. Archive the `Airwave3` scheme for generic macOS in Release with `ARCHS="arm64 x86_64"`. Set the version and build number on the archive command so the app and both extensions carry the same release metadata.
 3. Package the app with `ditto -c -k --sequesterRsrc --keepParent`. Run `scripts/verify-release-audio-unit.sh Airwave_v3.0.0.zip 3.0.0 3000000 --package-only` to verify signatures, component identifiers, executable slices, and the bundled preset files.
 4. In an isolated macOS test environment, run the same verifier without `--package-only` to register and validate both Audio Units from the packaged app.

@@ -1,341 +1,144 @@
-import AppKit
 import SwiftUI
 
+private extension SettingsPage {
+    var subtitle: String {
+        switch self {
+        case .general: "Choose your spatial profile and application preferences."
+        case .equalizer: "Import and choose an EqualizerAPO-format preset."
+        case .devices: "Configure stereo output channels or manage device profiles."
+        case .application: "Manage startup, updates, and app information."
+        }
+    }
+}
+
 struct SettingsView: View {
-    var showSetup: () -> Void
-    var page: Binding<SettingsPage>
+    @ObservedObject var state: SettingsWindowContentState
     @ObservedObject private var onboarding = OnboardingViewModel.shared
-    @ObservedObject private var hrirManager = HRIRManager.shared
-    @ObservedObject private var profiles = DeviceProfileManager.shared
-    @ObservedObject private var launchAtLogin = LaunchAtLoginManager.shared
-    @ObservedObject private var menuVisibility = MenuBarVisibilityManager.shared
-    @ObservedObject private var updateManager = UpdateManager.shared
     @EnvironmentObject private var viewModel: MenuBarViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var page: SettingsPage { state.settingsPage }
+
     var body: some View {
-        ZStack {
-            AirwavePalette.canvas.ignoresSafeArea()
-
-            AirwavePageLayout(mode: pageLayoutMode) {
-                ZStack(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        pageHeader
-
-                        Color.clear.frame(height: AirwaveLayout.pageHeaderContentMinimumSpacing)
-
-                        VStack(alignment: .leading, spacing: AirwaveLayout.sectionSpacing) {
-                            settingsPageContent
-                                .frame(maxWidth: .infinity, alignment: .topLeading)
-
-                            #if DEBUG
-                            if page.wrappedValue == .general {
-                                SettingsDebugHealthSection()
-                            }
-                            #endif
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .id(page.wrappedValue)
-                    .transition(pageRevealTransition)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .animation(settingsPageAnimation, value: page.wrappedValue)
+        AirwavePageLayout(mode: page == .general ? .fullScreen : .compact, page: page) {
+            pageHeader
+            VStack(alignment: .leading, spacing: AirwaveLayout.sectionSpacing) {
+                settingsPageContent.frame(maxWidth: .infinity, alignment: .topLeading)
+                #if DEBUG
+                if page == .general { SettingsDebugHealthSection() }
+                #endif
             }
-
         }
-        .frame(
-            width: SettingsWindowPresenter.contentSize.width,
-            height: SettingsWindowPresenter.contentSize.height
-        )
-        .preferredColorScheme(.dark)
-    }
-
-    private var pageLayoutMode: AirwavePageLayoutMode {
-        switch page.wrappedValue {
-        case .general: .fullScreen
-        case .equalizer: .compact
-        case .devices, .application: .compact
-        }
-    }
-
-    private var settingsPageAnimation: Animation? {
-        reduceMotion ? nil : AirwaveMotion.pageTransition
-    }
-
-    private var pageRevealTransition: AnyTransition {
-        reduceMotion ? .opacity : .airwaveBlurScaleReveal
-    }
-
-    @ViewBuilder
-    private var settingsPageContent: some View {
-        switch page.wrappedValue {
-        case .general:
-            generalPage
-        case .equalizer:
-            EqualizerSettingsView()
-        case .devices:
-            DeviceManagementView()
-        case .application:
-            applicationPage
-        }
-    }
-
-    private var generalPage: some View {
-        AirwaveEqualHeightColumnsLayout(spacing: AirwaveLayout.cardSpacing) {
-            spatialProfileSection
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            rightColumn
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    private var rightColumn: some View {
-        VStack(alignment: .leading, spacing: AirwaveLayout.sectionSpacing) {
-            applicationSection
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
+        .animation(reduceMotion ? nil : AirwaveMotion.pageTransition, value: page)
     }
 
     private var pageHeader: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .center, spacing: 14) {
-                if page.wrappedValue != .general {
-                    AirwaveIconButton(
-                        systemImage: "chevron.left",
-                        accessibilityLabel: "Back to Settings",
-                        help: "Back to Settings",
-                        isProminent: false,
-                        isEnabled: true
-                    ) {
-                        page.wrappedValue = .general
+            HStack(spacing: 14) {
+                if page != .general {
+                    AirwaveIconButton(systemImage: "chevron.left", accessibilityLabel: "Back to Settings") {
+                        state.selectSettingsPage(.general)
                     }
                 }
-                Text(pageTitle).font(.largeTitle.weight(.semibold))
-                if page.wrappedValue == .general, onboardingNeedsAttention {
-                    Label(
-                        onboarding.isComplete ? "Airwave needs attention" : "Complete setup",
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
+                Text(page == .general ? "Settings" : page.title).font(.largeTitle.weight(.semibold))
+                if page == .general, onboarding.needsSetupAttention {
+                    Label(onboarding.isComplete ? "Airwave needs attention" : "Complete setup",
+                          systemImage: "exclamationmark.triangle.fill")
                         .font(.callout.weight(.medium))
                         .foregroundStyle(.orange)
                 }
             }
-            Text(pageSubtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            Text(page.subtitle).font(.callout).foregroundStyle(.secondary)
         }
     }
 
-    private var pageTitle: String {
-        page.wrappedValue == .general ? "Settings" : page.wrappedValue.title
-    }
-
-    private var pageSubtitle: String {
-        switch page.wrappedValue {
+    @ViewBuilder
+    private var settingsPageContent: some View {
+        switch page {
         case .general:
-            "Choose your spatial profile and application preferences."
-        case .equalizer:
-            "Import and choose an EqualizerAPO-format preset."
-        case .devices:
-            "Configure stereo output channels or manage device profiles."
+            AirwaveEqualHeightColumnsLayout(spacing: AirwaveLayout.cardSpacing) {
+                VStack(alignment: .leading, spacing: 0) {
+                    AirwaveSectionHeader(title: "Spatial Profile", subtitle: "Choose the HRIR preset Airwave uses for spatial audio.")
+                        .padding(AirwaveLayout.cardPadding)
+                    Divider()
+                    AirwaveHRIRPicker(target: .editing).frame(minHeight: 300, maxHeight: .infinity)
+                }
+                .airwaveCard()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                navigation.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+        case .equalizer: EqualizerSettingsView()
+        case .devices: DeviceManagementView()
         case .application:
-            "Manage startup, updates, and app information."
-        }
-    }
-
-    private var spatialProfileSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            AirwaveSectionHeader(
-                title: "Spatial Profile",
-                subtitle: "Choose the HRIR preset Airwave uses for spatial audio."
-            )
-            .padding(AirwaveLayout.cardPadding)
-
-            Divider()
-
-            AirwaveHRIRPicker(
-                manager: hrirManager,
-                selectedID: profiles.editingProfile?.hrirPresetID,
-                onSelect: { viewModel.selectEditingHRIRPreset($0) },
-                onDelete: { preset in
-                    if profiles.editingProfile?.hrirPresetID == preset.id {
-                        viewModel.selectEditingHRIRPreset(nil)
-                    }
+            VStack(spacing: 0) {
+                AirwavePreferences()
+                Divider().padding(.leading, 30)
+                SoftwareUpdateRow()
+                Divider().padding(.leading, 30)
+                AirwaveSettingsRow(icon: "info.circle.fill", title: "About Airwave", subtitle: "Version and app information") {
+                    Button("About…", action: viewModel.showAbout).airwaveActionButton()
                 }
-            )
-            .frame(minHeight: 300, maxHeight: .infinity)
+            }
+            .airwaveCard()
         }
-        .background(AirwavePalette.raised, in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
-        .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    private var applicationSection: some View {
+    private var navigation: some View {
         VStack(alignment: .leading, spacing: AirwaveLayout.sectionContentSpacing) {
-            AirwaveSectionHeader(
-                title: "Application",
-                subtitle: "Startup, updates, setup, and app information."
-            )
-
+            AirwaveSectionHeader(title: "Application", subtitle: "Startup, updates, setup, and app information.")
             VStack(spacing: AirwaveLayout.cardSpacing) {
+                navigationCard(.equalizer, icon: "slider.horizontal.3")
+                navigationCard(.devices, icon: "headphones")
                 AirwaveNavigationCard(
-                    systemImage: "slider.horizontal.3",
-                    title: "Equalizer",
-                    subtitle: "Import and choose an EqualizerAPO-format preset."
-                ) {
-                    page.wrappedValue = .equalizer
-                }
-
-                AirwaveNavigationCard(
-                    systemImage: "headphones",
-                    title: "Registered Devices",
-                    subtitle: "Configure stereo output channels or manage device profiles."
-                ) {
-                    page.wrappedValue = .devices
-                }
-
-                AirwaveNavigationCard(
-                    systemImage: "sparkles",
-                    title: "Setup & Troubleshooting",
-                    subtitle: onboarding.isComplete && onboardingNeedsAttention
+                    systemImage: "sparkles", title: "Setup & Troubleshooting",
+                    subtitle: onboarding.isComplete && onboarding.needsSetupAttention
                         ? "Review current Airwave health issues and recovery steps."
                         : "Revisit the Airwave setup wizard.",
-                    showsWarning: onboardingNeedsAttention
+                    showsWarning: onboarding.needsSetupAttention
                 ) {
-                    showSetup()
+                    onboarding.prepareForPresentation(.voluntary)
+                    state.show(.setup, canReturnToSettings: true)
                 }
-
-                AirwaveNavigationCard(
-                    systemImage: "gearshape",
-                    title: "Application",
-                    subtitle: "Manage startup, updates, and app information."
-                ) {
-                    page.wrappedValue = .application
-                }
+                navigationCard(.application, icon: "gearshape")
             }
         }
     }
 
-    private var applicationPage: some View {
-        VStack(alignment: .leading, spacing: AirwaveLayout.sectionContentSpacing) {
-            VStack(spacing: 0) {
-                AirwaveSettingsRow(
-                    icon: "play.circle.fill",
-                    title: "Launch at Login",
-                    subtitle: "Open Airwave automatically when you log in"
-                ) {
-                    Toggle("", isOn: $launchAtLogin.isEnabled)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
+    private func navigationCard(_ page: SettingsPage, icon: String) -> some View {
+        AirwaveNavigationCard(systemImage: icon, title: page.title, subtitle: page.subtitle) {
+            state.selectSettingsPage(page)
+        }
+    }
+}
+
+private struct SoftwareUpdateRow: View {
+    @ObservedObject private var updates = UpdateManager.shared
+
+    private var status: (icon: String, color: Color, text: String) {
+        let check = "arrow.triangle.2.circlepath.circle.fill"
+        switch updates.state {
+        case .idle: return (check, .secondary, "Airwave \(updates.installedVersion)")
+        case .checking: return (check, .secondary, "Checking for updates…")
+        case .current: return (check, .secondary, "Airwave \(updates.installedVersion) is up to date")
+        case .available(let version): return ("arrow.down.circle.fill", .blue, "Airwave \(version) is available")
+        case .error(let message): return ("exclamationmark.triangle.fill", .orange, "Update check failed: \(message)")
+        }
+    }
+
+    var body: some View {
+        let display = status
+        AirwaveSettingsRow(icon: display.icon, title: "Software Update", subtitle: display.text,
+                           iconColor: display.color, subtitleLineLimit: 2) {
+            Group {
+                switch updates.state {
+                case .checking: ProgressView()
+                case .available: Button("Update…", action: updates.presentAvailableUpdate)
+                default: Button("Check for Updates…", action: updates.checkForUpdates)
                 }
-
-                Divider().padding(.leading, 30)
-
-                AirwaveSettingsRow(
-                    icon: "menubar.rectangle",
-                    title: "Show in Menu Bar",
-                    subtitle: "Keep Airwave available from the macOS menu bar."
-                ) {
-                    Toggle("", isOn: menuVisibility.visibilityBinding)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                }
-
-                Divider().padding(.leading, 30)
-
-                AirwaveSettingsRow(
-                    icon: updateIconName,
-                    title: "Software Update",
-                    subtitle: updateStatusText,
-                    iconColor: updateIconColor,
-                    subtitleLineLimit: 2
-                ) {
-                    if case .checking = updateManager.state {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Button(updateButtonTitle) {
-                            if case .available = updateManager.state {
-                                updateManager.presentAvailableUpdate()
-                            } else {
-                                updateManager.checkForUpdates()
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(!updateManager.canCheckForUpdates)
-                    }
-                }
-
-                Divider().padding(.leading, 30)
-
-                settingsActionRow(
-                    icon: "info.circle.fill",
-                    title: "About Airwave",
-                    subtitle: "Version and app information",
-                    buttonTitle: "About…",
-                    action: viewModel.showAbout
-                )
             }
-            .background(AirwavePalette.raised, in: RoundedRectangle(cornerRadius: AirwaveLayout.cardCornerRadius))
-        }
-    }
-
-    private func settingsActionRow(
-        icon: String,
-        title: String,
-        subtitle: String,
-        buttonTitle: String,
-        showsWarning: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        AirwaveSettingsRow(
-            icon: icon,
-            title: title,
-            subtitle: subtitle,
-            showsWarning: showsWarning
-        ) {
-            Button(buttonTitle, action: action)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .fixedSize()
-                .frame(width: 180, alignment: .trailing)
-        }
-    }
-
-    private var onboardingNeedsAttention: Bool {
-        onboarding.needsSetupAttention
-    }
-
-
-    private var updateStatusText: String {
-        switch updateManager.state {
-        case .idle: "Airwave \(updateManager.installedVersion)"
-        case .checking: "Checking for updates…"
-        case .current: "Airwave \(updateManager.installedVersion) is up to date"
-        case .available(let version): "Airwave \(version) is available"
-        case .error(let message): "Update check failed: \(message)"
-        }
-    }
-
-    private var updateButtonTitle: String {
-        if case .available = updateManager.state { return "Update…" }
-        return "Check for Updates…"
-    }
-
-    private var updateIconName: String {
-        switch updateManager.state {
-        case .available: "arrow.down.circle.fill"
-        case .error: "exclamationmark.triangle.fill"
-        default: "arrow.triangle.2.circlepath.circle.fill"
-        }
-    }
-
-    private var updateIconColor: Color {
-        switch updateManager.state {
-        case .available: .blue
-        case .error: .orange
-        default: .secondary
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(updates.state != .checking && !updates.canCheckForUpdates)
         }
     }
 }

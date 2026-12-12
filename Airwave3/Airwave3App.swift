@@ -123,17 +123,9 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func didWake() { host.resumeAfterWake() }
 
     @objc private func handleOpenEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
-        handleOpen(event)
-    }
-
-    private func handleOpen(_ event: NSAppleEventDescriptor) {
         let pid = event.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value ?? 0
         let sender = pid > 0 ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier : nil
         guard let intent = HostOpenIntent(event: event, sender: sender) else { return }
-        route(intent)
-    }
-
-    private func route(_ intent: HostOpenIntent) {
         if let page = launchRouting.receive(intent, setupComplete: shell.setupCompleted) { present(page) }
     }
 
@@ -160,7 +152,6 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
             window.titlebarAppearsTransparent = true
             window.titlebarSeparatorStyle = .none
             window.appearance = NSAppearance(named: .darkAqua)
-            window.backgroundColor = NSColor(srgbRed: 17 / 255, green: 17 / 255, blue: 17 / 255, alpha: 1)
             window.isMovableByWindowBackground = true
             window.backgroundColor = NSColor(HostAppearance.canvas)
             window.collectionBehavior.insert(.moveToActiveSpace)
@@ -209,14 +200,9 @@ struct HostLaunchEnvironment {
 #if DEBUG
         let environment = ProcessInfo.processInfo.environment
         let profile = environment["SYSTEM_AUDIO_HOST_TEST_PROFILE"].map { URL(filePath: $0) }
-        let hostedByXCTest = ["XCTestConfigurationFilePath", "XCTestSessionIdentifier", "XCInjectBundleInto"]
-            .contains { environment[$0] != nil }
-        if profile != nil || hostedByXCTest {
+        if AudioCapturePolicy.current.isTestHost {
             let defaults = FixtureDefaults(file: profile?.appendingPathExtension("preferences"))
-            if hostedByXCTest, environment["SYSTEM_AUDIO_HOST_LIVE"] == "1" {
-                // The live tests own the route. Keep the test runner's normal mixer off.
-                defaults.set(false, forKey: "ProcessingEnabled")
-            }
+            defaults.set(false, forKey: "ProcessingEnabled")
             self.defaults = defaults
             let testProfile = profile ?? FileManager.default.temporaryDirectory
                 .appending(path: "system-audio-host-xctest-\(UUID()).plist")

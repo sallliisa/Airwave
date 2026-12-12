@@ -44,7 +44,4 @@ final class MenuBarVisibilityManager: ObservableObject {
         )
     }
 
-    func applyActivationPolicy() {
-        ApplicationLifecycleCoordinator.shared.updateActivationPolicy()
-    }
 }

@@ -59,16 +59,8 @@ final class MenuBarViewModel: ObservableObject {
         profileManager.setOutputChannels(channels, for: deviceUID)
     }
 
-    var currentHRIRPreset: HRIRPreset? {
-        hrirManager.presets.first { $0.id == profileManager.currentProfile?.hrirPresetID }
-    }
-
     static func sortedPresets(_ presets: [HRIRPreset]) -> [HRIRPreset] {
         presets.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    func openPresetsDirectory() {
-        hrirManager.openPresetsDirectory()
     }
 
     var presentation: RuntimeMenuPresentation {
@@ -83,11 +75,6 @@ final class MenuBarViewModel: ObservableObject {
         runtimeActions.openSystemAudioRecordingSettings()
     }
 
-    func openSupport() {
-        guard let url = URL(string: "https://github.com/sallliisa/Airwave/issues") else { return }
-        NSWorkspace.shared.open(url)
-    }
-
     func showAbout() {
         closeMenuBarPopover()
         ApplicationLifecycleCoordinator.shared.prepareToPresentUserWindow()
@@ -99,7 +86,7 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     func closeMenuBarPopover() {
-        NSApp.windows.first(where: ApplicationLifecycleCoordinator.isMenuBarPopover)?.close()
+        NSApp.windows.first(where: \.isMenuBarPopover)?.close()
     }
 
     func quitApp() {

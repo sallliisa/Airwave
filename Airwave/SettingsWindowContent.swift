@@ -1,31 +1,11 @@
 import AppKit
 import SwiftUI
 
-private struct SettingsWindowAccessor: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            guard let window = view.window else { return }
-            SettingsWindowPresenter.register(window)
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            guard let window = nsView.window else { return }
-            SettingsWindowPresenter.register(window)
-        }
-    }
-}
-
 struct SettingsWindowContent: View {
     @ObservedObject var state: SettingsWindowContentState
     @ObservedObject private var onboarding = OnboardingViewModel.shared
-    @ObservedObject private var hrirManager = HRIRManager.shared
     @ObservedObject private var profiles = DeviceProfileManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var onboardingNavigationDirection: OnboardingNavigationDirection = .forward
     @State private var isQuitConfirmationPresented = false
 
     private var modeTransition: Animation {
@@ -34,6 +14,7 @@ struct SettingsWindowContent: View {
 
     var body: some View {
         ZStack {
+            AirwavePalette.canvas.ignoresSafeArea()
             pageContent
 
             VStack(spacing: 0) {
@@ -52,7 +33,7 @@ struct SettingsWindowContent: View {
         .frame(width: SettingsWindowPresenter.contentSize.width, height: SettingsWindowPresenter.contentSize.height)
         .animation(modeTransition, value: state.mode)
         .animation(modeTransition, value: state.canReturnToSettings)
-        .background(SettingsWindowAccessor())
+        .preferredColorScheme(.dark)
         .clipped()
         .confirmationDialog(
             "Quit Airwave?",
@@ -72,10 +53,8 @@ struct SettingsWindowContent: View {
         switch state.mode {
         case .setup:
             OnboardingView(
-                viewModel: OnboardingViewModel.shared,
-                navigationDirection: $onboardingNavigationDirection,
+                viewModel: onboarding,
                 canReturnToSettings: state.canReturnToSettings,
-                onComplete: { state.show(.settings) },
                 onReturnToSettings: { state.show(.settings) },
                 onOpenEqualizerSettings: {
                     state.show(.settings)
@@ -84,14 +63,8 @@ struct SettingsWindowContent: View {
             )
             .transition(pageRevealTransition)
         case .settings:
-            SettingsView(showSetup: {
-                OnboardingViewModel.shared.prepareForPresentation(.voluntary)
-                state.show(.setup, canReturnToSettings: true)
-            }, page: Binding(
-                get: { state.settingsPage },
-                set: { state.selectSettingsPage($0) }
-            ))
-            .transition(pageRevealTransition)
+            SettingsView(state: state)
+                .transition(pageRevealTransition)
         }
     }
 
@@ -103,21 +76,7 @@ struct SettingsWindowContent: View {
     private var topBarCenter: some View {
         switch state.mode {
         case .setup:
-            OnboardingProgressIndicator(
-                currentStep: onboarding.currentStep,
-                permission: onboarding.permissionPresentation,
-                hasCaptureFailureGuidance: onboarding.captureFailureGuidance != nil,
-                hasPreset: profiles.currentProfile?.hrirPresetID != nil,
-                isReady: onboarding.runtime.isSetupHealthy,
-                onSelect: { step in
-                    onboardingNavigationDirection = step.index > onboarding.currentStep.index
-                        ? .forward
-                        : .backward
-                    withAnimation(onboardingPageAnimation) {
-                        onboarding.selectStep(step)
-                    }
-                }
-            )
+            OnboardingProgressIndicator(model: onboarding)
         case .settings:
             if state.settingsPage == .general || state.settingsPage == .equalizer {
                 deviceMenu
@@ -163,7 +122,7 @@ struct SettingsWindowContent: View {
     private var topBarTrailing: some View {
         switch state.mode {
         case .setup:
-            Text("Page \(onboardingPageNumber) of \(OnboardingStepV2.allCases.count)")
+            Text("Page \(onboarding.currentStep.pageNumber) of \(OnboardingStepV2.allCases.count)")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
         case .settings:
@@ -181,13 +140,4 @@ struct SettingsWindowContent: View {
             .help("Quit Airwave and stop audio processing")
         }
     }
-
-    private var onboardingPageNumber: Int {
-        (OnboardingStepV2.allCases.firstIndex(of: onboarding.currentStep) ?? 0) + 1
-    }
-
-    private var onboardingPageAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.16) : AirwaveMotion.pageTransition
-    }
-
 }

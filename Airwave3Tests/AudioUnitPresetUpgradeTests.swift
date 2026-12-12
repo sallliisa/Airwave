@@ -5,13 +5,8 @@ import XCTest
 final class AudioUnitPresetUpgradeTests: XCTestCase {
     @MainActor
     func testRetryResumesWithoutOverwritingOrDuplicatingNativePresets() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        let suite = "AudioUnitPresetUpgradeTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: folder)
-        }
+        let defaults = try isolatedDefaults()
+        let folder = try scratchDirectory()
         let store = PresetMigrationStore(url: folder.appending(path: "staged.plist"))
         let unit = try PresetUnit(componentDescription: ComponentID.airwaveEqualizer.description)
         unit.records["Desk"] = document(name: "Desk", preamp: -2)

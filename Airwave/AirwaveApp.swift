@@ -7,6 +7,7 @@ struct AirwaveApp: App {
     @StateObject private var menuVisibility = MenuBarVisibilityManager.shared
 
     init() {
+        guard !AudioCapturePolicy.current.isTestHost else { return }
         do {
             try SettingsSchemaV2Migrator(
                 defaults: .standard,

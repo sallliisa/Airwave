@@ -3,14 +3,7 @@ import Combine
 
 nonisolated enum RuntimeHealthIssue: Equatable, Sendable {
     enum Category: Int, CaseIterable, Sendable {
-        case permission
-        case output
-        case routing
-        case capture
-        case pipeline
-        case recovery
-        case spatial
-        case equalizer
+        case permission, output, routing, capture, pipeline, recovery, spatial, equalizer
     }
 
     case permissionRequired
@@ -112,7 +105,8 @@ final class AudioRuntimeState: ObservableObject {
         self.currentOutput = currentOutput
         self.currentRouting = currentRouting
         self.warningMessage = warningMessage
-        self.healthIssues = Self.sortedIssues(healthIssues)
+        let issues = Dictionary(healthIssues.map { ($0.category, $0) }, uniquingKeysWith: { _, latest in latest })
+        self.healthIssues = RuntimeHealthIssue.Category.allCases.compactMap { issues[$0] }
     }
 
     func setCaptureAccess(_ captureAccess: CaptureAccess) {
@@ -144,7 +138,7 @@ final class AudioRuntimeState: ObservableObject {
     func setHealthIssue(_ issue: RuntimeHealthIssue?, for category: RuntimeHealthIssue.Category) {
         var issuesByCategory = Dictionary(uniqueKeysWithValues: healthIssues.map { ($0.category, $0) })
         issuesByCategory[category] = issue
-        healthIssues = Self.sortedIssues(Array(issuesByCategory.values))
+        healthIssues = RuntimeHealthIssue.Category.allCases.compactMap { issuesByCategory[$0] }
     }
 
     func clearHealthIssues() {
@@ -161,10 +155,5 @@ final class AudioRuntimeState: ObservableObject {
         self.currentOutput = output
         self.status = status
         self.warningMessage = warning
-    }
-
-    private static func sortedIssues(_ issues: [RuntimeHealthIssue]) -> [RuntimeHealthIssue] {
-        let issuesByCategory = Dictionary(uniqueKeysWithValues: issues.map { ($0.category, $0) })
-        return RuntimeHealthIssue.Category.allCases.compactMap { issuesByCategory[$0] }
     }
 }

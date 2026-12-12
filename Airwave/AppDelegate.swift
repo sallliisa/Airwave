@@ -1,27 +1,17 @@
 import AppKit
-import Combine
 import os
-import SwiftUI
 
 @MainActor
-protocol ApplicationLifecycleApplication: ApplicationActivationPolicyApplying {
+protocol ApplicationLifecycleApplication: AnyObject {
+    @discardableResult func setActivationPolicy(_ activationPolicy: NSApplication.ActivationPolicy) -> Bool
     var windows: [NSWindow] { get }
     func terminate(_ sender: Any?)
 }
 
 extension NSApplication: ApplicationLifecycleApplication {}
 
-nonisolated enum LaunchWindowAction: Equatable {
-    case none
-    case setup
-    case settings
-}
-
-nonisolated enum LaunchWindowEvent: Equatable {
-    case loginItemLaunch
-    case userColdOpen
-    case userReopen
-}
+nonisolated enum LaunchWindowAction: String { case none, setup, settings }
+nonisolated enum LaunchWindowEvent: String { case loginItemLaunch, userColdOpen, userReopen }
 
 nonisolated struct LaunchWindowPendingAction: Equatable {
     let event: LaunchWindowEvent
@@ -43,24 +33,8 @@ nonisolated struct AppleEventDeliveryToken: Hashable {
 }
 
 nonisolated enum LaunchWindowPolicy {
-    static func action(
-        for event: LaunchWindowEvent,
-        setupIsComplete: Bool,
-        showsMenuBar: Bool
-    ) -> LaunchWindowAction {
-        switch event {
-        case .loginItemLaunch:
-            return .none
-        case .userColdOpen, .userReopen:
-            return userOpen(setupIsComplete: setupIsComplete, showsMenuBar: showsMenuBar)
-        }
-    }
-
-    private static func userOpen(
-        setupIsComplete: Bool,
-        showsMenuBar: Bool
-    ) -> LaunchWindowAction {
-        _ = showsMenuBar // User opens always present a window, independent of menu-bar visibility.
+    static func action(for event: LaunchWindowEvent, setupIsComplete: Bool) -> LaunchWindowAction {
+        if event == .loginItemLaunch { return .none }
         return setupIsComplete ? .settings : .setup
     }
 }
@@ -72,43 +46,22 @@ nonisolated struct LaunchWindowCoordinator: Equatable {
     mutating func action(
         for event: LaunchWindowEvent,
         setupIsComplete: Bool,
-        showsMenuBar: Bool,
         isReady: Bool = true,
         deliveryToken: AppleEventDeliveryToken? = nil
     ) -> LaunchWindowAction {
-        guard accept(deliveryToken) else { return .none }
+        if let deliveryToken, !handledDeliveryTokens.insert(deliveryToken).inserted { return .none }
         guard isReady else {
             pendingEvents.append(event)
             return .none
         }
-        return LaunchWindowPolicy.action(
-            for: event,
-            setupIsComplete: setupIsComplete,
-            showsMenuBar: showsMenuBar
-        )
+        return LaunchWindowPolicy.action(for: event, setupIsComplete: setupIsComplete)
     }
 
-    mutating func drainPendingActions(
-        setupIsComplete: Bool,
-        showsMenuBar: Bool
-    ) -> [LaunchWindowPendingAction] {
-        let events = pendingEvents
-        pendingEvents.removeAll()
-        return events.map {
-            LaunchWindowPendingAction(
-                event: $0,
-                action: LaunchWindowPolicy.action(
-                    for: $0,
-                    setupIsComplete: setupIsComplete,
-                    showsMenuBar: showsMenuBar
-                )
-            )
+    mutating func drainPendingActions(setupIsComplete: Bool) -> [LaunchWindowPendingAction] {
+        defer { pendingEvents.removeAll() }
+        return pendingEvents.map {
+            .init(event: $0, action: LaunchWindowPolicy.action(for: $0, setupIsComplete: setupIsComplete))
         }
-    }
-
-    private mutating func accept(_ deliveryToken: AppleEventDeliveryToken?) -> Bool {
-        guard let deliveryToken else { return true }
-        return handledDeliveryTokens.insert(deliveryToken).inserted
     }
 }
 
@@ -120,22 +73,13 @@ nonisolated enum LaunchWindowAppleEventClassifier {
         senderBundleIdentifier: String? = nil
     ) -> LaunchWindowEvent? {
         guard descriptor.eventClass == AEEventClass(kCoreEventClass) else { return nil }
+        let isLogin = senderBundleIdentifier == loginWindowBundleIdentifier
         switch descriptor.eventID {
         case AEEventID(kAEOpenApplication):
-            if descriptor.paramDescriptor(forKeyword: AEKeyword(keyAELaunchedAsLogInItem)) != nil {
-                return .loginItemLaunch
-            }
-            if senderBundleIdentifier == loginWindowBundleIdentifier {
-                return .loginItemLaunch
-            }
-            return .userColdOpen
-        case AEEventID(kAEReopenApplication):
-            if senderBundleIdentifier == loginWindowBundleIdentifier {
-                return .loginItemLaunch
-            }
-            return .userReopen
-        default:
-            return nil
+            let marker = descriptor.paramDescriptor(forKeyword: AEKeyword(keyAELaunchedAsLogInItem))
+            return isLogin || marker != nil ? .loginItemLaunch : .userColdOpen
+        case AEEventID(kAEReopenApplication): return isLogin ? .loginItemLaunch : .userReopen
+        default: return nil
         }
     }
 }
@@ -208,10 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     override convenience init() {
-        self.init(
-            appleEventRouter: NSAppleEventManager.shared(),
-            senderResolver: SystemAppleEventSenderResolver()
-        )
+        self.init(appleEventRouter: NSAppleEventManager.shared())
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -231,30 +172,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        guard !AudioCapturePolicy.current.isTestHost else { return }
         AudioRuntimeController.shared.refreshSystemAudioAccess()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Logger.log("[AppDelegate] Airwave safe shell launched")
+        guard !AudioCapturePolicy.current.isTestHost else { return }
         ApplicationLifecycleCoordinator.shared.updateActivationPolicy()
         DeviceProfileRuntimeCoordinator.shared.launch()
         OutputDeviceDiscoveryCoordinator.shared.launch()
         runtimeIsReady = true
         drainPendingLaunchWindowEvents()
 
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(willSleep),
-            name: NSWorkspace.willSleepNotification, object: nil
-        )
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(didWake),
-            name: NSWorkspace.didWakeNotification, object: nil
-        )
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(willPowerOff),
-            name: NSWorkspace.willPowerOffNotification, object: nil
-        )
-
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(willPowerOff), name: NSWorkspace.willPowerOffNotification, object: nil)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -314,7 +247,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let action = launchWindowCoordinator.action(
             for: launchEvent,
             setupIsComplete: OnboardingViewModel.shared.isComplete,
-            showsMenuBar: MenuBarVisibilityManager.shared.isVisible,
             isReady: runtimeIsReady,
             deliveryToken: AppleEventDeliveryToken(event: event)
         )
@@ -331,15 +263,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func drainPendingLaunchWindowEvents() {
         let actions = launchWindowCoordinator.drainPendingActions(
-            setupIsComplete: OnboardingViewModel.shared.isComplete,
-            showsMenuBar: MenuBarVisibilityManager.shared.isVisible
+            setupIsComplete: OnboardingViewModel.shared.isComplete
         )
-        actions.forEach {
-            Logger.log("[AppDelegate] Queued Apple event \($0.event) -> \($0.action)")
+        for entry in actions {
+            Logger.log("[AppDelegate] Queued Apple event \(entry.event) -> \(entry.action)")
             Self.launchRoutingLogger.info(
-                "event=\(self.eventKind(for: $0.event), privacy: .public) intent=\(self.intentName(for: $0.event), privacy: .public) action=\(self.actionName(for: $0.action), privacy: .public) phase=drained"
+                "event=\((entry.event == .userReopen ? "reopen" : "open"), privacy: .public) intent=\(entry.event.rawValue, privacy: .public) action=\(entry.action.rawValue, privacy: .public) phase=drained"
             )
-            self.presentWindow(for: $0.action)
+            self.presentWindow(for: entry.action)
         }
     }
 
@@ -354,35 +285,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forKeyword: AEKeyword(keyAELaunchedAsLogInItem)
         ) != nil
         Self.launchRoutingLogger.info(
-            "event=\(self.eventKind(for: event.eventID), privacy: .public) marker=\(markerPresent, privacy: .public) sender=\(senderBundleIdentifier ?? "unresolved", privacy: .public) intent=\(self.intentName(for: intent), privacy: .public) action=\(self.actionName(for: action), privacy: .public) phase=\(phase, privacy: .public)"
+            "event=\(self.eventKind(for: event.eventID), privacy: .public) marker=\(markerPresent, privacy: .public) sender=\(senderBundleIdentifier ?? "unresolved", privacy: .public) intent=\(intent.rawValue, privacy: .public) action=\(action.rawValue, privacy: .public) phase=\(phase, privacy: .public)"
         )
     }
 
     private func eventKind(for eventID: AEEventID) -> String {
         eventID == AEEventID(kAEOpenApplication) ? "open" : "reopen"
-    }
-
-    private func eventKind(for event: LaunchWindowEvent) -> String {
-        switch event {
-        case .loginItemLaunch, .userColdOpen: "open"
-        case .userReopen: "reopen"
-        }
-    }
-
-    private func intentName(for event: LaunchWindowEvent) -> String {
-        switch event {
-        case .loginItemLaunch: "loginItemLaunch"
-        case .userColdOpen: "userColdOpen"
-        case .userReopen: "userReopen"
-        }
-    }
-
-    private func actionName(for action: LaunchWindowAction) -> String {
-        switch action {
-        case .none: "none"
-        case .setup: "setup"
-        case .settings: "settings"
-        }
     }
 
     @objc private func willSleep() { AudioRuntimeController.shared.willSleep() }

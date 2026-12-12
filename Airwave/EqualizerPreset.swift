@@ -116,11 +116,6 @@ nonisolated struct EqualizerPreset: Identifiable, Equatable {
     let definition: EqualizerDefinition
 }
 
-nonisolated enum EqualizerSelection: Equatable {
-    case none
-    case preset(UUID)
-}
-
 struct EqualizerPresetMetadata: Codable, Equatable {
     let id: UUID
     let filename: String
