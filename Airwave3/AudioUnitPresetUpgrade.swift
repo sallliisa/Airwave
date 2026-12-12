@@ -4,51 +4,51 @@ import Foundation
 @MainActor enum AudioUnitPresetUpgrade {
     static func migrate(from store: PresetMigrationStore, defaults: UserDefaults,
                         instantiate: EffectCatalog.Instantiate) async throws {
-        guard !defaults.bool(forKey: "Airwave.UpgradeTo3.AudioUnitPresetsCompleted") else { return }
-        var firstError: Error?
-        for (component, effectName) in [(ComponentID.airwaveSpatial, "Spatial"), (.airwaveEqualizer, "Equalizer")] {
-            let completionKey = "Airwave.UpgradeTo3.AudioUnitPresets.\(effectName)"
-            guard !defaults.bool(forKey: completionKey) else { continue }
-            do {
-                let entries = try store.load(for: component)
-                let importedKey = completionKey + ".ImportedIDs"
-                var imported = Set(defaults.stringArray(forKey: importedKey) ?? [])
-                let pending = entries.filter { !imported.contains($0.id.uuidString) }
-                if !pending.isEmpty {
-                    let unit = try await instantiate(component)
-                    guard unit.supportsUserPresets else {
-                        throw PresetImportError("The \(effectName) Audio Unit isn't ready to import saved presets.")
-                    }
-                    var entryError: Error?
-                    for entry in pending {
-                        try Task.checkCancellation()
-                        do {
-                            try importPreset(entry, into: unit)
-                            imported.insert(entry.id.uuidString)
-                            defaults.set(imported.sorted(), forKey: importedKey)
-                        } catch {
-                            if entryError == nil { entryError = error }
-                        }
-                    }
-                    if let entryError { throw entryError }
+        let allCompletedKey = "Airwave.UpgradeTo3.AudioUnitPresetsCompleted"
+        guard !defaults.bool(forKey: allCompletedKey) else { return }
+        let effects = [(ComponentID.airwaveSpatial, "Spatial"), (.airwaveEqualizer, "Equalizer")]
+        try await importAll(effects) { component, effectName in
+            let effectKey = "Airwave.UpgradeTo3.AudioUnitPresets.\(effectName)"
+            guard !defaults.bool(forKey: effectKey) else { return }
+            let entries = try store.load(for: component)
+            let importedKey = effectKey + ".ImportedIDs"
+            var imported = Set(defaults.stringArray(forKey: importedKey) ?? [])
+            let pending = entries.filter { !imported.contains($0.id.uuidString) }
+            if !pending.isEmpty {
+                let unit = try await instantiate(component)
+                guard unit.supportsUserPresets else {
+                    throw PresetImportError(errorDescription: "The \(effectName) Audio Unit isn't ready to import saved presets.")
                 }
-                defaults.set(true, forKey: completionKey)
-            } catch {
+                try await importAll(pending) { entry in
+                    try Task.checkCancellation()
+                    try importPreset(entry, into: unit)
+                    imported.insert(entry.id.uuidString)
+                    defaults.set(imported.sorted(), forKey: importedKey)
+                }
+            }
+            defaults.set(true, forKey: effectKey)
+        }
+        defaults.set(true, forKey: allCompletedKey)
+    }
+
+    private static func importAll<Item>(_ items: [Item], _ perform: @MainActor (Item) async throws -> Void) async throws {
+        var firstError: Error?
+        for item in items {
+            do { try await perform(item) }
+            catch {
                 try Task.checkCancellation()
-                if firstError == nil { firstError = error }
+                firstError = firstError ?? error
             }
         }
         if let firstError { throw firstError }
-        defaults.set(true, forKey: "Airwave.UpgradeTo3.AudioUnitPresetsCompleted")
     }
 
     private struct PresetImportError: LocalizedError {
         let errorDescription: String?
-        init(_ message: String) { errorDescription = message }
     }
 
     private static func importPreset(_ entry: PresetMigrationStore.Entry, into unit: AUAudioUnit) throws {
-        let invalid = PresetImportError("The preset “\(entry.name)” could not be restored.")
+        let invalid = PresetImportError(errorDescription: "The preset “\(entry.name)” could not be restored.")
         guard let state = try PlistFile.dictionary(entry.state) else { throw invalid }
         let existing = unit.userPresets
         var name = entry.name, suffix = 2

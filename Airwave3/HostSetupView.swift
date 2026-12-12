@@ -44,13 +44,13 @@ struct HostSetupProgress: View {
 struct HostSetupView: View {
     @ObservedObject var host: HostController
     @ObservedObject var shell: ShellModel
-    @Binding var step: HostSetupStep
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var output: HostDeviceTarget? { host.outputDevices.first(where: \.isCurrent) }
     private var canFinish: Bool {
         output != nil && (host.captureCheck == .verified || (shell.setupCompleted && host.captureCheck == .idle))
     }
     var body: some View {
+        let step = shell.setupCheckpoint
         ZStack(alignment: .bottom) {
             stepPage(step).id(step).transition(.opacity).padding(.bottom, 64)
             HStack(spacing: 10) {
@@ -61,13 +61,14 @@ struct HostSetupView: View {
                 Spacer()
                 if step != .welcome {
                     let finishing = step == .finish
-                    navigation("Back", icon: "chevron.left", prominent: false) { step = HostSetupStep.allCases[step.index - 1] }
+                    let blocked = finishing && !canFinish
+                    navigation("Back", icon: "chevron.left", prominent: false) { shell.setupCheckpoint = HostSetupStep.allCases[step.index - 1] }
                         .accessibilityIdentifier("setup-back")
                     navigation(finishing ? "Finish Setup" : "Continue", icon: finishing ? "play.fill" : "arrow.right", prominent: true) {
                         if finishing { shell.finishSetup() }
-                        else { step = HostSetupStep.allCases[step.index + 1] }
+                        else { shell.setupCheckpoint = HostSetupStep.allCases[step.index + 1] }
                     }
-                    .disabled(finishing && !canFinish).opacity(finishing && !canFinish ? 0.35 : 1)
+                    .disabled(blocked).opacity(blocked ? 0.35 : 1)
                     .keyboardShortcut(.defaultAction).accessibilityIdentifier(finishing ? "finish-setup" : "setup-next")
                 }
             }
@@ -80,7 +81,7 @@ struct HostSetupView: View {
         if page == .welcome {
             welcome
         } else {
-            HostPage(title: page.presentation.title, subtitle: page.presentation.subtitle, spacing: 24) {
+            hostPage(title: page.presentation.title, subtitle: page.presentation.subtitle, spacing: 24) {
                 VStack(alignment: .leading, spacing: page == .finish ? 16 : 12) { content(for: page) }
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -99,7 +100,7 @@ struct HostSetupView: View {
                 Text(HostSetupStep.welcome.presentation.subtitle).font(.system(size: 14)).multilineTextAlignment(.center)
                     .foregroundStyle(.secondary).lineSpacing(3).frame(maxWidth: 360).fixedSize(horizontal: false, vertical: true)
             }
-            Button { step = .capture } label: {
+            Button { shell.setupCheckpoint = .capture } label: {
                 HStack(spacing: 8) {
                     Text("Get Started")
                     Image(systemName: "arrow.right").accessibilityHidden(true)
@@ -123,7 +124,7 @@ struct HostSetupView: View {
     }
 
     private func info(_ title: String, _ icon: String, _ color: Color, _ detail: String? = nil) -> some View {
-        HostSettingsRow(icon: icon, title: title, subtitle: detail, iconColor: color) { EmptyView() }
+        hostSettingsRow(icon: icon, title: title, subtitle: detail, iconColor: color) { EmptyView() }
             .padding(.vertical, 4).hostPanel()
     }
 
@@ -158,7 +159,7 @@ struct HostSetupView: View {
                 info("Audio output ready", "speaker.wave.2", .green, host.outputName)
             } else {
                 info("Audio access is required", "exclamationmark.triangle.fill", .orange, "Run the audio test to finish setup.")
-                Button("Review Audio Access") { step = .capture }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Review Audio Access") { shell.setupCheckpoint = .capture }.buttonStyle(.borderedProminent).controlSize(.small)
             }
             HostPreferenceRows(shell: shell)
         }

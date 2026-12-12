@@ -78,7 +78,7 @@ class HostTestCase: XCTestCase {
     }
 
     func testHeadroomOnlyLimitsProcessedAudio() async throws {
-        let effect = try await LiveEffect.load(EffectSlot(spatial), sampleRate: 48_000, maximumFrames: 1024)
+        let effect = try await LiveEffect(EffectSlot(spatial), sampleRate: 48_000, maximumFrames: 1024)
         let chain = RenderChain()
         chain.replace(with: [effect])
         let signal = (0..<1024).map { sin(Float($0) * 0.32) * 10 }
@@ -145,7 +145,7 @@ class HostTestCase: XCTestCase {
         let main = TapInput(channels: (0..<6).map(plane), gain: nil)
         let app = TapInput(channels: [plane(0), plane(1)], gain: AppMixerGain(0.25))
         let route = StereoIOBridge(tapInputs: [main, app], sampleRate: 48_000, outputLeft: plane(3), outputRight: plane(0),
-                                   verification: false, inputLayout: .surround51, clearsUnusedOutputs: true) {
+                                   inputLayout: .surround51, clearsUnusedOutputs: true) {
             _, planes, _, _, left, right, _ in
             guard let planes, planes.count == 6 else { return XCTFail("Lost surround channels") }
             XCTAssertEqual(planes[0]?[0], 1.25)

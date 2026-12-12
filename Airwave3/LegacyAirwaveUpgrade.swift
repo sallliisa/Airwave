@@ -39,9 +39,8 @@ struct LegacyAirwaveUpgrade {
         let sandboxLibrary = home.appending(path: "Library/Containers/\(domain)/Data/Library", directoryHint: .isDirectory)
         let managedLibrary = sandboxLibrary.appending(path: "Application Support/Airwave", directoryHint: .isDirectory)
         let preferencesURL = sandboxLibrary.appending(path: "Preferences/\(domain).plist")
-        let directPreferences = Dictionary(uniqueKeysWithValues: legacyKeys.compactMap { key in
-            defaults.object(forKey: key).map { (key, $0) }
-        })
+        var directPreferences: [String: Any] = [:]
+        for key in legacyKeys { directPreferences[key] = defaults.object(forKey: key) }
         let direct = Source(preferences: directPreferences, library: applicationSupport.appending(path: "Airwave"))
         guard let bytes = try PlistFile.read(preferencesURL) else {
             let sandbox = Source(preferences: [:], library: managedLibrary)
@@ -58,16 +57,15 @@ struct LegacyAirwaveUpgrade {
     static func migrate(defaults: UserDefaults, store: ProfileStore, presetLibrary: PresetMigrationStore,
                         source: () throws -> Source) throws -> Bool {
         let needsProfiles = !defaults.bool(forKey: migrationKey)
-        let needsLibrary = !defaults.bool(forKey: libraryMigrationKey)
+        let needsLibrary = !hasStagedPresets(defaults: defaults)
         guard needsProfiles || needsLibrary else { return false }
         let old = try source()
         guard old.exists else { return false }
         let entries = PresetMigrationStore.legacyEntries(at: old.library)
         let libraryResult = Result {
-            if needsLibrary {
-                try presetLibrary.mergeLegacy(entries)
-                defaults.set(true, forKey: libraryMigrationKey)
-            }
+            guard needsLibrary else { return }
+            try presetLibrary.mergeLegacy(entries)
+            defaults.set(true, forKey: libraryMigrationKey)
         }
         if needsProfiles { try migrateProfiles(from: old, entries: entries, defaults: defaults, store: store) }
         try libraryResult.get()

@@ -13,7 +13,6 @@ struct PresetMigrationStore {
 
     private struct Document: Codable {
         var entries: [Entry] = [], deleted: Set<Key> = []
-        private enum CodingKeys: CodingKey { case entries, deleted }
         init() {}
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)

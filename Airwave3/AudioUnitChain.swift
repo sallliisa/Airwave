@@ -39,36 +39,27 @@ struct EffectCatalog {
 }
 
 final class LiveEffect {
-    let unit: AUAudioUnit, stage: EffectRenderStage
-    let headroomSampleRate: Double?
+    let unit: AUAudioUnit
+    fileprivate let headroomSampleRate: Double?
     @MainActor var reportedRenderFailure = false
-    @MainActor static func load(_ slot: EffectSlot, sampleRate: Double, maximumFrames: UInt32,
-        spatialLayout: InputLayout? = nil, equalizerOutput: (uid: String, name: String, channelCount: Int?)? = nil,
-        instantiate: EffectCatalog.Instantiate = EffectCatalog.systemInstantiate) async throws -> LiveEffect {
-        let unit = try await instantiate(slot.component)
-        try Task.checkCancellation()
-        let preparation = Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
-            return try PreparedEffect(effect: LiveEffect(unit, slot: slot, sampleRate: sampleRate, maximumFrames: maximumFrames,
-                spatialLayout: spatialLayout, equalizerOutput: equalizerOutput))
-        }
-        return try await withTaskCancellationHandler {
-            let effect = try await preparation.value.effect
-            try Task.checkCancellation()
-            if slot.migrationIssue != nil {
-                guard let restored = unit.fullStateForDocument, !PresetDocument.hasSelection(restored, for: slot.component)
-                else { throw EffectError.invalidState }
-            }
-            return effect
-        } onCancel: { preparation.cancel() }
+    private struct Input {
+        var left, right: UnsafePointer<Float>?
+        var channels: UnsafePointer<UnsafePointer<Float>?>?
+        var frames: UInt32 = 0
+        var sampleTime: Float64?
     }
 
-    // The worker exclusively owns the Audio Unit until its render resources are ready.
-    private struct PreparedEffect: @unchecked Sendable {
-        let effect: LiveEffect
-    }
-    private init(_ unit: AUAudioUnit, slot: EffectSlot, sampleRate: Double, maximumFrames: UInt32,
-        spatialLayout: InputLayout?, equalizerOutput: (uid: String, name: String, channelCount: Int?)?) throws {
+    private let renderBlock: AURenderBlock, pullInput: AURenderPullInputBlock
+    private let input: UnsafeMutablePointer<Input>, output: UnsafeMutableAudioBufferListPointer
+    private let storage: UnsafeMutablePointer<Float>, maximumFrames: UInt32
+    private let inputChannelCount: Int
+    let failure = Atomic<OSStatus>(noErr)
+
+    @concurrent init(_ slot: EffectSlot, sampleRate: Double, maximumFrames: UInt32,
+        spatialLayout: InputLayout? = nil, equalizerOutput: (uid: String, name: String, channelCount: Int?)? = nil,
+        instantiate: EffectCatalog.Instantiate = EffectCatalog.systemInstantiate) async throws {
+        let unit = try await instantiate(slot.component)
+        try Task.checkCancellation()
         guard unit.inputBusses.count == 1, unit.outputBusses.count == 1 else { throw EffectError.incompatibleBuses }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
             throw EffectError.invalidFormat
@@ -100,42 +91,27 @@ final class LiveEffect {
         try unit.allocateRenderResources()
         self.unit = unit
         headroomSampleRate = slot.component.isBuiltIn ? sampleRate : nil
-        stage = EffectRenderStage(render: unit.renderBlock, maximumFrames: maximumFrames,
-                                  inputChannelCount: Int(inputFormat.channelCount))
-    }
-
-    func changedState(for slot: EffectSlot) throws -> Data? {
-        guard let state = unit.fullStateForDocument,
-              slot.migrationIssue == nil || PresetDocument.hasSelection(state, for: slot.component) else { return nil }
-        let data = try PlistFile.encode(state)
-        return data == slot.state ? nil : data
-    }
-    deinit { unit.deallocateRenderResources() }
-}
-
-final class EffectRenderStage {
-    private struct Input {
-        var left, right: UnsafePointer<Float>?
-        var channels: UnsafePointer<UnsafePointer<Float>?>?
-        var frames: UInt32 = 0
-        var sampleTime: Float64?
-    }
-
-    private let renderBlock: AURenderBlock, pullInput: AURenderPullInputBlock
-    private let input: UnsafeMutablePointer<Input>, output: UnsafeMutableAudioBufferListPointer
-    private let storage: UnsafeMutablePointer<Float>, maximumFrames: UInt32
-    let inputChannelCount: Int
-    let failure = Atomic<OSStatus>(noErr)
-    init(render: @escaping AURenderBlock, maximumFrames: UInt32, inputChannelCount: Int = 2) {
-        renderBlock = render
+        let inputChannelCount = Int(inputFormat.channelCount)
+        renderBlock = unit.renderBlock
         self.maximumFrames = maximumFrames
         self.inputChannelCount = inputChannelCount
         input = .allocate(capacity: 1)
         input.initialize(to: Input())
         output = AudioBufferList.allocate(maximumBuffers: 2)
         storage = .allocate(capacity: Int(maximumFrames) * (2 + inputChannelCount))
-        let pullStorage = storage + 2 * Int(maximumFrames), input = self.input
-        pullInput = { _, time, frames, bus, bufferList in
+        pullInput = Self.makePullInput(input, storage + 2 * Int(maximumFrames), inputChannelCount, maximumFrames)
+        try Task.checkCancellation()
+        if slot.migrationIssue != nil {
+            try await MainActor.run {
+                guard let restored = unit.fullStateForDocument, !PresetDocument.hasSelection(restored, for: slot.component)
+                else { throw EffectError.invalidState }
+            }
+        }
+    }
+
+    private static func makePullInput(_ input: UnsafeMutablePointer<Input>, _ pullStorage: UnsafeMutablePointer<Float>,
+                                      _ inputChannelCount: Int, _ maximumFrames: UInt32) -> AURenderPullInputBlock {
+        { _, time, frames, bus, bufferList in
             let sourceBlock = input.pointee
             guard bus == 0, let left = sourceBlock.left, let right = sourceBlock.right else {
                 return kAudioUnitErr_InvalidElement
@@ -166,7 +142,14 @@ final class EffectRenderStage {
         }
     }
 
-    func process(_ time: UnsafePointer<AudioTimeStamp>, left: UnsafePointer<Float>,
+    func changedState(for slot: EffectSlot) throws -> Data? {
+        guard let state = unit.fullStateForDocument,
+              slot.migrationIssue == nil || PresetDocument.hasSelection(state, for: slot.component) else { return nil }
+        let data = try PlistFile.encode(state)
+        return data == slot.state ? nil : data
+    }
+
+    fileprivate func process(_ time: UnsafePointer<AudioTimeStamp>, left: UnsafePointer<Float>,
         right: UnsafePointer<Float>, frames: UInt32, captured: UnsafeBufferPointer<UnsafePointer<Float>?>? = nil
     ) -> (UnsafePointer<Float>, UnsafePointer<Float>)? {
         guard frames <= maximumFrames, failure.load(ordering: .relaxed) == noErr else { return nil }
@@ -203,6 +186,7 @@ final class EffectRenderStage {
     }
 
     deinit {
+        unit.deallocateRenderResources()
         output.unsafeMutablePointer.deallocate()
         storage.deallocate()
         input.deinitialize(count: 1)
@@ -253,8 +237,8 @@ final class RenderChain {
         if let pointer = current.load(ordering: .sequentiallyConsistent) {
             let snapshot = Unmanaged<Snapshot>.fromOpaque(pointer).takeUnretainedValue()
             for (index, effect) in snapshot.effects.enumerated() {
-                if let result = effect.stage.process(time, left: left, right: right, frames: frames,
-                                                     captured: index == 0 ? captured : nil) {
+                if let result = effect.process(time, left: left, right: right, frames: frames,
+                                               captured: index == 0 ? captured : nil) {
                     // The built-in AUs copy dry audio verbatim. For surround,
                     // Spatial and the capture bridge use the same stereo fold-down.
                     // Compare buffers so a remote editor can bypass without a control call.

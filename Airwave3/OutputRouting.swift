@@ -2,6 +2,7 @@ import Foundation
 
 /// Core Audio numbers destination channels from one across the entire device.
 nonisolated struct StereoOutputChannels: Codable, Equatable, Sendable {
+    static let firstPair = Self(left: 1, right: 2)
     let left, right: Int
     func isInRange(channelCount: Int) -> Bool {
         left != right && left > 0 && right > 0 && left <= channelCount && right <= channelCount
@@ -10,7 +11,7 @@ nonisolated struct StereoOutputChannels: Codable, Equatable, Sendable {
 
 nonisolated struct OutputStreamDescriptor: Equatable, Sendable {
     let streamIndex, startingChannel, channelCount: Int
-    func contains(offset: Int) -> Bool { (startingChannel..<(startingChannel + channelCount)).contains(offset + 1) }
+    var channels: Range<Int> { startingChannel..<(startingChannel + channelCount) }
 }
 
 nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
@@ -27,7 +28,7 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
             let first = stream.startingChannel
             guard stream.streamIndex == index, first > 0, stream.channelCount > 0,
                   stream.channelCount <= outputChannelCount - first + 1 else { return nil }
-            for channel in first..<(first + stream.channelCount) {
+            for channel in stream.channels {
                 guard result.updateValue(stream, forKey: channel) == nil else { return nil }
             }
         }
@@ -50,8 +51,8 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
         func available(_ pair: StereoOutputChannels) -> Bool {
             pair.left != pair.right && streams[pair.left] != nil && streams[pair.right] != nil
         }
-        let preferred = preferredStereoChannels, fallback = StereoOutputChannels(left: 1, right: 2)
-        guard destination.map(available) ?? (available(preferred) || available(fallback)) else {
+        let preferred = preferredStereoChannels
+        guard destination.map(available) ?? (available(preferred) || available(.firstPair)) else {
             throw unsupported(destination == nil ? "Airwave could not find two available output channels on this device."
                 : "Choose two distinct output channels available on this device.")
         }
@@ -59,7 +60,7 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
         let stereo = count == 2 || (count == 4 && (!mapped || InputLayoutResolver.hasTwoStereoPairs(labels)))
         let sources: [Int], layout: InputLayout
         if stereo {
-            let pair = preferred.isInRange(channelCount: count) ? preferred : fallback
+            let pair = preferred.isInRange(channelCount: count) ? preferred : .firstPair
             sources = [pair.left, pair.right]
             layout = .stereo
         } else {

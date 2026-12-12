@@ -61,7 +61,7 @@ struct HostWindow: View {
             header.padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 12)
             ZStack(alignment: .top) {
                 if setup {
-                    HostSetupView(host: host, shell: shell, step: $shell.setupCheckpoint).transition(reveal)
+                    HostSetupView(host: host, shell: shell).transition(reveal)
                 } else {
                     workspace.transition(reveal)
                 }
@@ -93,7 +93,7 @@ struct HostWindow: View {
         case .setup: EmptyView()
         case .effects: EffectsPage(host: host).padding([.top, .horizontal], 24)
         case .mixer:
-            HostPage(title: "Mixer", subtitle: "Set volume and output for individual apps.") {
+            hostPage(title: "Mixer", subtitle: "Set volume and output for individual apps.") {
                 ScrollView { Mixer(host: host, compact: false) }.audioScroll().accessibilityIdentifier("app-mixer-list")
             }
             .padding([.top, .horizontal], 24)
@@ -105,7 +105,7 @@ struct HostWindow: View {
         let state = host.isEnabled ? "On" : "Off"
         return HStack(spacing: 0) {
             HStack(spacing: 4) {
-                HostBrand()
+                hostBrand()
                 if !setup, let notice = host.processingNotice {
                     NoticeButton(notice: notice) {
                         shell.showSetup()
@@ -168,13 +168,13 @@ struct HostWindow: View {
     }
 
     private var settings: some View {
-        HostPage(title: "Settings", subtitle: "Manage startup, menu bar access, and updates.") {
+        hostPage(title: "Settings", subtitle: "Manage startup, menu bar access, and updates.") {
             ScrollView {
                 VStack(spacing: 16) {
                     HostPreferenceRows(shell: shell)
                     VStack(spacing: 0) {
                         Button(action: shell.showSetup) {
-                            HostSettingsRow(icon: "wrench.and.screwdriver", title: "Setup & Troubleshooting") {
+                            hostSettingsRow(icon: "wrench.and.screwdriver", title: "Setup & Troubleshooting") {
                                 Image(systemName: "chevron.right").font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary).accessibilityHidden(true)
                             }
@@ -183,7 +183,7 @@ struct HostWindow: View {
                         .buttonStyle(.plain).accessibilityLabel("Setup & Troubleshooting")
                         .accessibilityIdentifier("setup-troubleshooting")
                         Divider().padding(.leading, 42)
-                        HostSettingsRow(icon: "arrow.trianglehead.clockwise.rotate.90", title: "Software Update",
+                        hostSettingsRow(icon: "arrow.trianglehead.clockwise.rotate.90", title: "Software Update",
                                         subtitle: updates.statusLabel) {
                             if !updates.isAvailable {
                                 Text("Unavailable in this build").font(.callout).foregroundStyle(.secondary)
@@ -195,7 +195,7 @@ struct HostWindow: View {
                             }
                         }
                         Divider().padding(.leading, 42)
-                        HostSettingsRow(icon: "info", title: "Version") {
+                        hostSettingsRow(icon: "info", title: "Version") {
                             Text(updates.installedVersion).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
@@ -207,38 +207,33 @@ struct HostWindow: View {
     }
 }
 
-struct HostSettingsRow<Trailing: View>: View {
-    let icon, title: String
-    var subtitle: String?
-    var iconColor: Color = .secondary
-    @ViewBuilder let trailing: () -> Trailing
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 13)).foregroundStyle(iconColor).frame(width: 20).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 12))
-                if let subtitle {
-                    Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+func hostSettingsRow(icon: String, title: String, subtitle: String? = nil, iconColor: Color = .secondary,
+                     @ViewBuilder trailing: () -> some View) -> some View {
+    HStack(spacing: 10) {
+        Image(systemName: icon).font(.system(size: 13)).foregroundStyle(iconColor).frame(width: 20).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.system(size: 12))
+            if let subtitle {
+                Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
-            trailing()
         }
-        .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44)
+        Spacer(minLength: 8)
+        trailing()
     }
+    .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44)
 }
 
 struct HostPreferenceRows: View {
     @ObservedObject var shell: ShellModel
     var body: some View {
         VStack(spacing: 0) {
-            HostSettingsRow(icon: "play.circle.fill", title: "Launch at Login", subtitle: shell.loginItemError,
+            hostSettingsRow(icon: "play.circle.fill", title: "Launch at Login", subtitle: shell.loginItemError,
                             iconColor: shell.loginItemError == nil ? .secondary : .orange) {
                 Toggle("Launch at Login", isOn: Binding(get: { shell.launchesAtLogin }, set: shell.setLaunchAtLogin))
                     .accessibilityIdentifier("launch-at-login")
             }
             Divider().padding(.leading, 42)
-            HostSettingsRow(icon: "menubar.rectangle", title: "Show in Menu Bar") {
+            hostSettingsRow(icon: "menubar.rectangle", title: "Show in Menu Bar") {
                 Toggle("Show in Menu Bar", isOn: $shell.showsMenuBar).accessibilityIdentifier("show-in-menu-bar")
             }
         }
@@ -246,30 +241,22 @@ struct HostPreferenceRows: View {
     }
 }
 
-private struct HostBrand: View {
-    var size: CGFloat = 24
-    var body: some View {
-        HStack(spacing: size > 16 ? 12 : 8) {
-            Image("AirwaveMark").renderingMode(.template).resizable().frame(width: size, height: size).accessibilityHidden(true)
-            Text("Airwave").font(size > 16 ? .headline : .system(size: 13, weight: .semibold))
-        }
+private func hostBrand(size: CGFloat = 24) -> some View {
+    HStack(spacing: size > 16 ? 12 : 8) {
+        Image("AirwaveMark").renderingMode(.template).resizable().frame(width: size, height: size).accessibilityHidden(true)
+        Text("Airwave").font(size > 16 ? .headline : .system(size: 13, weight: .semibold))
     }
 }
 
-struct HostPage<Content: View>: View {
-    let title, subtitle: String
-    var spacing: CGFloat = 14
-    @ViewBuilder let content: () -> Content
-    var body: some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            content()
+func hostPage(title: String, subtitle: String, spacing: CGFloat = 14, @ViewBuilder content: () -> some View) -> some View {
+    VStack(alignment: .leading, spacing: spacing) {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        content()
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
 }
 
 private struct NoticeButton: View {
@@ -325,7 +312,7 @@ private struct EffectsPage: View {
         let editing = devices.first { $0.id == host.editingDeviceUID }
         let live = devices.first(where: \.isCurrent)
         let bar = deviceBar(devices, editing, live)
-        HostPage(title: "Effects", subtitle: "Build an effect chain for each audio output.") {
+        hostPage(title: "Effects", subtitle: "Build an effect chain for each audio output.") {
             if host.editingSlots.isEmpty {
                 Group {
                     if editing != nil {
@@ -346,7 +333,7 @@ private struct EffectsPage: View {
         }
         .onChange(of: host.editingDeviceUID) { liveHovered = false }
         .sheet(item: $configuring) { target in
-            let pair = target.outputChannels ?? target.preferredOutputChannels ?? StereoOutputChannels(left: 1, right: 2)
+            let pair = target.outputChannels ?? target.preferredOutputChannels ?? .firstPair
             OutputConfiguration(host: host, target: target, left: pair.left, right: pair.right)
         }
         .confirmationDialog(pending?.resetTitle ?? "", isPresented: Binding(
@@ -477,7 +464,7 @@ struct HostMenuPopover: View {
     var body: some View {
         let resume = shell.setupCompleted && !host.isEnabled, notice = host.processingNotice
         VStack(alignment: .leading, spacing: 0) {
-            HostBrand(size: 16).padding(.horizontal, 14).padding(.vertical, 12)
+            hostBrand(size: 16).padding(.horizontal, 14).padding(.vertical, 12)
             divider
             if resume || notice != nil {
                 VStack(alignment: .leading, spacing: 8) {
@@ -754,41 +741,37 @@ private func effectTitle(_ name: String, _ manufacturer: String, card: Bool = fa
         if card {
             HStack(spacing: 6) {
                 Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(bypassed ? Color.secondary : .primary)
-                if bypassed { EffectBypassIcon() }
+                if bypassed { effectBypassIcon() }
             }
         } else { Text(name).font(.body.weight(.medium)) }
         if !manufacturer.isEmpty { Text(manufacturer).font(.system(size: 11)).foregroundStyle(.secondary) }
     }
 }
 
-private struct EffectBypassIcon: View {
-    var body: some View {
-        let slash = Path { path in
-            path.move(to: CGPoint(x: 2, y: 1))
-            path.addLine(to: CGPoint(x: 13, y: 13))
-        }
-        Image(systemName: "slider.horizontal.3").font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary).frame(width: 15, height: 14)
-            .overlay { slash.stroke(.black, style: StrokeStyle(lineWidth: 3, lineCap: .round)).blendMode(.destinationOut) }
-            .compositingGroup()
-            .overlay { slash.stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.15, lineCap: .round)) }
-            .accessibilityHidden(true)
+private func effectBypassIcon() -> some View {
+    let slash = Path { path in
+        path.move(to: CGPoint(x: 2, y: 1))
+        path.addLine(to: CGPoint(x: 13, y: 13))
     }
+    return Image(systemName: "slider.horizontal.3").font(.system(size: 11, weight: .medium))
+        .foregroundStyle(.secondary).frame(width: 15, height: 14)
+        .overlay { slash.stroke(.black, style: StrokeStyle(lineWidth: 3, lineCap: .round)).blendMode(.destinationOut) }
+        .compositingGroup()
+        .overlay { slash.stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.15, lineCap: .round)) }
+        .accessibilityHidden(true)
 }
 
 struct EffectChain: View {
     @ObservedObject var host: HostController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var drag: (id: UUID, monitor: Any?)?
+    @State private var drag: (id: UUID, startY: CGFloat, pointer: CGPoint, monitor: Any?)?
     @State private var liftedID: UUID?
-    @State private var startY: CGFloat = 0
-    @State private var pointer = CGPoint.zero
     @State private var viewport = CGRect.zero
     @State private var scrollY: CGFloat = 0
     @State private var position = ScrollPosition()
     private let height: CGFloat = 52
     private var slots: [EffectSlot] { host.editingSlots }
-    private var offset: CGFloat { pointer.y + scrollY - startY }
+    private var offset: CGFloat { drag.map { $0.pointer.y + scrollY - $0.startY } ?? 0 }
     private var spring: Animation? { reduceMotion ? nil : .interactiveSpring(duration: 0.24) }
     private var chainHeight: CGFloat { CGFloat(slots.count) * height }
     private var limit: CGFloat { max(0, chainHeight - viewport.height) }
@@ -798,7 +781,7 @@ struct EffectChain: View {
     }
 
     private var scrollStep: CGFloat {
-        guard drag != nil, viewport.contains(pointer) else { return 0 }
+        guard let pointer = drag?.pointer, viewport.contains(pointer) else { return 0 }
         if pointer.y < viewport.minY + 28, scrollY > 0 { return -6 }
         if pointer.y > viewport.maxY - 28, scrollY < limit { return 6 }
         return 0
@@ -868,7 +851,7 @@ struct EffectChain: View {
             .accessibilityValue(slot.isBypassed ? "Bypassed" : "Enabled").accessibilityIdentifier("open-editor")
             .overlay {
                 CardPointer(click: { host.openEditingEditor(slot.id) },
-                            start: { start(slot.id, $0) }, move: { pointer = $0 }, end: endDrag)
+                            start: { start(slot.id, $0, $1) }, move: { drag?.pointer = $0 }, end: endDrag)
                     .accessibilityHidden(true)
             }
             HStack(spacing: 2) {
@@ -894,22 +877,21 @@ struct EffectChain: View {
         }
     }
 
-    private func start(_ id: UUID, _ y: CGFloat) {
+    private func start(_ id: UUID, _ y: CGFloat, _ point: CGPoint) {
         guard slots.count > 1 else { return }
         liftedID = reduceMotion ? nil : id
-        startY = y + scrollY
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.keyCode == 53 else { return event }
             endDrag()
             return nil
         }
-        drag = (id, monitor)
+        drag = (id, y + scrollY, point, monitor)
     }
 
     private func endDrag(at point: CGPoint? = nil) {
-        guard let (id, monitor) = drag else { return }
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        if let point { pointer = point }
+        guard let id = drag?.id else { return }
+        if let monitor = drag?.monitor { NSEvent.removeMonitor(monitor) }
+        if let point { drag?.pointer = point }
         let destination = point.flatMap { viewport.contains($0) ? move : nil }
         withAnimation(spring) {
             drag = nil
@@ -924,7 +906,7 @@ struct EffectChain: View {
 
 private struct CardPointer: NSViewRepresentable {
     let click: () -> Void
-    let start: (CGFloat) -> Void
+    let start: (CGFloat, CGPoint) -> Void
     let move: (CGPoint) -> Void
     let end: (CGPoint) -> Void
     func makeNSView(context: Context) -> PointerView { PointerView() }
@@ -933,25 +915,25 @@ private struct CardPointer: NSViewRepresentable {
     // AppKit keeps delivering Escape while the pointer is down.
     final class PointerView: NSView {
         var input: CardPointer?
-        private var press = CGPoint.zero, dragging = false
+        private var press: CGPoint?
         override var mouseDownCanMoveWindow: Bool { false }
         override func mouseDown(with event: NSEvent) {
             press = location(event)
-            dragging = false
         }
         override func mouseDragged(with event: NSEvent) {
             let point = location(event)
-            if !dragging, hypot(point.x - press.x, point.y - press.y) >= 5 {
-                dragging = true
-                input?.start(press.y)
-            }
-            if dragging { input?.move(point) }
+            if let press {
+                guard hypot(point.x - press.x, point.y - press.y) >= 5 else { return }
+                self.press = nil
+                input?.start(press.y, point)
+            } else { input?.move(point) }
         }
         override func mouseUp(with event: NSEvent) {
             let point = location(event)
-            if dragging { input?.end(point) }
-            else if hypot(point.x - press.x, point.y - press.y) < 5,
-                    bounds.contains(convert(event.locationInWindow, from: nil)) { input?.click() }
+            if let press {
+                if hypot(point.x - press.x, point.y - press.y) < 5,
+                   bounds.contains(convert(event.locationInWindow, from: nil)) { input?.click() }
+            } else { input?.end(point) }
         }
         private func location(_ event: NSEvent) -> CGPoint {
             guard let content = window?.contentView else { return .zero }
