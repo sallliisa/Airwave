@@ -93,45 +93,21 @@ extension SMAppService: HostLoginItem {}
     }
 }
 
-enum HostOpenIntent: Equatable {
-    case login, manual
-    init?(event: NSAppleEventDescriptor, sender: String?) {
-        guard event.eventClass == AEEventClass(kCoreEventClass),
-              [AEEventID(kAEOpenApplication), AEEventID(kAEReopenApplication)].contains(event.eventID) else {
-            return nil
-        }
-        let hasLoginMarker = event.paramDescriptor(forKeyword: AEKeyword(keyAELaunchedAsLogInItem)) != nil
-        self = hasLoginMarker || sender == "com.apple.loginwindow" ? .login : .manual
-    }
-}
+enum HostLaunch {
+    case starting, requested, running
+    static let openEvents = [AEEventID(kAEOpenApplication), AEEventID(kAEReopenApplication)]
 
-struct HostLaunchRouting {
-    private enum Phase { case starting, requested, running }
-    private var phase = Phase.starting
-    mutating func receive(_ intent: HostOpenIntent, setupComplete: Bool) -> ShellPage? {
-        guard intent == .manual else { return nil }
-        if phase == .running { return .initial(setupComplete) }
-        phase = .requested
-        return nil
+    mutating func open(_ event: NSAppleEventDescriptor, sender: String?) -> Bool {
+        guard event.eventClass == AEEventClass(kCoreEventClass), Self.openEvents.contains(event.eventID),
+              event.paramDescriptor(forKeyword: AEKeyword(keyAELaunchedAsLogInItem)) == nil,
+              sender != "com.apple.loginwindow" else { return false }
+        if self == .running { return true }
+        self = .requested
+        return false
     }
 
-    mutating func finishLaunching(setupComplete: Bool) -> ShellPage? {
-        defer { phase = .running }
-        guard phase == .requested else { return nil }
-        return .initial(setupComplete)
-    }
-}
-
-enum HostTermination {
-    case explicit, sessionEnding, updateRelaunch
-    static func isSystemQuit(_ event: NSAppleEventDescriptor?) -> Bool {
-        guard let event, event.eventClass == AEEventClass(kCoreEventClass), event.eventID == AEEventID(kAEQuitApplication),
-              let reason = event.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason)) else { return false }
-        return [OSType(kAEQuitAll), OSType(kAEShutDown), OSType(kAERestart), OSType(kAEReallyLogOut)]
-            .contains(reason.enumCodeValue)
-    }
-
-    static func reply(for reason: HostTermination?) -> NSApplication.TerminateReply {
-        reason == nil ? .terminateCancel : .terminateNow
+    mutating func finish() -> Bool {
+        defer { self = .running }
+        return self == .requested
     }
 }

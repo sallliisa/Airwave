@@ -285,7 +285,7 @@ private struct NoticeButton: View {
         .popover(isPresented: $showing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(notice.message).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("notice-details")
-                if case .captureFailure = notice, let troubleshoot {
+                if notice.captureFailure, let troubleshoot {
                     Button("Troubleshoot…") {
                         showing = false
                         troubleshoot()
@@ -411,7 +411,7 @@ private struct EffectsPage: View {
                 .disabled(!(2...16).contains(device.outputChannelCount) && device.outputChannels == nil)
             Divider()
             Button("\(device.resetTitle)…", role: .destructive) { pending = device }
-                .disabled(device.isConnected ? host.editingSlots.isEmpty : !device.hasProfile)
+                .disabled(device.isConnected && host.editingSlots.isEmpty)
         }
         .accessibilityIdentifier("device-actions")
     }
@@ -494,7 +494,7 @@ struct HostMenuPopover: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(notice.message).fixedSize(horizontal: false, vertical: true)
                                     .accessibilityIdentifier("menu-warning-details")
-                                if case .captureFailure = notice {
+                                if notice.captureFailure {
                                     Button("Troubleshoot…") { openWindow(true) }.controlSize(.small)
                                 }
                             }
@@ -543,17 +543,18 @@ private struct Mixer: View {
 
     var body: some View {
         let recent = host.mixerRows.filter(\.isRecent)
+        let visible = compact ? menuRows : recent
         let saved = host.mixerRows.filter { $0.isAdjusted && !$0.isRecent }
         VStack(alignment: .leading, spacing: compact ? 0 : 14) {
             if compact {
                 Text("Applications").font(menuHeading).accessibilityAddTraits(.isHeader)
                     .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
             } else { heading("Applications") }
-            if (compact ? menuRows : recent).isEmpty {
+            if visible.isEmpty {
                 Text("Play audio to see apps here.").font(compact ? .caption : .callout).foregroundStyle(.secondary)
                     .padding(.horizontal, compact ? 12 : 0).padding(.vertical, compact ? 8 : 0)
             } else {
-                rows(compact ? menuRows : recent) { row in
+                rows(visible) { row in
                     app(row).disabled(compact && !host.mixerRows.contains { $0.id == row.id })
                 }
             }
@@ -873,7 +874,7 @@ struct EffectChain: View {
             }
             HStack(spacing: 2) {
                 if let issue {
-                    NoticeButton(notice: .warning(issue)).frame(width: 32)
+                    NoticeButton(notice: .init(message: issue)).frame(width: 32)
                         .accessibilityLabel("Issue with \(slot.name)").accessibilityIdentifier("effect-issue")
                 }
                 if slot.migrationIssue == nil {

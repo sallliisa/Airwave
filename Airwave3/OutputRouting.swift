@@ -28,8 +28,7 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
             guard stream.streamIndex == index, first > 0, stream.channelCount > 0,
                   stream.channelCount <= outputChannelCount - first + 1 else { return nil }
             for channel in first..<(first + stream.channelCount) {
-                guard result[channel] == nil else { return nil }
-                result[channel] = stream
+                guard result.updateValue(stream, forKey: channel) == nil else { return nil }
             }
         }
         return result
@@ -52,12 +51,9 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
             pair.left != pair.right && streams[pair.left] != nil && streams[pair.right] != nil
         }
         let preferred = preferredStereoChannels, fallback = StereoOutputChannels(left: 1, right: 2)
-        if let destination {
-            guard available(destination) else {
-                throw unsupported("Choose two distinct output channels available on this device.")
-            }
-        } else if !available(preferred) && !available(fallback) {
-            throw unsupported("Airwave could not find two available output channels on this device.")
+        guard destination.map(available) ?? (available(preferred) || available(fallback)) else {
+            throw unsupported(destination == nil ? "Airwave could not find two available output channels on this device."
+                : "Choose two distinct output channels available on this device.")
         }
         let labels = channelLabels, mapped = InputLayoutResolver.hasMapping(labels)
         let stereo = count == 2 || (count == 4 && (!mapped || InputLayoutResolver.hasTwoStereoPairs(labels)))

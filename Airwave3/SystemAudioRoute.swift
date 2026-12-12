@@ -129,12 +129,12 @@ final class SystemAudioRoute {
         let newExclusions = try next.exclusions(host: hostProcess)
         let remainder = next.includeRemainder ? taps.first : nil
         if let remainder { try remainder.setProcesses(newExclusions.union(remainder.description.processes).sorted()) }
-        let sourceTaps = taps.dropFirst(remainderCount)
-        for (tap, source) in zip(sourceTaps, sources) {
+        let sourceTaps = zip(taps.dropFirst(remainderCount), sources)
+        for (tap, source) in sourceTaps {
             let retained = tap.description.processes.filter(Set(source.processIDs).contains)
             try tap.setProcesses(retained)
         }
-        for (tap, source) in zip(sourceTaps, sources) { try tap.setProcesses(source.processIDs) }
+        for (tap, source) in sourceTaps { try tap.setProcesses(source.processIDs) }
         try remainder?.setProcesses(newExclusions.sorted())
         return true
     }
@@ -171,9 +171,7 @@ final class SystemAudioRoute {
     private init(muting processes: Set<AudioObjectID>) throws {
         let description = CATapDescription(stereoMixdownOfProcesses: processes.sorted())
         description.name = "Airwave App Mixer"
-        description.isPrivate = true
-        description.muteBehavior = .mutedWhenTapped
-        let tap = try addTap(description), uid = try AudioHardwareTap(id: tap.id).uid
+        let uid = try addTap(description).uid
         // A capture-only reader keeps the mute active when a physical output's I/O stops.
         try createAggregate(taps: [[kAudioSubTapUIDKey: uid]])
         try HAL.check(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, nil) { _, _, _, _, _ in }, "Read app mute tap")
@@ -270,7 +268,7 @@ final class SystemAudioRoute {
         let aggregateInputs = try HAL.channelWidths(of: aggregate, scope: kAudioObjectPropertyScopeInput)
         let aggregateOutputs = try HAL.channelWidths(of: aggregate, scope: kAudioObjectPropertyScopeOutput)
         let device = AudioHardwareAggregateDevice(id: aggregate)
-        guard Array(aggregateInputs.prefix(deviceInputs.count)) == deviceInputs,
+        guard aggregateInputs.starts(with: deviceInputs),
               aggregateInputs.dropFirst(deviceInputs.count).reduce(0, +) == formats.reduce(0, { $0 + $1.channels }),
               aggregateOutputs == destination.bufferWidths,
               try device.nominalSampleRate == output.sampleRate,
@@ -310,11 +308,9 @@ final class SystemAudioRoute {
     private func createTap(_ description: CATapDescription, name: String, gain: AppMixerGain?,
                            output: OutputDevice, source: CaptureSource?, verification: Bool) throws -> TapFormat {
         description.name = name
-        description.isPrivate = true
         description.isMixdown = source.map { $0.stream.channelCount > 2 && $0.sourceIndices == nil } ?? true
         description.isMono = false
-        description.muteBehavior = verification ? .unmuted : .mutedWhenTapped
-        let tap = try addTap(description), hardware = AudioHardwareTap(id: tap.id), format = try hardware.format
+        let hardware = try addTap(description, verification: verification), format = try hardware.format
         let channels = Int(format.mChannelsPerFrame)
         let expectedWidth = source.flatMap { $0.sourceIndices == nil ? nil : $0.stream.channelCount }
         guard expectedWidth.map({ $0 == channels }) ?? (1...2).contains(channels),
@@ -324,13 +320,14 @@ final class SystemAudioRoute {
         return TapFormat(uid: try hardware.uid, channels: channels, sourceIndices: source?.sourceIndices, gain: gain)
     }
 
-    private func addTap(_ description: CATapDescription) throws -> ProcessTap {
+    private func addTap(_ description: CATapDescription, verification: Bool = false) throws -> AudioHardwareTap {
+        description.isPrivate = true
+        description.muteBehavior = verification ? .unmuted : .mutedWhenTapped
         var id = AudioObjectID(kAudioObjectUnknown)
         guard AudioCapturePolicy.current.allowsProcessTaps else { throw SystemAudioRouteError.permissionDenied }
         try HAL.check(AudioHardwareCreateProcessTap(description, &id), "Create system audio tap")
-        let tap = ProcessTap(id: id, description: description)
-        taps.append(tap)
-        return tap
+        taps.append(ProcessTap(id: id, description: description))
+        return AudioHardwareTap(id: id)
     }
 }
 
@@ -358,24 +355,19 @@ private struct DeviceDestination {
         self.left = left
         self.right = right
         self.bufferWidths = widths
-        guard needsCapture else {
+        if !needsCapture {
             capture = nil
-            return
-        }
-        if preserveCapture, let descriptor = output.routing {
-            let resolved = pair == nil ? try? descriptor.capture() : try descriptor.capture(destination: pair)
-            if let source = resolved {
-                guard available.contains(source.stream) else {
-                    throw SystemAudioRouteError.unsupportedOutput("Core Audio changed the source stream during setup.")
-                }
-                capture = source
-                return
+        } else if preserveCapture, let descriptor = output.routing,
+                  let source = pair == nil ? try? descriptor.capture() : try descriptor.capture(destination: pair) {
+            guard available.contains(source.stream) else {
+                throw SystemAudioRouteError.unsupportedOutput("Core Audio changed the source stream during setup.")
             }
-        }
-        guard let source = available.first(where: { $0.contains(offset: preferred.0) && $0.contains(offset: preferred.1) }) else {
+            capture = source
+        } else if let stream = available.first(where: { $0.contains(offset: preferred.0) && $0.contains(offset: preferred.1) }) {
+            capture = CaptureSource(stream: stream)
+        } else {
             throw SystemAudioRouteError.unsupportedOutput("\(output.name) has no compatible mono or stereo playback stream.")
         }
-        capture = CaptureSource(stream: source)
     }
 }
 

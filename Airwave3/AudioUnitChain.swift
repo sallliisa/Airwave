@@ -140,15 +140,13 @@ final class EffectRenderStage {
             guard bus == 0, let left = sourceBlock.left, let right = sourceBlock.right else {
                 return kAudioUnitErr_InvalidElement
             }
-            var offset = 0
+            var delta = 0.0
             if time.pointee.mFlags.contains(.sampleTimeValid), let start = sourceBlock.sampleTime {
-                let delta = time.pointee.mSampleTime - start
-                guard delta >= 0, delta <= Double(sourceBlock.frames), let amount = Int(exactly: delta) else {
-                    return kAudioUnitErr_TooManyFramesToProcess
-                }
-                offset = amount
+                delta = time.pointee.mSampleTime - start
             }
-            guard Int(frames) + offset <= Int(sourceBlock.frames) else { return kAudioUnitErr_TooManyFramesToProcess }
+            guard let offset = Int(exactly: delta), offset >= 0, offset <= Int(sourceBlock.frames) - Int(frames) else {
+                return kAudioUnitErr_TooManyFramesToProcess
+            }
             let destination = UnsafeMutableAudioBufferListPointer(bufferList)
             guard destination.count == inputChannelCount else { return kAudioUnitErr_FormatNotSupported }
             let byteCount = Int(frames) * MemoryLayout<Float>.size

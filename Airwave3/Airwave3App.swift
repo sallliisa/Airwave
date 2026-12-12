@@ -22,18 +22,18 @@ import SwiftUI
     private var shell: ShellModel { Self.environment.shell }
     static let settingsID = NSUserInterfaceItemIdentifier("com.southneuhof.SystemAudioHost.settings")
     var departure: SpaceDeparture?
-    private var launchRouting = HostLaunchRouting()
-    private var termination: HostTermination?
+    private var launch = HostLaunch.starting
+    private var shouldQuit = false
     private(set) var settingsWindow: NSWindow?
     private var captureSubscription: AnyCancellable?
     private lazy var updates = HostUpdateManager(onRelaunch: { [weak self] in
-        self?.termination = .updateRelaunch
+        self?.shouldQuit = true
     })
     func applicationWillFinishLaunching(_ notification: Notification) {
         let manager = NSAppleEventManager.shared()
-        for event in [kAEOpenApplication, kAEReopenApplication] {
+        for event in HostLaunch.openEvents {
             manager.setEventHandler(self, andSelector: #selector(handleOpenEvent(_:reply:)),
-                                    forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(event))
+                                    forEventClass: AEEventClass(kCoreEventClass), andEventID: event)
         }
         observeWindows()
     }
@@ -51,14 +51,19 @@ import SwiftUI
             self?.front(window)
         }
         updates.start()
-        if let page = launchRouting.finishLaunching(setupComplete: shell.setupCompleted) { present(page) }
+        if launch.finish() { present(.initial(shell.setupCompleted)) }
     }
     func applicationDidBecomeActive(_ notification: Notification) { shell.refreshLoginItem() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if HostTermination.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent) { termination = .sessionEnding }
-        let reply = HostTermination.reply(for: termination)
-        if reply == .terminateCancel { closeUserWindows() }
-        return reply
+        if shouldQuit { return .terminateNow }
+        if let event = NSAppleEventManager.shared().currentAppleEvent, event.eventClass == AEEventClass(kCoreEventClass),
+           event.eventID == AEEventID(kAEQuitApplication), let reason = event.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason)),
+           [kAEQuitAll, kAEShutDown, kAERestart, kAEReallyLogOut].contains(where: { OSType($0) == reason.enumCodeValue }) {
+            shouldQuit = true
+            return .terminateNow
+        }
+        closeUserWindows()
+        return .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -75,17 +80,16 @@ import SwiftUI
     }
 
     func quit() {
-        termination = .explicit
+        shouldQuit = true
         NSApp.terminate(nil)
     }
-    @objc private func sessionEnding() { termination = .sessionEnding }
+    @objc private func sessionEnding() { shouldQuit = true }
     @objc private func willSleep() { host.suspendForSleep() }
     @objc private func didWake() { host.resumeAfterWake() }
     @objc private func handleOpenEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         let pid = event.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value ?? 0
         let sender = pid > 0 ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier : nil
-        guard let intent = HostOpenIntent(event: event, sender: sender) else { return }
-        if let page = launchRouting.receive(intent, setupComplete: shell.setupCompleted) { present(page) }
+        if launch.open(event, sender: sender) { present(.initial(shell.setupCompleted)) }
     }
 
     private func present(_ page: ShellPage) {

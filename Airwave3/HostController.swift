@@ -7,7 +7,7 @@ import Synchronization
 struct HostDeviceTarget: Identifiable, Equatable {
     let id, name: String
     let isCurrent: Bool
-    let device: OutputDevice?, hasProfile: Bool
+    let device: OutputDevice?
     let outputChannels: StereoOutputChannels?
     var isConnected: Bool { device != nil }
     var canRouteApps: Bool { device?.canRouteApps == true }
@@ -20,14 +20,9 @@ enum CaptureCheckStatus: Equatable {
     case failed(String)
 }
 
-enum HostProcessingNotice {
-    case warning(String)
-    case captureFailure(String)
-    var message: String {
-        switch self {
-        case .warning(let message), .captureFailure(let message): message
-        }
-    }
+struct HostProcessingNotice {
+    let message: String
+    var captureFailure = false
 }
 
 @MainActor final class HostController: NSObject, ObservableObject, NSWindowDelegate {
@@ -54,7 +49,7 @@ enum HostProcessingNotice {
     private let availableOutputs: () -> [OutputDevice]
     private let systemChain = RenderChain()
     private let effectCatalog: EffectCatalog
-    private let makeVerificationRoute: VerificationRouteFactory, mixer: AppMixer
+    private let mixer: AppMixer
     private let appPlaybackMute = SystemAudioRoute.AppPlaybackMute()
     private let audioApplications = AudioApplicationCatalog()
     private typealias LiveRoute = (route: SystemAudioRoute, configuration: PlaybackRouteConfiguration,
@@ -83,15 +78,12 @@ enum HostProcessingNotice {
     private var editors: [UUID: Editor] = [:]
     private var openingEditors: [UUID: UUID] = [:]
     private var probeSound: NSSound?
-    typealias VerificationRouteFactory = @Sendable (OutputDevice, StereoOutputChannels?, @escaping CapturedRender) throws -> SystemAudioRoute
+
     init(store: ProfileStore = ProfileStore(), defaults: UserDefaults = .standard,
         presetLibrary: PresetMigrationStore? = nil, migrationWarning: String? = nil,
         currentOutput: @escaping () throws -> OutputDevice = SystemAudioRoute.currentOutput,
         availableOutputs: @escaping () -> [OutputDevice] = SystemAudioRoute.availableOutputs,
-        effectCatalog: EffectCatalog = EffectCatalog(),
-        makeVerificationRoute: @escaping VerificationRouteFactory = { output, channels, render in
-            try SystemAudioRoute(.init(output: output, outputChannels: channels), verification: true, render: render)
-        }) {
+        effectCatalog: EffectCatalog = EffectCatalog()) {
         self.store = store
         self.defaults = defaults
         self.presetLibrary = presetLibrary
@@ -99,7 +91,6 @@ enum HostProcessingNotice {
         self.currentOutput = currentOutput
         self.availableOutputs = availableOutputs
         self.effectCatalog = effectCatalog
-        self.makeVerificationRoute = makeVerificationRoute
         mixer = AppMixer(defaults: defaults)
         super.init()
         if defaults.object(forKey: "ProcessingEnabled") != nil { isEnabled = defaults.bool(forKey: "ProcessingEnabled") }
@@ -170,7 +161,7 @@ enum HostProcessingNotice {
     private func deviceTarget(_ uid: String, device: OutputDevice?) -> HostDeviceTarget {
         let profile = profiles[uid]
         return HostDeviceTarget(id: uid, name: device?.name ?? profile?.name ?? uid, isCurrent: uid == output?.uid,
-                                device: device, hasProfile: profile != nil, outputChannels: profile?.outputChannels)
+                                device: device, outputChannels: profile?.outputChannels)
     }
     private func connectedDevice(_ uid: String) -> OutputDevice? { connected.first { $0.uid == uid } }
     var editingSlots: [EffectSlot] { editingDeviceUID.flatMap { profiles[$0]?.slots } ?? [] }
@@ -303,9 +294,9 @@ enum HostProcessingNotice {
 
     var processingNotice: HostProcessingNotice? {
         guard pendingCleanup.isEmpty else { return nil }
-        if case .failed(let reason) = captureCheck { return .captureFailure(reason) }
-        if let issue = storageError ?? migrationWarning ?? presetUpgradeWarning { return .warning(issue) }
-        return rejectedSystemRoute.map { .warning($0.reason) }
+        if case .failed(let reason) = captureCheck { return .init(message: reason, captureFailure: true) }
+        let warning = storageError ?? migrationWarning ?? presetUpgradeWarning ?? rejectedSystemRoute?.reason
+        return warning.map { .init(message: $0) }
     }
 
     func openEditingEditor(_ id: UUID) {
@@ -316,8 +307,7 @@ enum HostProcessingNotice {
         if let runtime, runtime.slots[id]?.unit == nil, !choosingReplacement { return }
         let token = UUID()
         openingEditors[id] = token
-        let device = connectedDevice(uid), rate = device?.sampleRate ?? profiles[uid]?.sampleRate ?? 48_000
-        let name = device?.name ?? profiles[uid]?.name ?? uid
+        let device = connectedDevice(uid), profile = profiles[uid]
         Task { [weak self] in
             guard let self else { return }
             defer { if self.openingEditors[id] == token { self.openingEditors[id] = nil } }
@@ -326,13 +316,10 @@ enum HostProcessingNotice {
             do {
                 let prepared = runtime?.slots[id]
                 let layout = prepared?.unit == nil ? runtime?.surroundLayout : prepared?.layout
-                let effect: LiveEffect
-                if let live = prepared?.unit {
-                    effect = live
-                } else {
-                    effect = try await LiveEffect.load(
-                        slot, sampleRate: rate, maximumFrames: SystemAudioRoute.maximumFrames, spatialLayout: layout,
-                        equalizerOutput: (uid: uid, name: name, channelCount: device?.capturedChannelCount),
+                let effect = if let live = prepared?.unit { live } else {
+                    try await LiveEffect.load(slot, sampleRate: device?.sampleRate ?? profile?.sampleRate ?? 48_000,
+                        maximumFrames: SystemAudioRoute.maximumFrames, spatialLayout: layout,
+                        equalizerOutput: (uid, device?.name ?? profile?.name ?? uid, device?.capturedChannelCount),
                         instantiate: self.effectCatalog.instantiate)
                 }
                 let custom = await effect.unit.requestViewController()
@@ -367,19 +354,17 @@ enum HostProcessingNotice {
         window.contentViewController = container
         let header = NSHostingView(rootView: HostEditorHeader(host: self, slot: slot, deviceUID: deviceUID))
         header.appearance = NSAppearance(named: .darkAqua)
-        header.translatesAutoresizingMaskIntoConstraints = false
-        content.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(header)
-        root.addSubview(content)
         let nativeTitlebarHeight = root.bounds.height - window.contentLayoutRect.height
-        NSLayoutConstraint.activate([header.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: HostEditorHeader.height),
-            content.topAnchor.constraint(equalTo: header.bottomAnchor),
-            content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            content.bottomAnchor.constraint(equalTo: root.bottomAnchor), ])
+        for view in [header, content] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+            view.leadingAnchor.constraint(equalTo: root.leadingAnchor).isActive = true
+            view.trailingAnchor.constraint(equalTo: root.trailingAnchor).isActive = true
+        }
+        header.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor).isActive = true
+        header.heightAnchor.constraint(equalToConstant: HostEditorHeader.height).isActive = true
+        content.topAnchor.constraint(equalTo: header.bottomAnchor).isActive = true
+        content.bottomAnchor.constraint(equalTo: root.bottomAnchor).isActive = true
         window.setContentSize(NSSize(width: editorSize.width, height: editorSize.height + HostEditorHeader.height + nativeTitlebarHeight))
         return window
     }
@@ -718,12 +703,13 @@ enum HostProcessingNotice {
         }
         if explicit { captureCheck = .checking }
         playback = .startingCheck
-        let signal = CaptureSignal(), channels = profiles[output.uid]?.outputChannels
-        verificationStartup = Task.detached(priority: .userInitiated) { [weak self, makeVerificationRoute] in
+        let config = PlaybackRouteConfiguration(output: output, outputChannels: profiles[output.uid]?.outputChannels)
+        verificationStartup = Task.detached(priority: .userInitiated) { [weak self] in
+            let signal = CaptureSignal()
             var route: SystemAudioRoute?
             do {
                 try Task.checkCancellation()
-                let created = try makeVerificationRoute(output, channels, signal.inspect)
+                let created = try SystemAudioRoute(config, verification: true, render: signal.inspect)
                 route = created
                 try Task.checkCancellation()
                 try created.start()
