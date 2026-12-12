@@ -16,42 +16,29 @@ enum HostSetupStep: String, CaseIterable, Identifiable {
     }
 }
 
-struct HostSetupProgress: View {
-    @ObservedObject var host: HostController
-    @Binding var step: HostSetupStep
-    var body: some View {
-        HStack(spacing: 7) {
+extension HostWindow {
+    var setupProgress: some View {
+        let step = shell.setupCheckpoint
+        return HStack(spacing: 7) {
             ForEach(HostSetupStep.allCases) { item in
-                Button { step = item } label: {
-                    Image(systemName: item.presentation.icon).font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(step == item ? HostAppearance.canvas : tint(item))
-                        .frame(width: 32, height: 32).background { Circle().fill(step == item ? Color.primary.opacity(0.92) : .clear) }
-                        .contentShape(.circle)
+                let selected = item == step
+                setupButton(item.presentation.title, icon: item.presentation.icon, prominent: selected, progress: item) {
+                    shell.setupCheckpoint = item
                 }
-                .buttonStyle(.plain).controlTitle(item.presentation.title).accessibilityAddTraits(step == item ? .isSelected : [])
-                .accessibilityIdentifier("setup-step-\(item.rawValue)")
+                .accessibilityAddTraits(selected ? .isSelected : []).accessibilityIdentifier("setup-step-\(item.rawValue)")
             }
         }
         .accessibilityElement(children: .contain).accessibilityLabel("Setup progress")
     }
 
-    private func tint(_ item: HostSetupStep) -> Color {
-        if item == .capture, case .failed = host.captureCheck { return .orange }
-        return item.index <= step.index ? .primary : .secondary
-    }
-}
-
-struct HostSetupView: View {
-    @ObservedObject var host: HostController
-    @ObservedObject var shell: ShellModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var output: HostDeviceTarget? { host.outputDevices.first(where: \.isCurrent) }
     private var canFinish: Bool {
         output != nil && (host.captureCheck == .verified || (shell.setupCompleted && host.captureCheck == .idle))
     }
-    var body: some View {
+
+    var setupView: some View {
         let step = shell.setupCheckpoint
-        ZStack(alignment: .bottom) {
+        return ZStack(alignment: .bottom) {
             stepPage(step).id(step).transition(.opacity).padding(.bottom, 64)
             HStack(spacing: 10) {
                 if shell.setupCompleted {
@@ -62,9 +49,9 @@ struct HostSetupView: View {
                 if step != .welcome {
                     let finishing = step == .finish
                     let blocked = finishing && !canFinish
-                    navigation("Back", icon: "chevron.left", prominent: false) { shell.setupCheckpoint = HostSetupStep.allCases[step.index - 1] }
+                    setupButton("Back", icon: "chevron.left", prominent: false) { shell.setupCheckpoint = HostSetupStep.allCases[step.index - 1] }
                         .accessibilityIdentifier("setup-back")
-                    navigation(finishing ? "Finish Setup" : "Continue", icon: finishing ? "play.fill" : "arrow.right", prominent: true) {
+                    setupButton(finishing ? "Finish Setup" : "Continue", icon: finishing ? "play.fill" : "arrow.right", prominent: true) {
                         if finishing { shell.finishSetup() }
                         else { shell.setupCheckpoint = HostSetupStep.allCases[step.index + 1] }
                     }
@@ -74,7 +61,7 @@ struct HostSetupView: View {
             }
             .frame(minHeight: 34).padding(.horizontal, 24).padding(.bottom, 24)
         }
-        .animation(reduceMotion ? nil : HostAppearance.pageFade, value: step)
+        .animation(pageFade, value: step)
     }
 
     @ViewBuilder private func stepPage(_ page: HostSetupStep) -> some View {
@@ -113,12 +100,19 @@ struct HostSetupView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func navigation(_ title: String, icon: String, prominent: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func setupButton(_ title: String, icon: String, prominent: Bool, progress: HostSetupStep? = nil,
+                             action: @escaping () -> Void) -> some View {
+        let size: CGFloat = progress == nil ? 34 : 32
+        let fill = progress == nil ? Color.white.opacity(0.08) : .clear
+        let tint: Color = if prominent { HostAppearance.canvas }
+            else if progress == .capture, case .failed = host.captureCheck { .orange }
+            else if let progress, progress.index < shell.setupCheckpoint.index { .primary }
+            else { .secondary }
+        return Button(action: action) {
             Image(systemName: icon).font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(prominent ? HostAppearance.canvas : Color.secondary)
-                .frame(width: 34, height: 34)
-                .background(prominent ? Color.primary.opacity(0.92) : .white.opacity(0.08), in: Circle()).contentShape(.circle)
+                .foregroundStyle(tint)
+                .frame(width: size, height: size)
+                .background(prominent ? Color.primary.opacity(0.92) : fill, in: Circle()).contentShape(.circle)
         }
         .buttonStyle(.plain).controlTitle(title)
     }
@@ -161,7 +155,7 @@ struct HostSetupView: View {
                 info("Audio access is required", "exclamationmark.triangle.fill", .orange, "Run the audio test to finish setup.")
                 Button("Review Audio Access") { shell.setupCheckpoint = .capture }.buttonStyle(.borderedProminent).controlSize(.small)
             }
-            HostPreferenceRows(shell: shell)
+            preferences
         }
     }
 

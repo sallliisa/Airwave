@@ -2,10 +2,15 @@ import SwiftUI
 
 enum HostAppearance {
     static let canvas = Color(white: 17.0 / 255), raised = Color(white: 29.0 / 255)
-    static let pageFade = Animation.easeInOut(duration: 0.16)
 }
 extension View {
     func controlTitle(_ title: String) -> some View { help(title).accessibilityLabel(title) }
+    fileprivate func controlTarget(width: CGFloat? = nil, toolbar: Bool = true) -> some View {
+        let size: CGFloat = toolbar ? 34 : 32
+        return frame(width: width ?? size, height: size)
+            .modifier(HoverFill(opacity: toolbar ? 0.16 : 0.08, radius: toolbar ? 8 : 6))
+            .padding(toolbar ? 5 : 0).contentShape(.rect)
+    }
     func audioScroll() -> some View {
         contentMargins(.bottom, 24, for: .scrollContent)
             .clipShape(.rect(topLeadingRadius: 8, topTrailingRadius: 8))
@@ -51,6 +56,7 @@ struct HostWindow: View {
     let requestQuit: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmsQuit = false
+    var pageFade: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.16) }
     private var setup: Bool { shell.page == .setup }
     private var reveal: AnyTransition {
         reduceMotion ? .opacity : .modifier(active: SetupReveal(visible: false), identity: SetupReveal(visible: true))
@@ -61,7 +67,7 @@ struct HostWindow: View {
             header.padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 12)
             ZStack(alignment: .top) {
                 if setup {
-                    HostSetupView(host: host, shell: shell).transition(reveal)
+                    setupView.transition(reveal)
                 } else {
                     workspace.transition(reveal)
                 }
@@ -84,7 +90,7 @@ struct HostWindow: View {
         return ZStack(alignment: .topLeading) {
             pageContent(selected).id(selected).transition(.opacity)
         }
-        .animation(reduceMotion || setup ? nil : HostAppearance.pageFade, value: selected)
+        .animation(setup ? nil : pageFade, value: selected)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -117,7 +123,7 @@ struct HostWindow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             ZStack {
                 if setup {
-                    HostSetupProgress(host: host, step: $shell.setupCheckpoint).transition(reveal)
+                    setupProgress.transition(reveal)
                 } else {
                     HStack(spacing: 4) {
                         tab(.mixer, "Mixer", "slider.vertical.3", "app-mixer")
@@ -136,8 +142,7 @@ struct HostWindow: View {
                             Text(state).font(.subheadline.weight(.semibold)).frame(width: 22, alignment: .leading)
                         }
                         .foregroundStyle(host.isEnabled ? Color.primary : .secondary)
-                        .frame(width: 62, height: 34).modifier(HoverFill(opacity: 0.16))
-                        .padding(5).contentShape(.rect)
+                        .controlTarget(width: 62)
                     }
                     .help(host.isEnabled ? "Bypass all effects and app volume adjustments" : "Resume audio processing")
                     .accessibilityLabel(host.isEnabled ? "Bypass Processing" : "Resume Processing")
@@ -146,8 +151,7 @@ struct HostWindow: View {
                 if shell.setupCompleted {
                     Button { confirmsQuit = true } label: {
                         Image(systemName: "rectangle.portrait.and.arrow.right").foregroundStyle(.red)
-                            .frame(width: 34, height: 34).modifier(HoverFill(opacity: 0.16))
-                            .padding(5).contentShape(.rect)
+                            .controlTarget()
                     }
                     .controlTitle("Quit Airwave").accessibilityIdentifier("quit-host").transition(reveal)
                 }
@@ -167,11 +171,26 @@ struct HostWindow: View {
         .accessibilityAddTraits(selected ? .isSelected : []).accessibilityIdentifier(id)
     }
 
+    var preferences: some View {
+        VStack(spacing: 0) {
+            hostSettingsRow(icon: "play.circle.fill", title: "Launch at Login", subtitle: shell.loginItemError,
+                            iconColor: shell.loginItemError == nil ? .secondary : .orange) {
+                Toggle("Launch at Login", isOn: Binding(get: { shell.launchesAtLogin }, set: shell.setLaunchAtLogin))
+                    .accessibilityIdentifier("launch-at-login")
+            }
+            Divider().padding(.leading, 42)
+            hostSettingsRow(icon: "menubar.rectangle", title: "Show in Menu Bar") {
+                Toggle("Show in Menu Bar", isOn: $shell.showsMenuBar).accessibilityIdentifier("show-in-menu-bar")
+            }
+        }
+        .labelsHidden().toggleStyle(.switch).hostPanel()
+    }
+
     private var settings: some View {
         hostPage(title: "Settings", subtitle: "Manage startup, menu bar access, and updates.") {
             ScrollView {
                 VStack(spacing: 16) {
-                    HostPreferenceRows(shell: shell)
+                    preferences
                     VStack(spacing: 0) {
                         Button(action: shell.showSetup) {
                             hostSettingsRow(icon: "wrench.and.screwdriver", title: "Setup & Troubleshooting") {
@@ -223,24 +242,6 @@ func hostSettingsRow(icon: String, title: String, subtitle: String? = nil, iconC
     .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44)
 }
 
-struct HostPreferenceRows: View {
-    @ObservedObject var shell: ShellModel
-    var body: some View {
-        VStack(spacing: 0) {
-            hostSettingsRow(icon: "play.circle.fill", title: "Launch at Login", subtitle: shell.loginItemError,
-                            iconColor: shell.loginItemError == nil ? .secondary : .orange) {
-                Toggle("Launch at Login", isOn: Binding(get: { shell.launchesAtLogin }, set: shell.setLaunchAtLogin))
-                    .accessibilityIdentifier("launch-at-login")
-            }
-            Divider().padding(.leading, 42)
-            hostSettingsRow(icon: "menubar.rectangle", title: "Show in Menu Bar") {
-                Toggle("Show in Menu Bar", isOn: $shell.showsMenuBar).accessibilityIdentifier("show-in-menu-bar")
-            }
-        }
-        .labelsHidden().toggleStyle(.switch).hostPanel()
-    }
-}
-
 private func hostBrand(size: CGFloat = 24) -> some View {
     HStack(spacing: size > 16 ? 12 : 8) {
         Image("AirwaveMark").renderingMode(.template).resizable().frame(width: size, height: size).accessibilityHidden(true)
@@ -259,6 +260,19 @@ func hostPage(title: String, subtitle: String, spacing: CGFloat = 14, @ViewBuild
     .frame(maxWidth: .infinity, alignment: .leading)
 }
 
+private extension HostProcessingNotice {
+    func details(menu: Bool, troubleshoot: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: menu ? 8 : 10) {
+            Text(message).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(menu ? "menu-warning-details" : "notice-details")
+            if captureFailure {
+                Button("Troubleshoot…", action: troubleshoot).controlSize(menu ? .small : .regular)
+                    .accessibilityIdentifier("troubleshoot-capture", isEnabled: !menu)
+            }
+        }
+    }
+}
+
 private struct NoticeButton: View {
     let notice: HostProcessingNotice
     var troubleshoot: (() -> Void)?
@@ -270,15 +284,9 @@ private struct NoticeButton: View {
         }
         .buttonStyle(.borderless).help(notice.message).accessibilityLabel("Audio Issue")
         .popover(isPresented: $showing, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(notice.message).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("notice-details")
-                if notice.captureFailure, let troubleshoot {
-                    Button("Troubleshoot…") {
-                        showing = false
-                        troubleshoot()
-                    }
-                    .accessibilityIdentifier("troubleshoot-capture")
-                }
+            notice.details(menu: false) {
+                showing = false
+                troubleshoot?()
             }
             .padding(14).frame(width: 260, alignment: .leading)
         }
@@ -478,14 +486,8 @@ struct HostMenuPopover: View {
                     }
                     if let notice {
                         DisclosureGroup {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(notice.message).fixedSize(horizontal: false, vertical: true)
-                                    .accessibilityIdentifier("menu-warning-details")
-                                if notice.captureFailure {
-                                    Button("Troubleshoot…") { openWindow(true) }.controlSize(.small)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+                            notice.details(menu: true) { openWindow(true) }
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
                         } label: {
                             Label("Audio Issue", systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(.orange)
                         }
@@ -712,33 +714,26 @@ struct HostEditorHeader: View {
             Text(slot.name).font(.system(size: 15, weight: .semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("editor-effect-title")
             Spacer(minLength: 0)
-            BypassButton(slot: current ?? slot, editor: true) { host.setBypass(slot.id, $0, for: deviceUID) }
+            bypassButton(current ?? slot, editor: true) { host.setBypass(slot.id, $0, for: deviceUID) }
                 .disabled(current == nil || current?.migrationIssue != nil).accessibilityIdentifier("editor-bypass-effect")
         }
         .padding(.leading, 14).padding(.trailing, 9).frame(height: Self.height).background(HostAppearance.canvas)
     }
 }
 
-private struct BypassButton: View {
-    let slot: EffectSlot
-    var editor = false
-    let set: (Bool) -> Void
-    var body: some View {
-        let size: CGFloat = editor ? 34 : 32
-        Button { set(!slot.isBypassed) } label: {
-            Image(systemName: "power").font(.system(size: editor ? 14 : 12, weight: .medium))
-                .foregroundStyle(slot.isBypassed ? Color.secondary : .primary)
-                .frame(width: size, height: size).modifier(HoverFill(opacity: editor ? 0.16 : 0.08, radius: editor ? 8 : 6))
-                .padding(editor ? 5 : 0).contentShape(.rect)
-        }
-        .buttonStyle(.plain).controlTitle(slot.isBypassed ? "Enable \(slot.name)" : "Bypass \(slot.name)")
-        .accessibilityValue(slot.isBypassed ? "Off" : "On")
+private func bypassButton(_ slot: EffectSlot, editor: Bool = false, set: @escaping (Bool) -> Void) -> some View {
+    Button { set(!slot.isBypassed) } label: {
+        Image(systemName: "power").font(.system(size: editor ? 14 : 12, weight: .medium))
+            .foregroundStyle(slot.isBypassed ? Color.secondary : .primary)
+            .controlTarget(toolbar: editor)
     }
+    .buttonStyle(.plain).controlTitle(slot.isBypassed ? "Enable \(slot.name)" : "Bypass \(slot.name)")
+    .accessibilityValue(slot.isBypassed ? "Off" : "On")
 }
 
-private func effectTitle(_ name: String, _ manufacturer: String, card: Bool = false, bypassed: Bool = false) -> some View {
-    VStack(alignment: .leading, spacing: card ? 3 : 2) {
-        if card {
+private func effectTitle(_ name: String, _ manufacturer: String, bypassed: Bool? = nil) -> some View {
+    VStack(alignment: .leading, spacing: bypassed == nil ? 2 : 3) {
+        if let bypassed {
             HStack(spacing: 6) {
                 Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(bypassed ? Color.secondary : .primary)
                 if bypassed { effectBypassIcon() }
@@ -749,10 +744,7 @@ private func effectTitle(_ name: String, _ manufacturer: String, card: Bool = fa
 }
 
 private func effectBypassIcon() -> some View {
-    let slash = Path { path in
-        path.move(to: CGPoint(x: 2, y: 1))
-        path.addLine(to: CGPoint(x: 13, y: 13))
-    }
+    let slash = Path { $0.addLines([CGPoint(x: 2, y: 1), CGPoint(x: 13, y: 13)]) }
     return Image(systemName: "slider.horizontal.3").font(.system(size: 11, weight: .medium))
         .foregroundStyle(.secondary).frame(width: 15, height: 14)
         .overlay { slash.stroke(.black, style: StrokeStyle(lineWidth: 3, lineCap: .round)).blendMode(.destinationOut) }
@@ -836,12 +828,13 @@ struct EffectChain: View {
 
     private func card(_ slot: EffectSlot, _ index: Int, _ issue: String?) -> some View {
         let actionsWidth: CGFloat = 32 + (slot.migrationIssue == nil ? 34 : 0) + (issue == nil ? 0 : 34)
+        let openEditor = { host.openEditingEditor(slot.id) }
         return ZStack(alignment: .trailing) {
-            Button { host.openEditingEditor(slot.id) } label: {
+            Button(action: openEditor) {
                 HStack(spacing: 10) {
                     Image(systemName: "line.3.horizontal").font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.secondary).frame(width: 25, height: 32).accessibilityHidden(true)
-                    effectTitle(slot.name, slot.manufacturer, card: true, bypassed: slot.isBypassed)
+                    effectTitle(slot.name, slot.manufacturer, bypassed: slot.isBypassed)
                 }
                 .lineLimit(1).padding(.leading, 12).padding(.trailing, actionsWidth + 20)
                 .frame(maxWidth: .infinity, minHeight: height, alignment: .leading).contentShape(.rect)
@@ -850,8 +843,7 @@ struct EffectChain: View {
             .modifier(HoverFill(opacity: drag == nil ? 0.044 : 0)).controlTitle("Open \(slot.name) controls")
             .accessibilityValue(slot.isBypassed ? "Bypassed" : "Enabled").accessibilityIdentifier("open-editor")
             .overlay {
-                CardPointer(click: { host.openEditingEditor(slot.id) },
-                            start: { start(slot.id, $0, $1) }, move: { drag?.pointer = $0 }, end: endDrag)
+                CardPointer(click: openEditor, start: { start(slot.id, $0, $1) }, move: { drag?.pointer = $0 }, end: endDrag)
                     .accessibilityHidden(true)
             }
             HStack(spacing: 2) {
@@ -860,7 +852,7 @@ struct EffectChain: View {
                         .accessibilityLabel("Issue with \(slot.name)").accessibilityIdentifier("effect-issue")
                 }
                 if slot.migrationIssue == nil {
-                    BypassButton(slot: slot) { host.setEditingBypass(slot.id, $0) }
+                    bypassButton(slot) { host.setEditingBypass(slot.id, $0) }
                         .modifier(FocusRing()).accessibilityIdentifier("bypass-effect")
                 }
                 Actions(name: slot.name) {
@@ -974,21 +966,19 @@ private struct Actions<Items: View>: View {
 struct AddEffectButton: View {
     let host: HostController, device: HostDeviceTarget?
     var setup = false
-    @State private var presenting = false
+    @State private var pickerTarget: HostDeviceTarget?
     var body: some View {
         Button {
             host.rescan()
-            presenting = true
+            pickerTarget = device
         } label: {
             if setup { Text("Add Effects…") }
             else { Label("Add Effect…", systemImage: "plus") }
         }
         .buttonStyle(.borderedProminent).fixedSize().disabled(device == nil).accessibilityLabel(setup ? "Add Effects…" : "Add Effect")
         .accessibilityIdentifier(setup ? "setup-add-effect" : "add-effect")
-        .sheet(isPresented: $presenting) {
-            if let device { EffectPicker(host: host, device: device, allowsMultiple: setup) }
-        }
-        .onChange(of: device?.id) { presenting = false }
+        .sheet(item: $pickerTarget) { EffectPicker(host: host, device: $0, allowsMultiple: setup) }
+        .onChange(of: device?.id) { pickerTarget = nil }
     }
 }
 

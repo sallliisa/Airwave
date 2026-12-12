@@ -26,13 +26,13 @@ struct HostVolumeSlider: NSViewRepresentable {
         let slider = NSSlider(frame: .zero)
         var value = Binding<Double>.constant(0)
         var isMuted = false
+        private let cell = DragSliderCell()
         private let bubble = NSView()
         private let percentage = NSTextField(labelWithString: "")
 
         init() {
             super.init(frame: .zero)
             appearance = NSAppearance(named: .darkAqua)
-            let cell = DragSliderCell()
             cell.bubble = bubble
             slider.cell = cell
             slider.controlSize = .small
@@ -61,7 +61,6 @@ struct HostVolumeSlider: NSViewRepresentable {
             let horizontalInset: CGFloat = 12
             slider.frame = NSRect(x: horizontalInset, y: (bounds.height - sliderHeight) / 2 - 4,
                                   width: max(0, bounds.width - horizontalInset * 2), height: sliderHeight)
-            guard let cell = slider.cell as? NSSliderCell else { return }
             let thumb = slider.convert(cell.knobRect(flipped: slider.isFlipped), to: self)
             let textSize = percentage.fittingSize
             let bubbleWidth = textSize.width + 6
