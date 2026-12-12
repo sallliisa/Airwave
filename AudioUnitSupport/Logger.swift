@@ -1,4 +1,2 @@
 
-nonisolated enum AirwaveLog {
-    static let subsystem = "com.southneuhof.Airwave"
-}
+nonisolated enum AirwaveLog { static let subsystem = "com.southneuhof.Airwave" }

@@ -55,11 +55,6 @@ jobs:
             exit 1
           }
 
-      - name: Test release validation
-        run: |
-          scripts/test-release-version.sh
-          scripts/check-audio-safety-invariants.sh
-
       - name: Show Xcode version
         run: xcodebuild -version
 

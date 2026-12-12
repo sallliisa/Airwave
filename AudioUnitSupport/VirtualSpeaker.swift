@@ -9,12 +9,10 @@ nonisolated enum VirtualSpeaker: UInt32, Sendable {
 
 nonisolated struct InputLayout: Equatable, Sendable {
     let channels: [VirtualSpeaker]
-
     static let stereo = InputLayout(channels: [.FL, .FR])
     static let surround51 = InputLayout(channels: [.FL, .FR, .FC, .LFE, .BL, .BR])
     static let surround71 = InputLayout(channels: surround51.channels + [.SL, .SR])
     static let atmos714 = InputLayout(channels: surround71.channels + [.TFL, .TFR, .TBL, .TBR])
-
     static func detect(channelCount: Int) -> InputLayout {
         switch channelCount {
         case 2: .stereo

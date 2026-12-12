@@ -1,14 +1,8 @@
-import AudioToolbox
 import AVFoundation
-import CoreAudio
-import Foundation
 import Synchronization
 
 enum EffectError: LocalizedError {
-    case incompatibleBuses
-    case invalidFormat
-    case invalidState
-
+    case incompatibleBuses, invalidFormat, invalidState
     var errorDescription: String? {
         switch self {
         case .incompatibleBuses: "This Audio Unit needs a single stereo input and output."
@@ -20,109 +14,83 @@ enum EffectError: LocalizedError {
 
 struct EffectCatalog {
     typealias Instantiate = @MainActor (ComponentID) async throws -> AUAudioUnit
-
     static let systemInstantiate: Instantiate = { id in
         try await AUAudioUnit.instantiate(with: id.description, options: [])
     }
-
     var list: @MainActor () -> [EffectComponent] = { EffectCatalog.discover() }
     var instantiate: Instantiate = EffectCatalog.systemInstantiate
-
-    @MainActor
-    static func discover() -> [EffectComponent] {
+    @MainActor static func discover() -> [EffectComponent] {
         let manager = AVAudioUnitComponentManager.shared()
-        let types = [kAudioUnitType_Effect, kAudioUnitType_MusicEffect]
         var effects: [ComponentID: EffectComponent] = [:]
-        for type in types {
+        for type in [kAudioUnitType_Effect, kAudioUnitType_MusicEffect] {
             var filter = AudioComponentDescription()
             filter.componentType = type
             for component in manager.components(matching: filter) {
-                let id = ComponentID(component.audioComponentDescription)
-                let prefix = component.manufacturerName + ": "
-                let name = component.name.hasPrefix(prefix)
-                    ? String(component.name.dropFirst(prefix.count))
-                    : component.name
+                let id = ComponentID(component.audioComponentDescription), prefix = component.manufacturerName + ": "
+                let name = component.name.hasPrefix(prefix) ? String(component.name.dropFirst(prefix.count)) : component.name
                 let author = id.manufacturerDisplayName(fallback: component.manufacturerName)
                 effects[id] = EffectComponent(id: id, name: name, manufacturer: author)
             }
         }
         return effects.values.sorted {
-            let lhs = ($0.name + " " + $0.manufacturer)
-            let rhs = ($1.name + " " + $1.manufacturer)
-            return lhs.localizedStandardCompare(rhs) == .orderedAscending
+            ($0.name + " " + $0.manufacturer).localizedStandardCompare($1.name + " " + $1.manufacturer) == .orderedAscending
         }
     }
 }
 
 final class LiveEffect {
-    let unit: AUAudioUnit
-    let stage: EffectRenderStage
+    let unit: AUAudioUnit, stage: EffectRenderStage
     let headroomSampleRate: Double?
     @MainActor var reportedRenderFailure = false
-
-    @MainActor
-    static func load(
-        _ slot: EffectSlot, sampleRate: Double, maximumFrames: UInt32,
+    @MainActor static func load(_ slot: EffectSlot, sampleRate: Double, maximumFrames: UInt32,
         spatialLayout: InputLayout? = nil, equalizerOutput: (uid: String, name: String, channelCount: Int?)? = nil,
-        instantiate: EffectCatalog.Instantiate = EffectCatalog.systemInstantiate
-    ) async throws -> LiveEffect {
+        instantiate: EffectCatalog.Instantiate = EffectCatalog.systemInstantiate) async throws -> LiveEffect {
         let unit = try await instantiate(slot.component)
         try Task.checkCancellation()
         let preparation = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            return try PreparedEffect(effect: LiveEffect(
-                unit, slot: slot, sampleRate: sampleRate, maximumFrames: maximumFrames,
-                spatialLayout: spatialLayout, equalizerOutput: equalizerOutput
-            ))
+            return try PreparedEffect(effect: LiveEffect(unit, slot: slot, sampleRate: sampleRate, maximumFrames: maximumFrames,
+                spatialLayout: spatialLayout, equalizerOutput: equalizerOutput))
         }
         return try await withTaskCancellationHandler {
             let effect = try await preparation.value.effect
             try Task.checkCancellation()
+            if slot.migrationIssue != nil {
+                guard let restored = unit.fullStateForDocument, !PresetDocument.hasSelection(restored, for: slot.component)
+                else { throw EffectError.invalidState }
+            }
             return effect
-        } onCancel: {
-            preparation.cancel()
-        }
+        } onCancel: { preparation.cancel() }
     }
 
     // The worker exclusively owns the Audio Unit until its render resources are ready.
     private struct PreparedEffect: @unchecked Sendable {
         let effect: LiveEffect
     }
-
-    private init(
-        _ unit: AUAudioUnit, slot: EffectSlot, sampleRate: Double, maximumFrames: UInt32,
-        spatialLayout: InputLayout?, equalizerOutput: (uid: String, name: String, channelCount: Int?)?
-    ) throws {
-        guard unit.inputBusses.count == 1, unit.outputBusses.count == 1 else {
-            throw EffectError.incompatibleBuses
-        }
+    private init(_ unit: AUAudioUnit, slot: EffectSlot, sampleRate: Double, maximumFrames: UInt32,
+        spatialLayout: InputLayout?, equalizerOutput: (uid: String, name: String, channelCount: Int?)?) throws {
+        guard unit.inputBusses.count == 1, unit.outputBusses.count == 1 else { throw EffectError.incompatibleBuses }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
             throw EffectError.invalidFormat
         }
         var state: [String: Any]?
-        if let data = slot.state {
-            guard let dictionary = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-                throw EffectError.invalidState
-            }
-            state = dictionary
+        if slot.migrationIssue != nil {
+            state = PresetDocument.emptyState(for: slot.component)
+        } else if let data = slot.state {
+            guard let document = try PlistFile.dictionary(data) else { throw EffectError.invalidState }
+            state = document
         }
         if slot.component == .airwaveEqualizer, let equalizerOutput {
             let previousContext = try EqualizerAUState(state).context
-            let context = EqualizerAUState.OutputContext(
-                deviceName: equalizerOutput.name, deviceUID: equalizerOutput.uid,
-                inputChannelCount: equalizerOutput.channelCount ?? previousContext?.inputChannelCount ?? 2
-            )
+            let context = EqualizerAUState.OutputContext(deviceName: equalizerOutput.name, deviceUID: equalizerOutput.uid,
+                inputChannelCount: equalizerOutput.channelCount ?? previousContext?.inputChannelCount ?? 2)
             state = EqualizerAUState.settingOutputContext(context, in: state)
         }
         if slot.component != .airwaveEqualizer, let state { unit.fullStateForDocument = state }
-        let inputFormat: AVAudioFormat
+        var inputFormat = format
         if slot.component == .airwaveSpatial, let spatialLayout {
-            guard let multichannel = spatialLayout.audioFormat(sampleRate: sampleRate) else {
-                throw EffectError.invalidFormat
-            }
+            guard let multichannel = spatialLayout.audioFormat(sampleRate: sampleRate) else { throw EffectError.invalidFormat }
             inputFormat = multichannel
-        } else {
-            inputFormat = format
         }
         try unit.inputBusses[0].setFormat(inputFormat)
         try unit.outputBusses[0].setFormat(format)
@@ -131,40 +99,33 @@ final class LiveEffect {
         if slot.component == .airwaveEqualizer, let state { unit.fullStateForDocument = state }
         try unit.allocateRenderResources()
         self.unit = unit
-        headroomSampleRate = slot.component == .airwaveSpatial || slot.component == .airwaveEqualizer ? sampleRate : nil
+        headroomSampleRate = slot.component.isBuiltIn ? sampleRate : nil
         stage = EffectRenderStage(render: unit.renderBlock, maximumFrames: maximumFrames,
                                   inputChannelCount: Int(inputFormat.channelCount))
     }
 
-    func saveState(previous: Data?) throws -> Data? {
-        guard let state = unit.fullStateForDocument else { return previous }
-        return try PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0)
+    func changedState(for slot: EffectSlot) throws -> Data? {
+        guard let state = unit.fullStateForDocument,
+              slot.migrationIssue == nil || PresetDocument.hasSelection(state, for: slot.component) else { return nil }
+        let data = try PlistFile.encode(state)
+        return data == slot.state ? nil : data
     }
-
-    deinit {
-        unit.deallocateRenderResources()
-    }
+    deinit { unit.deallocateRenderResources() }
 }
 
 final class EffectRenderStage {
     private struct Input {
-        var left: UnsafePointer<Float>?
-        var right: UnsafePointer<Float>?
+        var left, right: UnsafePointer<Float>?
         var channels: UnsafePointer<UnsafePointer<Float>?>?
         var frames: UInt32 = 0
         var sampleTime: Float64?
     }
 
-    private let renderBlock: AURenderBlock
-    private let pullInput: AURenderPullInputBlock
-    private let input: UnsafeMutablePointer<Input>
-    private let output: UnsafeMutableAudioBufferListPointer
-    private let storage: UnsafeMutablePointer<Float>
-    private let pullStorage: UnsafeMutablePointer<Float>
-    private let maximumFrames: UInt32
+    private let renderBlock: AURenderBlock, pullInput: AURenderPullInputBlock
+    private let input: UnsafeMutablePointer<Input>, output: UnsafeMutableAudioBufferListPointer
+    private let storage: UnsafeMutablePointer<Float>, maximumFrames: UInt32
     let inputChannelCount: Int
     let failure = Atomic<OSStatus>(noErr)
-
     init(render: @escaping AURenderBlock, maximumFrames: UInt32, inputChannelCount: Int = 2) {
         renderBlock = render
         self.maximumFrames = maximumFrames
@@ -172,11 +133,8 @@ final class EffectRenderStage {
         input = .allocate(capacity: 1)
         input.initialize(to: Input())
         output = AudioBufferList.allocate(maximumBuffers: 2)
-        output.count = 2
-        storage = .allocate(capacity: Int(maximumFrames) * 2)
-        pullStorage = .allocate(capacity: Int(maximumFrames) * inputChannelCount)
-        let pullStorage = self.pullStorage
-        let input = self.input
+        storage = .allocate(capacity: Int(maximumFrames) * (2 + inputChannelCount))
+        let pullStorage = storage + 2 * Int(maximumFrames), input = self.input
         pullInput = { _, time, frames, bus, bufferList in
             let sourceBlock = input.pointee
             guard bus == 0, let left = sourceBlock.left, let right = sourceBlock.right else {
@@ -190,9 +148,7 @@ final class EffectRenderStage {
                 }
                 offset = amount
             }
-            guard Int(frames) + offset <= Int(sourceBlock.frames) else {
-                return kAudioUnitErr_TooManyFramesToProcess
-            }
+            guard Int(frames) + offset <= Int(sourceBlock.frames) else { return kAudioUnitErr_TooManyFramesToProcess }
             let destination = UnsafeMutableAudioBufferListPointer(bufferList)
             guard destination.count == inputChannelCount else { return kAudioUnitErr_FormatNotSupported }
             let byteCount = Int(frames) * MemoryLayout<Float>.size
@@ -201,9 +157,7 @@ final class EffectRenderStage {
                 guard let source = channel?.advanced(by: offset) else { return kAudioUnitErr_FormatNotSupported }
                 if destination[index].mData == nil {
                     destination[index].mData = UnsafeMutableRawPointer(pullStorage.advanced(by: index * Int(maximumFrames)))
-                } else if destination[index].mDataByteSize < byteCount {
-                    return kAudioUnitErr_TooManyFramesToProcess
-                }
+                } else if destination[index].mDataByteSize < byteCount { return kAudioUnitErr_TooManyFramesToProcess }
                 if let data = destination[index].mData, data != UnsafeRawPointer(source) {
                     data.copyMemory(from: source, byteCount: byteCount)
                 }
@@ -214,26 +168,18 @@ final class EffectRenderStage {
         }
     }
 
-    func process(
-        _ time: UnsafePointer<AudioTimeStamp>, left: UnsafePointer<Float>,
-        right: UnsafePointer<Float>, frames: UInt32,
-        captured: UnsafeBufferPointer<UnsafePointer<Float>?>? = nil
+    func process(_ time: UnsafePointer<AudioTimeStamp>, left: UnsafePointer<Float>,
+        right: UnsafePointer<Float>, frames: UInt32, captured: UnsafeBufferPointer<UnsafePointer<Float>?>? = nil
     ) -> (UnsafePointer<Float>, UnsafePointer<Float>)? {
         guard frames <= maximumFrames, failure.load(ordering: .relaxed) == noErr else { return nil }
-        let channels: UnsafePointer<UnsafePointer<Float>?>?
-        if inputChannelCount == 2 {
-            channels = nil
-        } else {
-            guard let captured, captured.count == inputChannelCount, let base = captured.baseAddress else {
-                failure.store(kAudioUnitErr_FormatNotSupported, ordering: .relaxed)
-                return nil
-            }
-            channels = base
+        if inputChannelCount != 2, captured?.count != inputChannelCount || captured?.baseAddress == nil {
+            failure.store(kAudioUnitErr_FormatNotSupported, ordering: .relaxed)
+            return nil
         }
+        let channels = inputChannelCount == 2 ? nil : captured?.baseAddress
         let sampleTime = time.pointee.mFlags.contains(.sampleTimeValid) ? time.pointee.mSampleTime : nil
         input.pointee = Input(left: left, right: right, channels: channels, frames: frames, sampleTime: sampleTime)
-        let rightOutput = storage.advanced(by: Int(maximumFrames))
-        let bytes = frames * UInt32(MemoryLayout<Float>.size)
+        let rightOutput = storage.advanced(by: Int(maximumFrames)), bytes = frames * UInt32(MemoryLayout<Float>.size)
         output.count = 2
         output[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: bytes, mData: storage)
         output[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: bytes, mData: rightOutput)
@@ -261,7 +207,6 @@ final class EffectRenderStage {
     deinit {
         output.unsafeMutablePointer.deallocate()
         storage.deallocate()
-        pullStorage.deallocate()
         input.deinitialize(count: 1)
         input.deallocate()
     }
@@ -276,16 +221,18 @@ final class RenderChain {
     }
 
     private let current = Atomic<UnsafeRawPointer?>(nil)
+    private var active: Snapshot?
+    var hasEffects: Bool { active != nil }
     private let readers = Atomic<Int>(0)
     private var retired: [Snapshot] = []
     private var outputHeadroom = ProcessedOutputHeadroom()
     let callbacks = Atomic<UInt64>(0)
-
     func replace(with effects: [LiveEffect]) {
-        let next = UnsafeRawPointer(Unmanaged.passRetained(Snapshot(effects)).toOpaque())
-        if let prior = current.exchange(next, ordering: .sequentiallyConsistent) {
-            retired.append(Unmanaged<Snapshot>.fromOpaque(prior).takeRetainedValue())
-        }
+        if (active?.effects ?? []).elementsEqual(effects, by: { $0 === $1 }) { return }
+        if let active { retired.append(active) }
+        active = effects.isEmpty ? nil : Snapshot(effects)
+        let next = active.map { UnsafeRawPointer(Unmanaged.passUnretained($0).toOpaque()) }
+        current.store(next, ordering: .sequentiallyConsistent)
         reclaim()
     }
 
@@ -294,19 +241,15 @@ final class RenderChain {
         retired.removeAll(keepingCapacity: true)
     }
 
-    func render(
-        _ time: UnsafePointer<AudioTimeStamp>, _ captured: UnsafeBufferPointer<UnsafePointer<Float>?>?,
+    func render(_ time: UnsafePointer<AudioTimeStamp>, _ captured: UnsafeBufferPointer<UnsafePointer<Float>?>?,
         _ inputLeft: UnsafePointer<Float>, _ inputRight: UnsafePointer<Float>,
-        _ outputLeft: UnsafeMutablePointer<Float>, _ outputRight: UnsafeMutablePointer<Float>, _ frames: UInt32
-    ) {
+        _ outputLeft: UnsafeMutablePointer<Float>, _ outputRight: UnsafeMutablePointer<Float>, _ frames: UInt32) {
         _ = readers.wrappingAdd(1, ordering: .sequentiallyConsistent)
         defer {
             _ = readers.wrappingSubtract(1, ordering: .sequentiallyConsistent)
             _ = callbacks.wrappingAdd(1, ordering: .relaxed)
         }
-
-        var left = inputLeft
-        var right = inputRight
+        var left = inputLeft, right = inputRight
         var processedRate: Double?
         let bytes = Int(frames) * MemoryLayout<Float>.size
         if let pointer = current.load(ordering: .sequentiallyConsistent) {
@@ -329,32 +272,19 @@ final class RenderChain {
         memmove(outputRight, right, bytes)
         outputHeadroom.apply(left: outputLeft, right: outputRight, frames: Int(frames), sampleRate: processedRate)
     }
-
-    deinit {
-        if let pointer = current.load(ordering: .relaxed) {
-            Unmanaged<Snapshot>.fromOpaque(pointer).release()
-        }
-    }
 }
 
 private extension InputLayout {
     func audioFormat(sampleRate: Double) -> AVAudioFormat? {
-        let header = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!
-        let storage = UnsafeMutableRawPointer.allocate(
-            byteCount: header + channels.count * MemoryLayout<AudioChannelDescription>.stride,
-            alignment: MemoryLayout<AudioChannelLayout>.alignment
-        )
-        defer { storage.deallocate() }
-        let layout = storage.bindMemory(to: AudioChannelLayout.self, capacity: 1)
-        layout.pointee.mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions
-        layout.pointee.mChannelBitmap = []
-        layout.pointee.mNumberChannelDescriptions = UInt32(channels.count)
-        let descriptions = storage.advanced(by: header).bindMemory(to: AudioChannelDescription.self, capacity: channels.count)
+        let layout = AudioChannelLayout.allocate(maximumDescriptions: channels.count)
+        defer { layout.unsafeMutablePointer.deallocate() }
+        layout.unsafeMutablePointer.pointee.mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions
+        layout.unsafeMutablePointer.pointee.mChannelBitmap = []
+        layout.count = channels.count
         for (index, speaker) in channels.enumerated() {
-            descriptions[index] = AudioChannelDescription(mChannelLabel: speaker.rawValue, mChannelFlags: [],
-                                                           mCoordinates: (0, 0, 0))
+            layout[index] = AudioChannelDescription(mChannelLabel: speaker.rawValue, mChannelFlags: [], mCoordinates: (0, 0, 0))
         }
         return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, interleaved: false,
-                             channelLayout: AVAudioChannelLayout(layout: layout))
+                             channelLayout: AVAudioChannelLayout(layout: layout.unsafePointer))
     }
 }

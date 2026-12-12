@@ -1,43 +1,34 @@
 import AVFoundation
 import XCTest
 
-// Interleaved PCM. Writing the sample bytes directly keeps the decoder under test independent.
-func wave(_ samples: [Float], channels: UInt16 = 2, bits: UInt16 = 16, frames: Int? = nil) -> Data {
-    let stride = channels * bits / 8
-    let size = (frames ?? samples.count / Int(channels)) * Int(stride)
-    var data = Data("RIFF".utf8)
-    func append(_ value: some FixedWidthInteger) {
-        withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
-    }
-    append(UInt32(36 + size))
-    data.append(contentsOf: "WAVEfmt ".utf8)
-    append(UInt32(16))
-    append(UInt16(bits == 32 ? 3 : 1))
-    append(channels)
-    append(UInt32(48_000))
-    append(UInt32(48_000) * UInt32(stride))
-    append(stride)
-    append(bits)
-    data.append(contentsOf: "data".utf8)
-    append(UInt32(size))
-    for sample in samples {
-        switch bits {
-        case 16: append(Int16(sample * 32_768))
-        case 24: withUnsafeBytes(of: Int32(sample * 8_388_608).littleEndian) { data.append(contentsOf: $0.prefix(3)) }
-        default: append(sample.bitPattern)
-        }
-    }
-    data.append(Data(count: 44 + size - data.count))
-    return data
-}
+class AudioUnitTestCase: XCTestCase {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    override func setUpWithError() throws { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false) }
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
 
-func configure(_ unit: AUAudioUnit, sampleRate: Double = 48_000, inputFormat: AVAudioFormat? = nil) throws {
-    let stereo = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2))
-    try unit.inputBusses[0].setFormat(inputFormat ?? stereo)
-    try unit.outputBusses[0].setFormat(stereo)
-    unit.inputBusses[0].isEnabled = true
-    unit.maximumFramesToRender = 2_048
-    try unit.allocateRenderResources()
+    func wave(_ channels: [[Float]]) throws -> Data {
+        precondition(!channels.isEmpty && channels.allSatisfy { $0.count == channels[0].count })
+        let layout = try XCTUnwrap(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels.count)))
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channelLayout: layout)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(channels[0].count)))
+        buffer.frameLength = buffer.frameCapacity
+        for (i, samples) in channels.enumerated() { buffer.floatChannelData![i].update(from: samples, count: samples.count) }
+        let url = root.appending(path: "test.wav")
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        try file.write(from: buffer)
+        file.close()
+        return try Data(contentsOf: url)
+    }
+
+    func configure(_ unit: AUAudioUnit, sampleRate: Double = 48_000, inputFormat: AVAudioFormat? = nil) throws {
+        let stereo = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2))
+        try unit.inputBusses[0].setFormat(inputFormat ?? stereo)
+        try unit.outputBusses[0].setFormat(stereo)
+        unit.inputBusses[0].isEnabled = true
+        unit.maximumFramesToRender = 4_096
+        try unit.allocateRenderResources()
+        addTeardownBlock { unit.deallocateRenderResources() }
+    }
 }
 
 func render(_ unit: AUAudioUnit, channels: [[Float]], timestamp: Double = 0) throws -> (left: [Float], right: [Float]) {

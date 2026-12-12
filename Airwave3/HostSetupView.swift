@@ -2,20 +2,16 @@ import SwiftUI
 
 enum HostSetupStep: String, CaseIterable, Identifiable {
     case welcome, capture, effect, finish
-
     var id: Self { self }
     var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
-
     var presentation: (title: String, icon: String, subtitle: String) {
         switch self {
         case .welcome:
             ("Welcome", "sparkles", "A system-wide audio host for Mac with effect chains for each output and volume control for each app.")
         case .capture:
             ("Allow System Audio", "waveform.badge.mic", "Airwave needs audio access to apply effects and adjust app volume.")
-        case .effect:
-            ("Add Effects", "slider.horizontal.3", "Add Audio Units for this output, or continue without effects.")
-        case .finish:
-            ("Finish Setup", "checkmark.seal", "Choose how Airwave starts and where it appears.")
+        case .effect: ("Add Effects", "slider.horizontal.3", "Add Audio Units for this output, or continue without effects.")
+        case .finish: ("Finish Setup", "checkmark.seal", "Choose how Airwave starts and where it appears.")
         }
     }
 }
@@ -23,24 +19,20 @@ enum HostSetupStep: String, CaseIterable, Identifiable {
 struct HostSetupProgress: View {
     @ObservedObject var host: HostController
     @Binding var step: HostSetupStep
-
     var body: some View {
-        HStack {
+        HStack(spacing: 7) {
             ForEach(HostSetupStep.allCases) { item in
                 Button { step = item } label: {
-                    Image(systemName: item.presentation.icon)
+                    Image(systemName: item.presentation.icon).font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(step == item ? HostAppearance.canvas : tint(item))
-                        .frame(width: 32, height: 32)
-                        .background(step == item ? Color.primary : .clear, in: Circle())
+                        .frame(width: 32, height: 32).background { Circle().fill(step == item ? Color.primary.opacity(0.92) : .clear) }
                         .contentShape(.circle)
                 }
-                .controlTitle(item.presentation.title)
-                .accessibilityAddTraits(step == item ? .isSelected : [])
+                .buttonStyle(.plain).controlTitle(item.presentation.title).accessibilityAddTraits(step == item ? .isSelected : [])
                 .accessibilityIdentifier("setup-step-\(item.rawValue)")
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Setup progress")
+        .accessibilityElement(children: .contain).accessibilityLabel("Setup progress")
     }
 
     private func tint(_ item: HostSetupStep) -> Color {
@@ -54,93 +46,99 @@ struct HostSetupView: View {
     @ObservedObject var shell: ShellModel
     @Binding var step: HostSetupStep
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showingEffects = false
-
     private var output: HostDeviceTarget? { host.outputDevices.first(where: \.isCurrent) }
     private var canFinish: Bool {
-        guard output != nil else { return false }
-        switch host.captureCheck {
-        case .verified: return true
-        case .idle: return shell.setupCompleted
-        case .checking, .failed: return false
-        }
+        output != nil && (host.captureCheck == .verified || (shell.setupCompleted && host.captureCheck == .idle))
     }
-
     var body: some View {
-        VStack {
-            if step == .welcome {
-                VStack(spacing: 16) {
-                    Image("AirwaveWelcomeIcon").resizable().frame(width: 96, height: 96).accessibilityHidden(true)
-                    Text("Airwave").font(.system(size: 38, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("setup-welcome-title")
-                    Text(step.presentation.subtitle).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                        .frame(width: 360).fixedSize(horizontal: false, vertical: true)
-                    Button("Get Started", systemImage: "arrow.right") { step = .capture }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.large)
-                        .keyboardShortcut(.defaultAction)
-                        .accessibilityIdentifier("setup-next")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                HostPage(title: step.presentation.title, subtitle: step.presentation.subtitle) {
-                    content
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 26)
-                .id(step)
-            }
-            HStack {
+        ZStack(alignment: .bottom) {
+            stepPage(step).id(step).transition(.opacity).padding(.bottom, 64)
+            HStack(spacing: 10) {
                 if shell.setupCompleted {
                     Button("Exit Setup", systemImage: "chevron.left", action: shell.returnFromSetup)
-                        .buttonStyle(.borderless)
-                        .accessibilityIdentifier("exit-setup")
+                        .font(.callout).foregroundStyle(.secondary).buttonStyle(.plain).accessibilityIdentifier("exit-setup")
                 }
                 Spacer()
                 if step != .welcome {
                     let finishing = step == .finish
-                    Button("Back", systemImage: "chevron.left") { step = HostSetupStep.allCases[step.index - 1] }
+                    navigation("Back", icon: "chevron.left", prominent: false) { step = HostSetupStep.allCases[step.index - 1] }
                         .accessibilityIdentifier("setup-back")
-                    Button(finishing ? "Finish Setup" : "Continue", systemImage: finishing ? "play.fill" : "arrow.right") {
+                    navigation(finishing ? "Finish Setup" : "Continue", icon: finishing ? "play.fill" : "arrow.right", prominent: true) {
                         if finishing { shell.finishSetup() }
                         else { step = HostSetupStep.allCases[step.index + 1] }
                     }
-                    .disabled(finishing && !canFinish)
-                    .keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier(finishing ? "finish-setup" : "setup-next")
+                    .disabled(finishing && !canFinish).opacity(finishing && !canFinish ? 0.35 : 1)
+                    .keyboardShortcut(.defaultAction).accessibilityIdentifier(finishing ? "finish-setup" : "setup-next")
                 }
             }
-            .frame(height: 34)
+            .frame(minHeight: 34).padding(.horizontal, 24).padding(.bottom, 24)
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: step)
-        .sheet(isPresented: $showingEffects) {
-            EffectPicker(host: host, allowsMultiple: true) { component in
-                guard let output else { return false }
-                host.selectEditingDevice(output.id)
-                return host.addEditing(component)
-            }
-        }
-        .onChange(of: output?.id) { showingEffects = false }
+        .animation(reduceMotion ? nil : HostAppearance.pageFade, value: step)
     }
 
-    @ViewBuilder private var content: some View {
-        switch step {
+    @ViewBuilder private func stepPage(_ page: HostSetupStep) -> some View {
+        if page == .welcome {
+            welcome
+        } else {
+            HostPage(title: page.presentation.title, subtitle: page.presentation.subtitle, spacing: 24) {
+                VStack(alignment: .leading, spacing: page == .finish ? 16 : 12) { content(for: page) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 30).padding(.vertical, 24)
+            .frame(maxWidth: 680, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+    }
+
+    private var welcome: some View {
+        VStack(spacing: 22) {
+            Image("AirwaveWelcomeIcon").resizable().scaledToFit().frame(width: 96, height: 96).accessibilityHidden(true)
+            VStack(spacing: 8) {
+                Text("Airwave").font(.system(size: 38, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("setup-welcome-title")
+                Text(HostSetupStep.welcome.presentation.subtitle).font(.system(size: 14)).multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary).lineSpacing(3).frame(maxWidth: 360).fixedSize(horizontal: false, vertical: true)
+            }
+            Button { step = .capture } label: {
+                HStack(spacing: 8) {
+                    Text("Get Started")
+                    Image(systemName: "arrow.right").accessibilityHidden(true)
+                }
+                .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 8)
+            }
+            .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+            .controlSize(.large).keyboardShortcut(.defaultAction).accessibilityIdentifier("setup-next")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func navigation(_ title: String, icon: String, prominent: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(prominent ? HostAppearance.canvas : Color.secondary)
+                .frame(width: 34, height: 34)
+                .background(prominent ? Color.primary.opacity(0.92) : .white.opacity(0.08), in: Circle()).contentShape(.circle)
+        }
+        .buttonStyle(.plain).controlTitle(title)
+    }
+
+    private func info(_ title: String, _ icon: String, _ color: Color, _ detail: String? = nil) -> some View {
+        HostSettingsRow(icon: icon, title: title, subtitle: detail, iconColor: color) { EmptyView() }
+            .padding(.vertical, 4).hostPanel()
+    }
+
+    @ViewBuilder private func content(for page: HostSetupStep) -> some View {
+        switch page {
         case .welcome: EmptyView()
         case .capture:
             switch host.captureCheck {
-            case .idle:
-                Text("The test plays a short sound. If prompted, allow system audio recording.")
+            case .idle: Text("The test plays a short sound. If prompted, allow system audio recording.").foregroundStyle(.secondary)
                 captureButton("Test Audio Access")
-            case .checking:
-                ProgressView("Testing audio access…").controlSize(.small)
-            case .verified:
-                Label("System audio is ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            case .checking: ProgressView("Testing audio access…").controlSize(.small)
+            case .verified: info("System audio is ready", "checkmark.circle.fill", .green)
                 captureButton("Test Again")
             case .failed(let reason):
-                Label("Audio access test failed", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Text(reason)
+                info("Audio access test failed", "exclamationmark.triangle.fill", .orange, reason)
                 HStack {
                     Button("Open System Settings", action: host.openCaptureSettings)
                     captureButton("Test Again")
@@ -150,33 +148,24 @@ struct HostSetupView: View {
             HStack {
                 Text(host.outputName).foregroundStyle(.secondary)
                 Spacer()
-                Button("Add Effects…") {
-                    host.rescan()
-                    showingEffects = true
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(output == nil)
-                .accessibilityIdentifier("setup-add-effect")
+                AddEffectButton(host: host, device: output, setup: true).controlSize(.small)
             }
             if let output, output.id == host.editingDeviceUID, !host.editingSlots.isEmpty {
                 EffectChain(host: host).id(output.id)
             }
         case .finish:
             if canFinish {
-                Label("Audio output ready", systemImage: "speaker.wave.2").foregroundStyle(.green)
-                Text(host.outputName)
+                info("Audio output ready", "speaker.wave.2", .green, host.outputName)
             } else {
-                Label("Audio access is required", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Text("Run the audio test to finish setup.")
-                Button("Review Audio Access") { step = .capture }.buttonStyle(.borderedProminent)
+                info("Audio access is required", "exclamationmark.triangle.fill", .orange, "Run the audio test to finish setup.")
+                Button("Review Audio Access") { step = .capture }.buttonStyle(.borderedProminent).controlSize(.small)
             }
             HostPreferenceRows(shell: shell)
         }
     }
 
     private func captureButton(_ title: String) -> some View {
-        Button(title, action: host.checkCapturePermission)
-            .buttonStyle(.borderedProminent)
+        Button(title, action: host.checkCapturePermission).buttonStyle(.borderedProminent).controlSize(.small)
             .accessibilityIdentifier("test-capture")
     }
 }

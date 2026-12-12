@@ -2,29 +2,19 @@ import Foundation
 
 struct PresetMigrationStore {
     struct Entry: Codable, Equatable, Identifiable {
-        let id: UUID
-        let component: ComponentID
-        let name: String
-        let state: Data
-
+        let id: UUID, component: ComponentID
+        let name: String, state: Data
         fileprivate var key: Key { Key(component: component, id: id) }
     }
 
     fileprivate struct Key: Codable, Hashable {
-        let component: ComponentID
-        let id: UUID
+        let component: ComponentID, id: UUID
     }
 
     private struct Document: Codable {
-        var entries: [Entry] = []
-        var deleted: Set<Key> = []
-
-        private enum CodingKeys: CodingKey {
-            case entries, deleted
-        }
-
+        var entries: [Entry] = [], deleted: Set<Key> = []
+        private enum CodingKeys: CodingKey { case entries, deleted }
         init() {}
-
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             entries = try values.decode([DecodableEntry<Entry>].self, forKey: .entries).compactMap(\.value)
@@ -33,42 +23,20 @@ struct PresetMigrationStore {
     }
 
     private struct LegacySpatial: Decodable {
-        let id: UUID
-        let name: String
+        let id: UUID, name: String
         let fileURL: URL
     }
-
     private struct LegacyEqualizer: Decodable {
         let id: UUID
-        let filename: String
-        let displayName: String
+        let filename, displayName: String
     }
-
-    private struct LegacyEqualizerManifest: Decodable {
-        let presets: [DecodableEntry<LegacyEqualizer>]
-    }
-
+    private struct LegacyEqualizerManifest: Decodable { let presets: [DecodableEntry<LegacyEqualizer>] }
     private struct DecodableEntry<Value: Decodable>: Decodable {
         let value: Value?
-
-        init(from decoder: Decoder) throws {
-            value = try? Value(from: decoder)
-        }
+        init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
     }
 
-    static let filename = "Effect Presets.plist"
-    static var defaultURL: URL {
-        URL.applicationSupportDirectory.appending(path: "Airwave/\(filename)")
-    }
-
-    let url: URL
-
-    init(url: URL = Self.defaultURL) { self.url = url }
-
-    static func supports(_ component: ComponentID) -> Bool {
-        component == .airwaveSpatial || component == .airwaveEqualizer
-    }
-
+    var url = URL.applicationSupportDirectory.appending(path: "Airwave/Effect Presets.plist")
     func load(for component: ComponentID) throws -> [Entry] {
         try read().entries.filter { $0.component == component }.sorted { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)
@@ -92,13 +60,13 @@ struct PresetMigrationStore {
         let equalizerDirectory = library.appending(path: "Equalizer Presets", directoryHint: .isDirectory)
         let spatial: [DecodableEntry<LegacySpatial>] = legacyManifest("presets.json", in: spatialDirectory) ?? []
         let equalizer: LegacyEqualizerManifest? = legacyManifest("manifest.json", in: equalizerDirectory)
-
         return spatial.compactMap { decoded in
             guard let preset = decoded.value,
                   let wav = readPreset(preset.fileURL.lastPathComponent, in: spatialDirectory, limit: WAVLoader.maximumFileSize),
                   let name = checkedName(preset.name),
                   let decoded = try? WAVLoader.load(data: wav, checkHeader: true), decoded.channelCount >= 2,
-                  let state = try? spatialState(name: name, wav: wav) else { return nil }
+                  let state = try? PlistFile.encode(["AirwaveSpatial.presetName": name, "AirwaveSpatial.impulseResponse": wav,
+                                           "AirwaveSpatial.bypass": false]) else { return nil }
             return Entry(id: preset.id, component: .airwaveSpatial, name: name, state: state)
         } + (equalizer?.presets ?? []).compactMap { decoded in
             guard let preset = decoded.value,
@@ -106,7 +74,7 @@ struct PresetMigrationStore {
                   let name = checkedName(preset.displayName) else { return nil }
             let selection = EqualizerAUState.Preset(name: name, filename: preset.filename, data: data)
             guard (try? EqualizerConfigFiles.parseManagedDefinition(data: data, filename: preset.filename)) != nil,
-                  let state = try? encode(EqualizerAUState.document(preset: selection, context: nil)) else { return nil }
+                  let state = try? PlistFile.encode(EqualizerAUState.document(preset: selection, context: nil)) else { return nil }
             return Entry(id: preset.id, component: .airwaveEqualizer, name: name, state: state)
         }
     }
@@ -137,17 +105,5 @@ struct PresetMigrationStore {
     private static func checkedName(_ name: String) -> String? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func encode(_ state: [String: Any]) throws -> Data {
-        try PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0)
-    }
-
-    private static func spatialState(name: String, wav: Data) throws -> Data {
-        try encode([
-            "AirwaveSpatial.presetName": name,
-            "AirwaveSpatial.impulseResponse": wav,
-            "AirwaveSpatial.bypass": false
-        ])
     }
 }

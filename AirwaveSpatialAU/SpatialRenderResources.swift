@@ -1,9 +1,6 @@
 import Foundation
 
-extension SpatialProcessor: RenderProcessor {
-    typealias Layout = SpatialInputLayout
-}
-
+extension SpatialProcessor: RenderProcessor { typealias Layout = SpatialInputLayout }
 extension SpatialInputLayout {
     var downmix: RenderResources<SpatialProcessor>.Downmix? {
         if channelCount == 2 && layout.channels == [.FL, .FR] { return nil }

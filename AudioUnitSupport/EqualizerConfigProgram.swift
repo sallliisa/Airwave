@@ -1,58 +1,47 @@
 import Foundation
 
 nonisolated struct EqualizerConfigContext {
-    let sampleRate: Double
-    let inputChannelCount: Int
-    let deviceName: String
-    let deviceUID: String
+    let sampleRate: Double, inputChannelCount: Int
+    let deviceName, deviceUID: String
 }
 
 nonisolated struct EqualizerConfigProgram: Equatable {
-    let data: Data
-    let filename: String
-    let fileBoundaries: [EqualizerConfigFiles.ScopeBoundary]
+    enum Line: Equatable {
+        case command(Int, String)
+        case scope(Int, entering: Bool)
+    }
+    let lines: [Line], filename: String
     let assets: [Int: EqualizerConvolutionAsset]
-
-    static func needsEvaluation(_ source: String) -> Bool {
-        source.split(whereSeparator: \.isNewline).contains { rawLine in
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.hasPrefix("#"), let command = CommandLine(line) else { return false }
-            return Command(rawValue: command.key) != nil || command.parameters.contains("`")
-        }
+    let lineCount: Int
+    static func needsEvaluation(_ item: Line) -> Bool {
+        guard case .command(_, let line) = item, let command = CommandLine(line) else { return false }
+        return Command(rawValue: command.key) != nil || command.parameters.contains("`")
     }
-
-    func validate() throws {
-        _ = try process(context: nil)
-    }
-
+    func validate() throws { _ = try process(context: nil) }
     func resolve(context: EqualizerConfigContext) throws -> EqualizerDefinition {
-        let activeData = try process(context: context)
-        return try EqualizerAPOParser.parse(
-            data: activeData, filename: filename, fileBoundaries: fileBoundaries,
-            assets: assets, allowDeferred: false
-        )
+        try EqualizerAPOParser.parse(lines: process(context: context), filename: filename,
+                                     assets: assets, allowDeferred: false, lineCount: lineCount)
     }
 
-    private func process(context: EqualizerConfigContext?) throws -> Data {
+    private func process(context: EqualizerConfigContext?) throws -> [Line] {
         var expression = context.map(EqualizerConfigExpression.init)
-        let boundaries = Dictionary(grouping: fileBoundaries, by: \.line)
-        let source = String(decoding: data, as: UTF8.self)
-        let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        var scopes: [Scope] = []
-        var branches: [Branch] = []
-        var deviceMatches = true
-        var stageMatches = true
-        var output = [String](repeating: "", count: lines.count)
+        var scopes: [Scope] = [], branches: [Branch] = []
+        var deviceMatches = true, stageMatches = true
+        var output = [Line]()
         var commandCount = 0
-
         func fail(_ line: Int, _ reason: String) -> EqualizerParseError {
             EqualizerParseError(filename: filename, issues: [.init(lineNumber: line, reason: reason)])
         }
-
-        for index in 0...lines.count {
-            let lineNumber = index + 1
-            for scope in boundaries[lineNumber] ?? [] {
-                if scope.entering {
+        func condition(_ argument: String, when enabled: Bool) throws -> Bool {
+            if context == nil { try EqualizerConfigExpression.validateSyntax(argument) }
+            return enabled ? try expression?.evaluate(argument).boolValue ?? false : false
+        }
+        for item in lines {
+            let lineNumber: Int, line: String
+            switch item {
+            case .command(let number, let text): (lineNumber, line) = (number, text)
+            case .scope(let lineNumber, let entering):
+                if entering {
                     let enabled = (scopes.last?.enabled ?? true) && deviceMatches && (branches.last?.active ?? true)
                     scopes.append(Scope(branchCount: branches.count, deviceMatches: deviceMatches,
                                         stageMatches: stageMatches, enabled: enabled))
@@ -63,54 +52,41 @@ nonisolated struct EqualizerConfigProgram: Equatable {
                     deviceMatches = previous.deviceMatches
                     stageMatches = previous.stageMatches
                 }
+                if context != nil { output.append(item) }
+                continue
             }
-            guard index < lines.count else { break }
-            let line = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
             commandCount += 1
             guard commandCount <= 1_024 else { throw fail(lineNumber, "Config has more than 1,024 commands.") }
             let command = CommandLine(line)
-            let key = command.flatMap { Command(rawValue: $0.key) }
-            let argument = command?.parameters ?? ""
-            let scopeEnabled = scopes.last?.enabled ?? true
+            let argument = command?.parameters ?? "", scopeEnabled = scopes.last?.enabled ?? true
             let branchActive = scopeEnabled && deviceMatches && (branches.last?.active ?? true)
-            let active = branchActive && stageMatches
-            let minimumDepth = scopes.last?.branchCount ?? 0
-
+            let active = branchActive && stageMatches, minimumDepth = scopes.last?.branchCount ?? 0
+            let last = branches.count - 1
+            let canContinue = last >= minimumDepth && !branches[last].hasElse
             do {
-                switch key {
+                switch command.flatMap({ Command(rawValue: $0.key) }) {
                 case .if:
-                    guard !argument.isEmpty, branches.count < 32 else {
-                        throw fail(lineNumber, "If requires an expression and supports at most 32 nesting levels.")
-                    }
-                    if context == nil { try EqualizerConfigExpression.validateSyntax(argument) }
-                    let match = branchActive ? try expression?.evaluate(argument).boolValue ?? false : false
+                    try requireEQ(!argument.isEmpty && branches.count < 32,
+                                  "If requires an expression and supports at most 32 nesting levels.")
+                    let match = try condition(argument, when: branchActive)
                     branches.append(Branch(openingLine: lineNumber, parentActive: branchActive, active: match, hasMatched: match))
                 case .elseIf:
-                    guard branches.count > minimumDepth, !branches[branches.count - 1].hasElse, !argument.isEmpty else {
-                        throw fail(lineNumber, "ElseIf requires an expression and a preceding If.")
-                    }
-                    if context == nil { try EqualizerConfigExpression.validateSyntax(argument) }
-                    var branch = branches.removeLast()
-                    let eligible = branch.parentActive && scopeEnabled && deviceMatches && !branch.hasMatched
-                    branch.active = eligible ? try expression?.evaluate(argument).boolValue ?? false : false
-                    branch.hasMatched = branch.hasMatched || branch.active
-                    branches.append(branch)
+                    try requireEQ(canContinue && !argument.isEmpty, "ElseIf requires an expression and a preceding If.")
+                    let eligible = branches[last].parentActive && scopeEnabled && deviceMatches && !branches[last].hasMatched
+                    let match = try condition(argument, when: eligible)
+                    branches[last].active = match
+                    if match { branches[last].hasMatched = true }
                 case .else:
-                    guard branches.count > minimumDepth, !branches[branches.count - 1].hasElse, argument.isEmpty else {
-                        throw fail(lineNumber, "Else must follow If or ElseIf, with no argument.")
-                    }
-                    let last = branches.count - 1
+                    try requireEQ(canContinue && argument.isEmpty, "Else must follow If or ElseIf, with no argument.")
                     branches[last].active = branches[last].parentActive && !branches[last].hasMatched
                     branches[last].hasElse = true
                 case .endIf:
-                    guard branches.count > minimumDepth, argument.isEmpty else {
-                        throw fail(lineNumber, "EndIf must close a preceding If, with no argument.")
-                    }
+                    try requireEQ(branches.count > minimumDepth && argument.isEmpty,
+                                  "EndIf must close a preceding If, with no argument.")
                     branches.removeLast()
                 case .device:
                     let patterns = argument.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
-                    guard patterns.contains(where: { !$0.isEmpty }) else { throw fail(lineNumber, "Device requires a selector.") }
+                    try requireEQ(patterns.contains(where: { !$0.isEmpty }), "Device requires a selector.")
                     if scopeEnabled, let context {
                         let identity = "\(context.deviceName) \(context.deviceUID)".lowercased()
                         deviceMatches = patterns.contains { pattern in
@@ -120,52 +96,35 @@ nonisolated struct EqualizerConfigProgram: Equatable {
                     }
                 case .stage:
                     let stages = argument.lowercased().split(whereSeparator: \.isWhitespace)
-                    guard !stages.isEmpty, stages.allSatisfy({ ["post-mix", "pre-mix", "capture"].contains($0) }) else {
-                        throw fail(lineNumber, "Stage requires post-mix, pre-mix, or capture.")
-                    }
+                    try requireEQ(!stages.isEmpty && stages.allSatisfy({ ["post-mix", "pre-mix", "capture"].contains($0) }),
+                                  "Stage requires post-mix, pre-mix, or capture.")
                     if branchActive && context != nil { stageMatches = stages.contains("post-mix") }
                 case .eval:
-                    guard !argument.isEmpty else { throw fail(lineNumber, "Eval requires an expression.") }
-                    if context == nil && !argument.contains("`") {
-                        try EqualizerConfigExpression.validateSyntax(argument)
-                    }
+                    try requireEQ(!argument.isEmpty, "Eval requires an expression.")
+                    if context == nil && !argument.contains("`") { try EqualizerConfigExpression.validateSyntax(argument) }
                     if branchActive, let expanded = try expression?.expandInline(argument) {
                         _ = try expression?.evaluate(expanded)
                     }
                 case nil:
-                    if active, context != nil {
-                        if let command, let expanded = try expression?.expandInline(command.parameters) {
-                            guard !expanded.contains(where: \.isNewline) else {
-                                throw fail(lineNumber, "Inline expressions must expand to a single line.")
-                            }
-                            output[index] = "\(command.originalKey): \(expanded)"
-                        } else {
-                            output[index] = line
-                        }
+                    guard active, context != nil else { continue }
+                    guard let command, let expanded = try expression?.expandInline(argument) else {
+                        output.append(item)
+                        continue
                     }
+                    try requireEQ(!expanded.contains(where: \.isNewline), "Inline expressions must expand to a single line.")
+                    output.append(.command(lineNumber, "\(command.originalKey): \(expanded)"))
                 }
-            } catch let error as EqualizerParseError {
-                throw error
-            } catch {
-                throw fail(lineNumber, error.localizedDescription)
-            }
+            } catch { throw fail(lineNumber, error.localizedDescription) }
         }
-        if let opening = branches.last {
-            throw fail(opening.openingLine, "If must end with EndIf.")
-        }
-
-        return Data(output.joined(separator: "\n").utf8)
+        if let opening = branches.last { throw fail(opening.openingLine, "If must end with EndIf.") }
+        return output
     }
 
     private enum Command: String {
         case `if`, elseIf = "elseif", `else`, endIf = "endif", eval, device, stage
     }
-
     struct CommandLine {
-        let originalKey: String
-        let key: String
-        let parameters: String
-
+        let originalKey, key, parameters: String
         init?(_ line: String) {
             guard let colon = line.firstIndex(of: ":") else { return nil }
             originalKey = line[..<colon].trimmingCharacters(in: .whitespaces)
@@ -176,16 +135,12 @@ nonisolated struct EqualizerConfigProgram: Equatable {
 
     private struct Scope {
         let branchCount: Int
-        let deviceMatches: Bool
-        let stageMatches: Bool
-        let enabled: Bool
+        let deviceMatches, stageMatches, enabled: Bool
     }
 
     private struct Branch {
-        let openingLine: Int
-        let parentActive: Bool
-        var active: Bool
-        var hasMatched: Bool
+        let openingLine: Int, parentActive: Bool
+        var active, hasMatched: Bool
         var hasElse = false
     }
 }

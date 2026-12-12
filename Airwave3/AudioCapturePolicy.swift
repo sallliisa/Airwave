@@ -2,10 +2,7 @@ import Foundation
 
 nonisolated struct AudioCapturePolicy {
     static let current = AudioCapturePolicy(environment: ProcessInfo.processInfo.environment)
-
-    let isTestHost: Bool
-    let allowsProcessTaps: Bool
-
+    let isTestHost, allowsProcessTaps: Bool
     init(environment: [String: String]) {
 #if DEBUG
         let hosted = ["XCTestConfigurationFilePath", "XCTestSessionIdentifier", "XCInjectBundleInto"]

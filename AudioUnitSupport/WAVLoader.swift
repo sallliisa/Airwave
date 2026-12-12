@@ -1,16 +1,13 @@
-import Foundation
 import AVFoundation
 
 nonisolated struct WAVData {
-    let sampleRate: Double
-    let audioData: [[Float]]
+    let sampleRate: Double, audioData: [[Float]]
     var channelCount: Int { audioData.count }
     var frameCount: Int { audioData.first?.count ?? 0 }
 }
 
 nonisolated enum WAVLoader {
     static let maximumFileSize = 64 * 1_024 * 1_024
-
     static func open(_ url: URL, requireWAV: Bool = false) throws -> AVAudioFile {
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size <= maximumFileSize else { throw WAVError.fileTooLarge }
@@ -24,8 +21,7 @@ nonisolated enum WAVLoader {
         if requireWAV && file.fileFormat.streamDescription.pointee.mFormatID != kAudioFormatLinearPCM {
             throw WAVError.unsupportedFormat
         }
-        let channels = Int(file.processingFormat.channelCount)
-        let rate = file.processingFormat.sampleRate
+        let channels = Int(file.processingFormat.channelCount), rate = file.processingFormat.sampleRate
         guard (1...32).contains(channels) else { throw WAVError.invalidChannelCount(channels) }
         guard (8_000...192_000).contains(rate) else { throw WAVError.invalidSampleRate(rate) }
         guard file.length > 0 else { throw WAVError.emptyFile }
@@ -43,8 +39,7 @@ nonisolated enum WAVLoader {
 
     static func load(from url: URL, requireWAV: Bool = false) throws -> WAVData {
         let file = try open(url, requireWAV: requireWAV)
-        let frames = AVAudioFrameCount(file.length)
-        let format = file.processingFormat
+        let frames = AVAudioFrameCount(file.length), format = file.processingFormat
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
             throw WAVError.bufferAllocationFailed
         }
@@ -62,15 +57,10 @@ nonisolated enum WAVLoader {
 
 nonisolated enum WAVError: LocalizedError {
     case invalidChannelCount(Int)
-    case emptyFile
-    case bufferAllocationFailed
-    case unsupportedFormat
-    case fileTooLarge
+    case emptyFile, bufferAllocationFailed, unsupportedFormat, fileTooLarge
     case invalidSampleRate(Double)
     case tooManyFrames(Int)
-    case unexpectedFrameCount
-    case nonFiniteSample
-
+    case unexpectedFrameCount, nonFiniteSample
     var errorDescription: String? {
         switch self {
         case .invalidChannelCount(let count): "Invalid channel count: \(count). WAV file must have 1 to 32 channels."

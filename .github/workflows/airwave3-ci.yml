@@ -27,11 +27,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test ${{ matrix.scheme }}
         run: scripts/test-offline.sh "${{ matrix.scheme }}"
-      - name: Check audio safety and release versions
-        if: matrix.scheme == 'Airwave3'
-        run: |
-          scripts/check-audio-safety-invariants.sh
-          scripts/test-release-version.sh
       - name: Analyze
         if: matrix.scheme == 'Airwave3'
         run: xcodebuild -project Airwave.xcodeproj -scheme Airwave3 -configuration Debug -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO analyze

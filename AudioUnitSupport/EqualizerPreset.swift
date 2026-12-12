@@ -1,21 +1,10 @@
 import Foundation
 
 nonisolated enum EqualizerFilterType: Equatable {
-    case peaking
-    case lowPass
-    case highPass
-    case bandPass
-    case notch
-    case allPass
-    case lowShelf
-    case highShelf
+    case peaking, lowPass, highPass, bandPass, notch, allPass, lowShelf, highShelf
 }
 
-nonisolated enum EqualizerShelfFrequency: Equatable {
-    case center
-    case corner
-}
-
+nonisolated enum EqualizerShelfFrequency: Equatable { case center, corner }
 nonisolated enum EqualizerFilterShape: Equatable {
     case q(Double, frequency: EqualizerShelfFrequency = .center)
     case bandwidthOctaves(Double)
@@ -23,22 +12,18 @@ nonisolated enum EqualizerFilterShape: Equatable {
 }
 
 nonisolated struct EqualizerFilter: Equatable {
-    let sourceLine: Int
-    let isEnabled: Bool
+    let sourceLine: Int, isEnabled: Bool
     let type: EqualizerFilterType
-    let frequencyHz: Double
-    let gainDB: Double
+    let frequencyHz, gainDB: Double
     let shape: EqualizerFilterShape
 }
 
 nonisolated struct EqualizerGraphicPoint: Equatable {
-    let frequencyHz: Double
-    let gainDB: Double
+    let frequencyHz, gainDB: Double
 }
 
 nonisolated struct EqualizerGraphicCurve: Equatable {
-    let sourceLine: Int
-    let points: [EqualizerGraphicPoint]
+    let sourceLine: Int, points: [EqualizerGraphicPoint]
 }
 
 nonisolated enum EqualizerDirective: Equatable {
@@ -48,20 +33,32 @@ nonisolated enum EqualizerDirective: Equatable {
     case stereo(EqualizerStereoCommand, line: Int)
     case convolution(EqualizerConvolutionAsset)
     case iir(EqualizerCustomIIR)
-    case enterInclude
-    case leaveInclude
+    case enterInclude, leaveInclude
+
+    var isFilter: Bool {
+        switch self {
+        case .parametric(let filter): filter.isEnabled
+        case .graphic, .convolution, .iir: true
+        default: false
+        }
+    }
+    var isEffective: Bool {
+        switch self {
+        case .preamp(let gain): gain != 0
+        case .stereo(.channel, _): false
+        case .stereo: true
+        default: isFilter
+        }
+    }
 }
 
 nonisolated struct EqualizerDefinition: Equatable {
     let directives: [EqualizerDirective]
-    let sourceLocations: [EqualizerConfigFiles.SourceLocation]
-    let program: EqualizerConfigProgram?
-
+    var sourceLocations: [EqualizerConfigFiles.SourceLocation] = []
+    var program: EqualizerConfigProgram?
     var preampDB: Double {
         var total: Double = 0
-        for case let .preamp(gainDB) in directives {
-            total += gainDB
-        }
+        for case let .preamp(gainDB) in directives { total += gainDB }
         return total
     }
 
@@ -70,12 +67,5 @@ nonisolated struct EqualizerDefinition: Equatable {
             guard case let .parametric(filter) = directive else { return nil }
             return filter
         }
-    }
-
-    init(directives: [EqualizerDirective], sourceLocations: [EqualizerConfigFiles.SourceLocation] = [],
-         program: EqualizerConfigProgram? = nil) {
-        self.directives = directives
-        self.sourceLocations = sourceLocations
-        self.program = program
     }
 }

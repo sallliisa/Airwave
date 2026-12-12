@@ -1,22 +1,15 @@
 import Accelerate
 import os
 
-private extension DSPSplitComplex {
-    func offset(_ bins: Int) -> Self { Self(realp: realp + bins, imagp: imagp + bins) }
-}
-
+private extension DSPSplitComplex { func offset(_ bins: Int) -> Self { Self(realp: realp + bins, imagp: imagp + bins) } }
 nonisolated final class StereoConvolutionEngine {
     private static let setups = OSAllocatedUnfairLock(uncheckedState: [vDSP_Length: FFTSetup]())
-    private let fftSetup: FFTSetup
-    private let log2n: vDSP_Length
-    private let blockSize: Int
-    private let partitionCount: Int
+    private let fftSetup: FFTSetup, log2n: vDSP_Length
+    private let blockSize, partitionCount: Int
     private let inputBuffer: UnsafeMutablePointer<Float>
     private let history, left, right, leftTail, rightTail, accumulator: DSPSplitComplex
-    private var position = 0
-    private var fdlIndex = 0
+    private var position = 0, fdlIndex = 0
     private var rightTailReady = false
-
     init?(leftEarHRIR: [Float], rightEarHRIR: [Float], blockSize: Int) {
         let taps = max(leftEarHRIR.count, rightEarHRIR.count)
         guard taps > 0, blockSize > 0, blockSize.nonzeroBitCount == 1 else { return nil }
@@ -29,10 +22,8 @@ nonisolated final class StereoConvolutionEngine {
         log2n = power
         self.blockSize = blockSize
         partitionCount = (taps + blockSize - 1) / blockSize
-
         // One overlap-save buffer, three scratch spectra and three banks of partitions.
-        let bins = partitionCount * blockSize
-        let count = 8 * blockSize + 6 * bins
+        let bins = partitionCount * blockSize, count = 8 * blockSize + 6 * bins
         inputBuffer = .allocate(capacity: count)
         inputBuffer.initialize(repeating: 0, count: count)
         var cursor = inputBuffer + 2 * blockSize
@@ -49,9 +40,7 @@ nonisolated final class StereoConvolutionEngine {
         partition(leftEarHRIR, into: left)
         partition(rightEarHRIR, into: right)
     }
-
     deinit { inputBuffer.deallocate() }
-
     private func partition(_ response: [Float], into filter: DSPSplitComplex) {
         response.withUnsafeBufferPointer { samples in
             for start in stride(from: 0, to: samples.count, by: blockSize) {
@@ -68,7 +57,6 @@ nonisolated final class StereoConvolutionEngine {
         inputBuffer.update(repeating: 0, count: blockSize)
     }
 
-    // BEGIN REALTIME CALLBACK
     private func transform(_ samples: UnsafePointer<Float>, into destination: DSPSplitComplex) {
         var split = destination
         samples.withMemoryRebound(to: DSPComplex.self, capacity: blockSize) {
@@ -85,19 +73,15 @@ nonisolated final class StereoConvolutionEngine {
         while offset < frames {
             let n = min(blockSize - position, frames - offset)
             if position == 0 {
-                if n < blockSize {
-                    memset(inputBuffer + blockSize + n, 0, (blockSize - n) * MemoryLayout<Float>.stride)
-                }
+                if n < blockSize { memset(inputBuffer + blockSize + n, 0, (blockSize - n) * MemoryLayout<Float>.stride) }
                 rightTailReady = false
                 fdlIndex = fdlIndex == 0 ? partitionCount - 1 : fdlIndex - 1
             }
             (inputBuffer + blockSize + position).update(from: input + offset, count: n)
             transform(inputBuffer, into: history.offset(fdlIndex * blockSize))
-            renderEar(left, cache: leftTail, refreshTail: position == 0,
-                      output: outputLeft + offset, frames: n)
+            renderEar(left, cache: leftTail, refreshTail: position == 0, output: outputLeft + offset, frames: n)
             if let outputRight {
-                renderEar(right, cache: rightTail,
-                          refreshTail: !rightTailReady, output: outputRight + offset, frames: n)
+                renderEar(right, cache: rightTail, refreshTail: !rightTailReady, output: outputRight + offset, frames: n)
                 rightTailReady = true
             }
             position += n
@@ -120,8 +104,7 @@ nonisolated final class StereoConvolutionEngine {
             accumulate(0..<1, filter, into: sum, adding: cache)
         }
         vDSP_fft_zrip(fftSetup, &sum, 1, log2n, FFTDirection(kFFTDirection_Inverse))
-        let start = blockSize + position
-        let odd = start % 2
+        let start = blockSize + position, odd = start % 2
         if odd == 1 { output[0] = sum.imagp[start / 2] }
         let pairs = (frames - odd) / 2
         if pairs > 0 {
@@ -136,14 +119,11 @@ nonisolated final class StereoConvolutionEngine {
     private func accumulate(_ partitions: Range<Int>, _ filter: DSPSplitComplex,
                             into destination: DSPSplitComplex, adding base: DSPSplitComplex? = nil) {
         // DC and Nyquist share a bin, but their products are independent.
-        var dc = base?.realp[0] ?? 0
-        var nyquist = base?.imagp[0] ?? 0
-        var sum = destination
-        var index = fdlIndex + partitions.lowerBound
+        var dc = base?.realp[0] ?? 0, nyquist = base?.imagp[0] ?? 0
+        var sum = destination, index = fdlIndex + partitions.lowerBound
         for partition in partitions {
             if index == partitionCount { index = 0 }
-            var signal = history.offset(index * blockSize)
-            var response = filter.offset(partition * blockSize)
+            var signal = history.offset(index * blockSize), response = filter.offset(partition * blockSize)
             dc += signal.realp[0] * response.realp[0]
             nyquist += signal.imagp[0] * response.imagp[0]
             if partition == partitions.lowerBound && base == nil {
@@ -165,5 +145,4 @@ nonisolated final class StereoConvolutionEngine {
         rightTailReady = false
         fdlIndex = 0
     }
-    // END REALTIME CALLBACK
 }

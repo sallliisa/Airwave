@@ -2,8 +2,7 @@ import AppKit
 import CoreAudio
 
 struct AppMixerOutput: Codable, Equatable {
-    let uid: String
-    let name: String
+    let uid, name: String
 }
 
 struct AppMixerRouting {
@@ -13,35 +12,27 @@ struct AppMixerRouting {
 }
 
 struct AppMixerRow: Identifiable, Equatable {
-    let id: String
-    let name: String
+    let id, name: String
     let icon: NSImage?
     let volume: Double
-    let isMuted: Bool
-    let isRecent: Bool
-    let isAdjusted: Bool
+    let isMuted, isRecent, isAdjusted: Bool
     let output: AppMixerOutput?
 }
 
 struct AppMixerApplication {
-    let id: String
-    let name: String
+    let id, name: String
     let icon: NSImage?
     let bundleID: String?
-    var processIDs: [AudioObjectID] = []
-    var hasActiveOutput = false
+    var processIDs: [AudioObjectID] = [], hasActiveOutput = false
     var nonSystemProcessIDs: Set<AudioObjectID> = []
 }
 
-@MainActor
-final class AppMixer {
+@MainActor final class AppMixer {
     private struct Adjustment: Codable, Equatable {
         var name: String
         let bundleID: String?
-        var volume: Double = 100
-        var isMuted = false
+        var volume: Double = 100, isMuted = false
         var output: AppMixerOutput?
-
         var gain: Float { isMuted ? 0 : Float(volume / 100) }
         var isAdjusted: Bool { volume != 100 || isMuted || output != nil }
     }
@@ -51,8 +42,7 @@ final class AppMixer {
         let gain = AppMixerGain(1)
     }
 
-    private static let key = "Host.AppMixer.Adjustments"
-    private static let tapBatchSize = 4
+    private static let key = "Host.AppMixer.Adjustments", tapBatchSize = 4
     private static let systemSoundIDs: Set<String> = ["systemsoundserverd", "/usr/sbin/systemsoundserverd"]
     private static let systemSoundIcon = NSImage(systemSymbolName: "bell.fill", accessibilityDescription: nil)
     private let defaults: UserDefaults
@@ -60,9 +50,7 @@ final class AppMixer {
     private var tapSlots: [TapSlot] = []
     private var applications: [String: AppMixerApplication] = [:]
     private var recent: [String: (application: AppMixerApplication, lastActive: Date)] = [:]
-    private var savedIcons: [String: NSImage] = [:]
-    private var searchedIcons: Set<String> = []
-
+    private var savedIcons: [String: NSImage?] = [:]
     init(defaults: UserDefaults) {
         self.defaults = defaults
         if let data = defaults.object(forKey: Self.key) as? Data,
@@ -75,52 +63,40 @@ final class AppMixer {
     func update(_ discovered: [AppMixerApplication], now: Date = .now) {
         applications = Dictionary(uniqueKeysWithValues: discovered.map { ($0.id, $0) })
         recent = recent.filter { now.timeIntervalSince($0.value.lastActive) < 45 }
-        for app in discovered where app.hasActiveOutput {
-            recent[app.id] = (app, now)
-        }
+        for app in discovered where app.hasActiveOutput { recent[app.id] = (app, now) }
         updateTapAssignments()
     }
-
     private var trackedAppIDs: Set<String> { Set(recent.keys).union(adjustments.keys) }
-
     var rows: [AppMixerRow] {
         trackedAppIDs.map { id in
-            let saved = adjustments[id]
-            let app = applications[id] ?? recent[id]?.application
+            let saved = adjustments[id], app = applications[id] ?? recent[id]?.application
             let isSystemSound = Self.systemSoundIDs.contains(id)
             let name = isSystemSound ? "System Sounds" : (app?.name ?? saved?.name ?? id)
             let icon = isSystemSound ? Self.systemSoundIcon
                 : (app?.icon ?? saved.flatMap { savedIcon(for: id, bundleID: $0.bundleID) })
-            return AppMixerRow(id: id, name: name,
-                               icon: icon, volume: saved?.volume ?? 100, isMuted: saved?.isMuted ?? false,
+            return AppMixerRow(id: id, name: name, icon: icon, volume: saved?.volume ?? 100, isMuted: saved?.isMuted ?? false,
                                isRecent: recent[id] != nil, isAdjusted: saved != nil, output: saved?.output)
         }.sorted { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)
             return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
         }
     }
-
     var requiresRouting: Bool { !recent.isEmpty || !adjustments.isEmpty }
-
     var sources: [AppMixerSource] { routing(to: [], systemOutputUID: nil).system }
-
     func routing(to availablePins: Set<String>, systemOutputUID: String?) -> AppMixerRouting {
         var routing = AppMixerRouting()
         for (index, slot) in tapSlots.enumerated() {
             let id = "Mixer slot \(index + 1)"
             let application = slot.applicationID.flatMap { applications[$0] }
             let adjustment = slot.applicationID.flatMap { adjustments[$0] }
-            let pin = adjustment?.output
-            let processes = application?.processIDs.sorted() ?? []
+            let pin = adjustment?.output, processes = application?.processIDs.sorted() ?? []
             if let pin, pin.uid != systemOutputUID, availablePins.contains(pin.uid), !processes.isEmpty {
                 routing.pinned[pin.uid, default: []].append(
-                    AppMixerSource(id: id, processIDs: processes, gain: slot.gain, capture: .processStereo)
-                )
+                    AppMixerSource(id: id, processIDs: processes, gain: slot.gain, capture: .processStereo))
                 routing.adjustedProcessIDs.formUnion(processes)
                 routing.system.append(AppMixerSource(id: id, processIDs: [], gain: slot.gain))
             } else {
-                let nonSystem = application?.nonSystemProcessIDs ?? []
-                let captureAll = pin != nil && !nonSystem.isEmpty
+                let nonSystem = application?.nonSystemProcessIDs ?? [], captureAll = pin != nil && !nonSystem.isEmpty
                 let local = captureAll ? processes : processes.filter { !nonSystem.contains($0) }
                 routing.system.append(AppMixerSource(id: id, processIDs: local, gain: slot.gain,
                                                      capture: captureAll ? .processStereo : .output))
@@ -134,24 +110,12 @@ final class AppMixer {
         guard volume.isFinite else { return }
         change(id) { $0.volume = max(0, min(volume.rounded(), 100)) }
     }
-
-    func setMuted(_ isMuted: Bool, for id: String) {
-        change(id) { $0.isMuted = isMuted }
-    }
-
-    func setOutput(_ output: AppMixerOutput?, for id: String) {
-        change(id) { $0.output = output }
-    }
-
-    func reset(_ id: String) {
-        change(id) { $0 = Adjustment(name: $0.name, bundleID: $0.bundleID) }
-    }
-
+    func setMuted(_ isMuted: Bool, for id: String) { change(id) { $0.isMuted = isMuted } }
+    func setOutput(_ output: AppMixerOutput?, for id: String) { change(id) { $0.output = output } }
+    func reset(_ id: String) { change(id) { $0 = Adjustment(name: $0.name, bundleID: $0.bundleID) } }
     private func change(_ id: String, _ change: (inout Adjustment) -> Void) {
         let app = applications[id] ?? recent[id]?.application
-        guard var adjustment = adjustments[id] ?? app.map({ Adjustment(name: $0.name, bundleID: $0.bundleID) }) else {
-            return
-        }
+        guard var adjustment = adjustments[id] ?? app.map({ Adjustment(name: $0.name, bundleID: $0.bundleID) }) else { return }
         change(&adjustment)
         let saved = adjustment.isAdjusted ? adjustment : nil
         guard adjustments[id] != saved else { return }
@@ -179,37 +143,26 @@ final class AppMixer {
     }
 
     private func savedIcon(for id: String, bundleID: String?) -> NSImage? {
-        if let bundleID, searchedIcons.insert(id).inserted,
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            savedIcons[id] = NSWorkspace.shared.icon(forFile: url.path)
-        }
-        return savedIcons[id]
+        guard let bundleID else { return nil }
+        if let cached = savedIcons[id] { return cached }
+        let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            .map { NSWorkspace.shared.icon(forFile: $0.path) }
+        savedIcons[id] = .some(icon)
+        return icon
     }
 }
 
-@MainActor
-final class AudioApplicationCatalog {
+@MainActor final class AudioApplicationCatalog {
     private typealias ResponsibleProcess = @convention(c) (pid_t) -> pid_t
     private static let responsibleProcess = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid")
         .map { unsafeBitCast($0, to: ResponsibleProcess.self) }
-
     private typealias Client = (pid: pid_t, app: AppMixerApplication)
     private var clients: [AudioObjectID: Client] = [:]
-
-    private var observation: HAL.Observation?
-
-    func startWatching(_ refresh: @escaping @MainActor () -> Void) {
-        guard observation == nil else { return }
-        observation = HAL.Observation([kAudioHardwarePropertyProcessObjectList], refresh: refresh)
-    }
-
-    func stopWatching() { observation = nil }
-
     func scan(output: OutputDevice?) -> [AppMixerApplication]? {
         guard let processes = try? AudioHardwareSystem.shared.processes else { return nil }
         var current: [AudioObjectID: Client] = [:]
-        var apps: [String: AppMixerApplication] = [:]
         let hostPID = getpid()
+        var apps: [String: AppMixerApplication] = [:]
         for process in processes {
             let id = process.id
             guard let pid = try? process.pid, pid > 1, pid != hostPID else { continue }
@@ -223,13 +176,10 @@ final class AudioApplicationCatalog {
             }
             current[id] = (pid, identity)
             let devices = try? HAL.readIDs(kAudioProcessPropertyDevices, of: id, scope: kAudioObjectPropertyScopeOutput)
-            let running = (try? process.isRunningOutput) == true
             var app = apps[identity.id] ?? identity
             app.processIDs.append(id)
-            if let output, let devices, !devices.isEmpty, !devices.contains(output.id) {
-                app.nonSystemProcessIDs.insert(id)
-            }
-            app.hasActiveOutput = app.hasActiveOutput || running
+            if let output, let devices, !devices.isEmpty, !devices.contains(output.id) { app.nonSystemProcessIDs.insert(id) }
+            app.hasActiveOutput = app.hasActiveOutput || (try? process.isRunningOutput) == true
             apps[app.id] = app
         }
         clients = current
@@ -249,8 +199,7 @@ final class AudioApplicationCatalog {
             return AppMixerApplication(id: ownerID, name: name, icon: icon, bundleID: ownerID)
         }
         if let running, let ownerID = running.bundleIdentifier, running.bundleURL?.pathExtension == "app" {
-            return AppMixerApplication(id: ownerID, name: running.localizedName ?? ownerID,
-                                       icon: running.icon, bundleID: ownerID)
+            return AppMixerApplication(id: ownerID, name: running.localizedName ?? ownerID, icon: running.icon, bundleID: ownerID)
         }
         if executable?.path.contains(".xpc/") == true || bundleID?.hasPrefix("com.apple.WebKit.") == true {
             guard let ownerPID = responsibleProcess?(pid), ownerPID > 1, ownerPID != pid, ownerPID != getpid(),

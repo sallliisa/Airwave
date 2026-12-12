@@ -31,29 +31,28 @@ read_plist() {
     /usr/libexec/PlistBuddy -c "Print $2" "$1"
 }
 
-verify_architectures() {
-    local binary=$1 architectures architecture
-    architectures=$(lipo -archs "$binary")
-    for architecture in arm64 x86_64; do
-        if [[ " $architectures " != *" $architecture "* ]]; then
-            echo "$binary is missing $architecture. Found $architectures." >&2
-            return 1
-        fi
-    done
+verify_bundle() {
+    local plist="$1/Contents/Info.plist" binary="$1/Contents/MacOS/$2"
+    test "$(read_plist "$plist" CFBundleIdentifier)" = "$3"
+    test "$(read_plist "$plist" CFBundleShortVersionString)" = "$version"
+    test "$(read_plist "$plist" CFBundleVersion)" = "$build_number"
+    local archs
+    archs=$(lipo -archs "$binary")
+    [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]] || {
+        echo "Expected arm64 and x86_64 in $binary. Found $archs." >&2
+        return 1
+    }
 }
 
 verify_unit() {
     local name=$1 bundle_id=$2 subtype=$3 manufacturer=$4
-    local extension="$plugins/$name.appex" plist component prefix registered components log attempt
+    local extension="$plugins/$name.appex" plist prefix registered components log attempt
+    local component=NSExtension:NSExtensionAttributes:AudioComponents:0
     plist="$extension/Contents/Info.plist"
-    component=NSExtension:NSExtensionAttributes:AudioComponents:0
-    test "$(read_plist "$plist" CFBundleIdentifier)" = "$bundle_id"
-    test "$(read_plist "$plist" CFBundleShortVersionString)" = "$version"
-    test "$(read_plist "$plist" CFBundleVersion)" = "$build_number"
+    verify_bundle "$extension" "$name" "$bundle_id"
     test "$(read_plist "$plist" "$component:type")" = aufx
     test "$(read_plist "$plist" "$component:subtype")" = "$subtype"
     test "$(read_plist "$plist" "$component:manufacturer")" = "$manufacturer"
-    verify_architectures "$extension/Contents/MacOS/$name"
     if [[ "$mode" == --package-only ]]; then return; fi
 
     pluginkit -a "$extension"
@@ -70,21 +69,14 @@ verify_unit() {
     done
 
     log="$scratch/$name.log"
-    if ! auval -v aufx "$subtype" "$manufacturer" > "$log" 2>&1; then
-        cat "$log" >&2
-        return 1
-    fi
-    cat "$log"
+    auval -v aufx "$subtype" "$manufacturer" 2>&1 | tee "$log"
     grep -Fq 'AU VALIDATION SUCCEEDED' "$log"
 }
 
 ditto -x -k "$archive" "$scratch"
-test "$(read_plist "$app/Contents/Info.plist" CFBundleIdentifier)" = com.southneuhof.Airwave
-test "$(read_plist "$app/Contents/Info.plist" CFBundleShortVersionString)" = "$version"
-test "$(read_plist "$app/Contents/Info.plist" CFBundleVersion)" = "$build_number"
+verify_bundle "$app" Airwave com.southneuhof.Airwave
 test "$(read_plist "$app/Contents/Info.plist" LSMinimumSystemVersion)" = 15.0
 codesign --verify --deep --strict --verbose=2 "$app"
-verify_architectures "$app/Contents/MacOS/Airwave"
 
 if [[ "$mode" != --package-only ]]; then
     "$lsregister" -f "$app"

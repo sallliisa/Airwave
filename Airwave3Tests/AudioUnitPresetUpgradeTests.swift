@@ -2,72 +2,79 @@ import AudioToolbox
 import XCTest
 @testable import Airwave3
 
-final class AudioUnitPresetUpgradeTests: XCTestCase {
-    @MainActor
-    func testRetryResumesWithoutOverwritingOrDuplicatingNativePresets() async throws {
-        let defaults = try isolatedDefaults()
-        let folder = try scratchDirectory()
-        let store = PresetMigrationStore(url: folder.appending(path: "staged.plist"))
-        let unit = try PresetUnit(componentDescription: ComponentID.airwaveEqualizer.description)
-        unit.records["Desk"] = document(name: "Desk", preamp: -2)
-        unit.rejectedName = "Later"
-        try store.mergeLegacy([try entry("Desk", -4), try entry("Later", -6), try entry("Speakers", -9)])
+@MainActor final class UpgradeTests: HostTestCase {
+    private lazy var library = PresetMigrationStore(url: root.appending(path: "staged.plist"))
 
-        do {
-            try await AudioUnitPresetUpgrade.migrate(from: store, defaults: defaults) { _ in unit }
-            XCTFail("Expected the Later preset's save to fail.")
-        } catch {
-            XCTAssertEqual(Set(unit.records.keys), ["Desk", "Desk (2)", "Speakers"])
+    func testRetryImportsMissingProfilesOnceAndBypassesMissingPresets() throws {
+        let folder = root.appending(path: "Equalizer Presets")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let id = UUID(), eq = Data("Preamp: -4 dB".utf8)
+        let manifest = #"{"presets":[{}, {"id":"\#(id)","displayName":"Desk","filename":"Desk.txt"}]}"#
+        try Data(manifest.utf8).write(to: folder.appending(path: "manifest.json"))
+        try eq.write(to: folder.appending(path: "Desk.txt"))
+        func migrate(_ json: String) throws -> Bool {
+            try LegacyAirwaveUpgrade.migrate(defaults: defaults, store: profiles, presetLibrary: library) {
+                .init(preferences: [LegacyAirwaveUpgrade.profilesKey: Data(json.utf8)], library: root)
+            }
         }
-        unit.rejectedName = nil
-        unit.records["Speakers"] = nil
-        try await AudioUnitPresetUpgrade.migrate(from: store, defaults: defaults) { _ in unit }
-        XCTAssertEqual(Set(unit.records.keys), ["Desk", "Desk (2)", "Later"])
-        let original = try EqualizerAUState(unit.records["Desk"]).preset
-        XCTAssertEqual(original?.data, Data("Preamp: -2 dB".utf8))
-
-        unit.records["Later"] = nil
-        try await AudioUnitPresetUpgrade.migrate(from: store, defaults: defaults) { _ in unit }
-        XCTAssertNil(unit.records["Later"])
+        XCTAssertThrowsError(try migrate("corrupt"))
+        let existing = DeviceProfile(name: "Customized", slots: [])
+        try profiles.save(["offline": existing])
+        XCTAssertTrue(try migrate("""
+        {"schemaVersion":1,"profiles":[
+          {"deviceUID":"speakers","deviceName":"Speakers","outputChannels":{"left":4,"right":3},
+           "hrirPresetID":"\(UUID())","equalizerPresetID":"\(id)"},
+          {"deviceUID":"offline","deviceName":"Old"}]}
+        """))
+        let saved = try profiles.load(), profile = try XCTUnwrap(saved["speakers"])
+        XCTAssertEqual(saved["offline"], existing)
+        XCTAssertEqual(profile.outputChannels, .init(left: 4, right: 3))
+        XCTAssertEqual(profile.slots.map(\.component), [.airwaveSpatial, .airwaveEqualizer])
+        XCTAssertEqual(profile.slots.first?.isBypassed, true)
+        XCTAssertNotNil(profile.slots.first?.migrationIssue)
+        let state = try PlistFile.dictionary(XCTUnwrap(profile.slots.last?.state))
+        XCTAssertEqual(try EqualizerAUState(state).preset?.data, eq)
+        XCTAssertFalse(try migrate("corrupt"))
     }
 
-    private func entry(_ name: String, _ preamp: Int) throws -> PresetMigrationStore.Entry {
-        let state = try plist(document(name: name, preamp: preamp))
-        return PresetMigrationStore.Entry(id: UUID(), component: .airwaveEqualizer, name: name, state: state)
-    }
-
-    private func document(name: String, preamp: Int) -> [String: Any] {
-        let preset = EqualizerAUState.Preset(name: name, filename: "\(name).txt", data: Data("Preamp: \(preamp) dB".utf8))
-        return EqualizerAUState.document(preset: preset, context: nil)
+    func testRetrySkipsDeletedImportsAndPreservesNameConflicts() async throws {
+        let unit = try PresetUnit(componentDescription: ComponentID.airwaveSpatial.description)
+        try library.mergeLegacy([("Desk", "room"), ("Later", "stage"), ("Speakers", "neutral")].map { name, preset in
+            .init(id: UUID(), component: .airwaveSpatial, name: name,
+                  state: try PlistFile.encode(["AirwaveSpatial.bundledPreset": preset]))
+        })
+        do {
+            try await AudioUnitPresetUpgrade.migrate(from: library, defaults: defaults) { _ in unit }
+            XCTFail("The failed save must be retried")
+        } catch CocoaError.fileWriteNoPermission {}
+        XCTAssertEqual(unit.saved, ["Desk": "neutral", "Desk (2)": "room", "Speakers": "neutral"])
+        unit.saved["Speakers"] = nil
+        unit.rejectLater = false
+        try await AudioUnitPresetUpgrade.migrate(from: library, defaults: defaults) { _ in unit }
+        XCTAssertEqual(unit.saved, ["Desk": "neutral", "Desk (2)": "room", "Later": "stage"])
     }
 }
 
 private final class PresetUnit: AUAudioUnit {
-    var records: [String: [String: Any]] = [:]
-    var rejectedName: String?
-    private var document: [String: Any]?
-
+    var saved = ["Desk": "neutral"], rejectLater = true
+    private var state: [String: Any]?
     override var supportsUserPresets: Bool { true }
     override var fullStateForDocument: [String: Any]? {
-        get { document }
-        set { document = newValue }
+        get { state }
+        set { state = newValue }
     }
     override var userPresets: [AUAudioUnitPreset] {
-        records.keys.map { name in
+        saved.keys.map { name in
             let preset = AUAudioUnitPreset()
             preset.name = name
-            preset.number = -1
             return preset
         }
     }
-
     override func saveUserPreset(_ preset: AUAudioUnitPreset) throws {
-        guard preset.name != rejectedName else { throw CocoaError(.fileWriteNoPermission) }
-        records[preset.name] = fullStateForDocument
+        if rejectLater && preset.name == "Later" { throw CocoaError(.fileWriteNoPermission) }
+        saved[preset.name] = state?["AirwaveSpatial.bundledPreset"] as? String
     }
-
     override func presetState(for preset: AUAudioUnitPreset) throws -> [String: Any] {
-        guard let state = records[preset.name] else { throw CocoaError(.fileNoSuchFile) }
-        return state
+        ["AirwaveSpatial.bundledPreset": try XCTUnwrap(saved[preset.name])]
     }
 }

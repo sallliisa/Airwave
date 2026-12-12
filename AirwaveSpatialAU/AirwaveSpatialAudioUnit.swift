@@ -1,21 +1,12 @@
-import AudioToolbox
 import AVFoundation
-import Foundation
 import os
 
-nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcessor> {
+nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcessor>, EditableEffect {
     static let presetDidChange = Notification.Name("AirwaveSpatialPresetDidChange")
-
     enum BundledPreset: String, CaseIterable {
         case neutral, room, stage
-
-        var title: String { rawValue.capitalized }
-        var libraryName: String { title + "SH1.0" }
-
-        var url: URL? {
-            Bundle(for: AirwaveSpatialAudioUnit.self).url(forResource: libraryName, withExtension: "wav")
-        }
-
+        var libraryName: String { rawValue.capitalized + "SH1.0" }
+        var url: URL? { Bundle(for: AirwaveSpatialAudioUnit.self).url(forResource: libraryName, withExtension: "wav") }
         func waveform() throws -> Data {
             guard let url else { throw EffectError.missingPreset(libraryName) }
             return try Data(contentsOf: url, options: .mappedIfSafe)
@@ -26,7 +17,6 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
         case none
         case bundled(BundledPreset)
         case imported(name: String, wav: Data)
-
         init?(document: [String: Any]) {
             if document[StateKey.noPreset] as? Bool == true {
                 self = .none
@@ -37,11 +27,8 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
             } else if let name = document[StateKey.bundledPreset] as? String,
                       let preset = BundledPreset(rawValue: name) {
                 self = .bundled(preset)
-            } else {
-                return nil
-            }
+            } else { return nil }
         }
-
         var document: [String: Any] {
             switch self {
             case .none: [StateKey.noPreset: true]
@@ -49,7 +36,13 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
             case .imported(let name, let wav): [StateKey.presetName: name, StateKey.impulseResponse: wav]
             }
         }
-
+        var name: String? {
+            switch self {
+            case .none: nil
+            case .bundled(let preset): preset.libraryName
+            case .imported(let name, _): name
+            }
+        }
         func waveform() throws -> Data {
             switch self {
             case .none: throw EffectError.invalidPreset
@@ -57,37 +50,32 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
             case .imported(_, let wav): return wav
             }
         }
-
         func prepare(sampleRate: Double, layout: SpatialInputLayout) throws -> SpatialProcessor? {
             let decoded: WAVData
             switch self {
             case .none: return nil
             case .bundled(let preset):
-                guard let url = preset.url else { throw EffectError.missingPreset(preset.title) }
+                guard let url = preset.url else { throw EffectError.missingPreset(preset.rawValue.capitalized) }
                 decoded = try WAVLoader.load(from: url)
-            case .imported(_, let data):
-                decoded = try WAVLoader.load(data: data)
+            case .imported(_, let data): decoded = try WAVLoader.load(data: data)
             }
             return try SpatialProcessor(wav: decoded, sampleRate: sampleRate, layout: layout)
         }
     }
 
-    private struct State {
+    private struct State: EffectState {
         var preset: Preset = .bundled(.neutral)
         var userPreset: AUAudioUnitPreset?
         var resources: RenderResources<SpatialProcessor>?
     }
 
     private enum StateKey {
-        static let bundledPreset = "AirwaveSpatial.bundledPreset"
-        static let presetName = "AirwaveSpatial.presetName"
-        static let impulseResponse = "AirwaveSpatial.impulseResponse"
-        static let bypass = "AirwaveSpatial.bypass"
+        static let bundledPreset = "AirwaveSpatial.bundledPreset", presetName = "AirwaveSpatial.presetName"
+        static let impulseResponse = "AirwaveSpatial.impulseResponse", bypass = "AirwaveSpatial.bypass"
         static let noPreset = "AirwaveSpatial.noPreset"
     }
 
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
-
     @objc convenience init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         try self.init(componentDescription: componentDescription, options: options,
                       presetStore: NativeUserPresetStore(effect: "Spatial"))
@@ -97,8 +85,7 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
          presetStore: NativeUserPresetStore) throws {
         try super.init(componentDescription: componentDescription, options: options,
                        store: presetStore, event: Self.presetDidChange, formatError: .spatialFormat,
-                       maximumInputChannels: SpatialInputLayout.maximumChannelCount,
-                       inputLayout: SpatialInputLayout.init(format:))
+                       maximumInputChannels: SpatialInputLayout.maximumChannelCount, inputLayout: SpatialInputLayout.init(format:))
         if let url = BundledPreset.neutral.url, let file = try? WAVLoader.open(url) {
             setTail(frames: max(0, Int(file.length) - 1), sampleRate: file.processingFormat.sampleRate)
         }
@@ -130,13 +117,11 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
     override func saveUserPreset(_ userPreset: AUAudioUnitPreset) throws {
         let preset = state.withLockUnchecked { $0.preset }
         if case .none = preset { throw EffectError.invalidPreset }
-        try updatingUserPresets {
-            try presetStore.save(userPreset, state: preset.document)
-        }
+        try changePreset(updatingLibrary: true) { try presetStore.save(userPreset, state: preset.document) }
     }
 
     override func deleteUserPreset(_ userPreset: AUAudioUnitPreset) throws {
-        try updatingUserPresets {
+        try changePreset(updatingLibrary: true) {
             try presetStore.delete(userPreset)
             state.withLockUnchecked { current in
                 if current.userPreset?.name == userPreset.name { current.userPreset = nil }
@@ -147,7 +132,7 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
     func renameUserPreset(_ preset: AUAudioUnitPreset, to name: String) throws {
         let selected = selectedUserPreset(in: [preset]) != nil
         let wav = selected ? try state.withLockUnchecked { try $0.preset.waveform() } : nil
-        try updatingUserPresets {
+        try changePreset(updatingLibrary: true) {
             try presetStore.rename(preset, to: name)
             if let wav {
                 state.withLockUnchecked { current in
@@ -165,7 +150,7 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
             if preset.number < 0 {
                 try? useUserPreset(preset)
             } else if BundledPreset.allCases.indices.contains(preset.number) {
-                try? useBundledPreset(BundledPreset.allCases[preset.number])
+                try? selectPreset(.bundled(BundledPreset.allCases[preset.number]))
             }
         }
     }
@@ -175,11 +160,10 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
             let preset = state.withLockUnchecked { $0.preset }
             var snapshot = super.fullState ?? [:]
             snapshot[StateKey.bypass] = shouldBypassEffect
-            snapshot[StateKey.bundledPreset] = nil
-            snapshot[StateKey.presetName] = nil
-            snapshot[StateKey.impulseResponse] = nil
-            snapshot[StateKey.noPreset] = nil
-            snapshot.merge(preset.document) { _, presetValue in presetValue }
+            let document = preset.document
+            for key in [StateKey.bundledPreset, StateKey.presetName, StateKey.impulseResponse, StateKey.noPreset] {
+                snapshot[key] = document[key]
+            }
             return snapshot
         }
         set {
@@ -190,21 +174,7 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
             catch { try? selectPreset(.bundled(.neutral)) }
         }
     }
-
-    var presetName: String? {
-        state.withLockUnchecked { current in
-            switch current.preset {
-            case .none: nil
-            case .bundled(let preset): preset.libraryName
-            case .imported(let name, _): name
-            }
-        }
-    }
-
-    func useBundledPreset(_ preset: BundledPreset) throws {
-        try selectPreset(.bundled(preset))
-    }
-
+    var presetName: String? { state.withLockUnchecked { $0.preset.name } }
     func useUserPreset(_ preset: AUAudioUnitPreset) throws {
         let document = try presetState(for: preset)
         guard let saved = Preset(document: document) else { throw EffectError.invalidPreset }
@@ -222,74 +192,51 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
             guard let document = try? presetState(for: preset), let stored = Preset(document: document) else { return false }
             return (try? stored.waveform()) == wav
         }
-        switch selected {
-        case .none: return nil
-        case .bundled(let bundled):
-            return saved.first(where: { $0.name == bundled.libraryName && matches($0) }) ?? saved.first(where: matches)
-        case .imported(let name, _):
-            return saved.first(where: { $0.name == name && matches($0) })
-        }
+        if let named = saved.first(where: { $0.name == selected.name && matches($0) }) { return named }
+        if case .bundled = selected { return saved.first(where: matches) }
+        return nil
     }
 
     func importPreset(from url: URL) throws {
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
-
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        guard let wav = try file.read(upToCount: WAVLoader.maximumFileSize + 1), !wav.isEmpty else {
-            throw WAVError.emptyFile
-        }
+        guard let wav = try file.read(upToCount: WAVLoader.maximumFileSize + 1), !wav.isEmpty else { throw WAVError.emptyFile }
         guard wav.count <= WAVLoader.maximumFileSize else { throw WAVError.fileTooLarge }
         let baseName = url.deletingPathExtension().lastPathComponent
         seedBundledPresets()
-        try updatingUserPresets {
-            try selectPreset(.imported(name: baseName, wav: wav), remember: true)
-        }
+        try selectPreset(.imported(name: baseName, wav: wav), remember: true)
     }
 
     private func selectPreset(_ preset: Preset, userPreset: AUAudioUnitPreset? = nil, remember: Bool = false) throws {
-        try state.withLockUnchecked { current in
-            guard let layout = current.resources?.layout ?? SpatialInputLayout(format: inputBus.format) else {
-                throw EffectError.spatialFormat
+        try changePreset(updatingLibrary: remember) {
+            try state.withLockUnchecked { current in
+                guard let layout = current.resources?.layout ?? SpatialInputLayout(format: inputBus.format) else {
+                    throw EffectError.spatialFormat
+                }
+                let sampleRate = current.resources?.sampleRate ?? outputBus.format.sampleRate
+                let processor = try preset.prepare(sampleRate: sampleRate, layout: layout)
+                if remember, case .imported(let name, let wav) = preset {
+                    let saved = try presetStore.insert(named: name) { Preset.imported(name: $0, wav: wav).document }
+                    current.preset = .imported(name: saved.name, wav: wav)
+                    current.userPreset = saved
+                } else {
+                    current.preset = preset
+                    current.userPreset = userPreset
+                }
+                current.resources?.publish(processor)
+                setTail(frames: processor?.tailFrames ?? 0, sampleRate: sampleRate)
             }
-            let sampleRate = current.resources?.sampleRate ?? outputBus.format.sampleRate
-            let processor = try preset.prepare(sampleRate: sampleRate, layout: layout)
-            if remember, case .imported(let name, let wav) = preset {
-                let saved = try presetStore.insert(named: name) { Preset.imported(name: $0, wav: wav).document }
-                current.preset = .imported(name: saved.name, wav: wav)
-                current.userPreset = saved
-            } else {
-                current.preset = preset
-                current.userPreset = userPreset
-            }
-            current.resources?.publish(processor)
-            setTail(frames: processor?.tailFrames ?? 0, sampleRate: sampleRate)
         }
-        if !remember { notifyPresetChange() }
     }
 
     override func allocateRenderResources() throws {
-        try allocateResources { layout, sampleRate, maxFrames in
-            try state.withLockUnchecked { current in
-                let processor = try current.preset.prepare(sampleRate: sampleRate, layout: layout)
-                let resources = RenderResources<SpatialProcessor>(
-                    processor: processor, layout: layout, sampleRate: sampleRate, maxFrames: maxFrames,
-                    inputInterleaved: inputBus.format.isInterleaved, outputInterleaved: outputBus.format.isInterleaved,
-                    channels: layout.channelCount, fadeFrames: 128, warmupFrames: 512, downmix: layout.downmix
-                )
-                current.resources = resources
-                setTail(frames: processor?.tailFrames ?? 0, sampleRate: sampleRate)
-                install(resources)
-            }
+        try allocateResources(state, fadeFrames: { _ in 128 }, warmupFrames: 512, downmix: \.downmix) { current, layout, rate in
+            let processor = try current.preset.prepare(sampleRate: rate, layout: layout)
+            setTail(frames: processor?.tailFrames ?? 0, sampleRate: rate)
+            return processor
         }
     }
-
-    override func deallocateRenderResources() {
-        state.withLockUnchecked {
-            install(nil)
-            $0.resources = nil
-        }
-        super.deallocateRenderResources()
-    }
+    override func deallocateRenderResources() { releaseResources(state) }
 }

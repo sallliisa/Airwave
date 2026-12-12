@@ -1,26 +1,20 @@
 import Accelerate
 import AVFoundation
-import AudioToolbox
 
 nonisolated struct SpatialInputLayout {
     static let maximumChannelCount = 16
-
-    let channelCount: Int
-    let layout: InputLayout
-
+    let channelCount: Int, layout: InputLayout
     init?(format: AVAudioFormat) {
         let count = Int(format.channelCount)
         guard (1...Self.maximumChannelCount).contains(count) else { return nil }
         channelCount = count
-
         if count == 1 {
             layout = .stereo
         } else {
             let labels = format.channelLayout.flatMap { InputLayoutResolver.channelLabels($0.layout, count: count) }
             let discrete = labels?.allSatisfy { $0 == kAudioChannelLabel_Discrete || $0 & 0xFFFF_0000 == kAudioChannelLabel_Discrete_0 }
             guard case .supported(let resolved) = InputLayoutResolver.resolve(
-                channelLabels: discrete == true ? nil : labels, channelCount: count
-            ) else { return nil }
+                channelLabels: discrete == true ? nil : labels, channelCount: count) else { return nil }
             layout = resolved
         }
     }
@@ -37,63 +31,44 @@ nonisolated final class SpatialProcessor {
         case perSpeaker([SpeakerFilter])
     }
 
-    private let channelCount: Int
-    private let blockSize: Int
+    private let channelCount, blockSize: Int
     let tailFrames: Int
-    private let filters: FilterBank
-    private let scratch: UnsafeMutablePointer<Float>
-
+    private let filters: FilterBank, scratch: UnsafeMutablePointer<Float>
     init(wav: WAVData, sampleRate: Double, layout: SpatialInputLayout) throws {
-        var responses: [VirtualSpeaker: (left: [Float], right: [Float])] = [:]
-        var longestResponse = 0
-        try wav.readResponses(inputLayout: layout.layout, sampleRate: sampleRate) { speaker, left, right in
-            responses[speaker] = (left, right)
-            longestResponse = max(longestResponse, left.count, right.count)
-        }
-
+        let responses = try wav.responses(for: layout.layout, at: sampleRate)
+        let longestResponse = responses.values.map { max($0.left.count, $0.right.count) }.max() ?? 0
         // Longer responses use larger partitions to bound spectral work per block.
         let size = longestResponse <= 8192 ? 128 : 512
         channelCount = layout.channelCount
         blockSize = size
         tailFrames = max(0, longestResponse - 1)
         func filter(_ left: [Float], _ right: [Float]) throws -> StereoConvolutionEngine {
-            guard let engine = StereoConvolutionEngine(leftEarHRIR: left, rightEarHRIR: right,
-                                                       blockSize: size) else {
-                throw HRIRError.convolutionSetupFailed("Could not prepare the stereo filters.")
+            guard let engine = StereoConvolutionEngine(leftEarHRIR: left, rightEarHRIR: right, blockSize: size) else {
+                throw HRIRError("Failed to set up convolution: Could not prepare the stereo filters.")
             }
             return engine
         }
-
         if layout.layout.channels == [.FL, .FR], let left = responses[.FL], let right = responses[.FR],
            left.left == right.right, left.right == right.left, left.left.count == left.right.count {
             // The sum and difference diagonalize a mirror-symmetric stereo filter.
-            filters = .symmetricStereo(
-                sum: try filter(zip(left.left, left.right).map { ($0 + $1) * 0.5 }, []),
-                difference: try filter(zip(left.left, left.right).map { ($0 - $1) * 0.5 }, [])
-            )
+            filters = .symmetricStereo(sum: try filter(zip(left.left, left.right).map { ($0 + $1) * 0.5 }, []),
+                difference: try filter(zip(left.left, left.right).map { ($0 - $1) * 0.5 }, []))
         } else {
             filters = .perSpeaker(try layout.layout.channels.map { speaker in
-                if let response = responses[speaker] {
-                    return .convolve(try filter(response.left, response.right))
-                }
+                if let response = responses[speaker] { return .convolve(try filter(response.left, response.right)) }
                 let gains = StereoDownmixGains.gains(for: speaker)
                 return .downmix(left: gains.left, right: gains.right)
             })
         }
         scratch = .allocate(capacity: size * 2)
     }
-
     deinit { scratch.deallocate() }
-
     func reset() {
         switch filters {
-        case .symmetricStereo(let sum, let difference):
-            sum.reset()
+        case .symmetricStereo(let sum, let difference): sum.reset()
             difference.reset()
         case .perSpeaker(let speakers):
-            for case .convolve(let engine) in speakers {
-                engine.reset()
-            }
+            for case .convolve(let engine) in speakers { engine.reset() }
         }
     }
 
@@ -101,12 +76,9 @@ nonisolated final class SpatialProcessor {
                  rightOutput: UnsafeMutablePointer<Float>, frameCount: Int) {
         var offset = 0
         while offset < frameCount {
-            let frames = min(frameCount - offset, blockSize)
-            let length = vDSP_Length(frames)
-            let source = input + offset
-            let outL = leftOutput + offset
-            let outR = rightOutput + offset
-            let rightScratch = scratch + blockSize
+            let frames = min(frameCount - offset, blockSize), length = vDSP_Length(frames)
+            let source = input + offset, outL = leftOutput + offset
+            let outR = rightOutput + offset, rightScratch = scratch + blockSize
             switch filters {
             case .symmetricStereo(let sum, let difference):
                 let right = source + (channelCount - 1) * channelStride

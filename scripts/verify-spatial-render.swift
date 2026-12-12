@@ -1,17 +1,10 @@
-import AudioToolbox
 import AVFoundation
-import Darwin
-import Foundation
 
-/// Run the AU from this checkout in-process, so CPU includes the actual filter work.
 private final class RenderProbe {
     let unit: AirwaveSpatialAudioUnit
-    let input: AVAudioPCMBuffer
-    let output: AVAudioPCMBuffer
-    let render: AURenderBlock
-    let pull: AURenderPullInputBlock
+    let input, output: AVAudioPCMBuffer
+    let render: AURenderBlock, pull: AURenderPullInputBlock
     var time = AudioTimeStamp()
-
     init(preset: URL?, rate: Double) throws {
         let description = AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: 0x41777370,
                                                     componentManufacturer: 0x41777665, componentFlags: 0, componentFlagsMask: 0)
@@ -39,9 +32,7 @@ private final class RenderProbe {
         render = unit.renderBlock
         time.mFlags = .sampleTimeValid
     }
-
     deinit { unit.deallocateRenderResources() }
-
     func process(_ frames: Int) {
         var flags = AudioUnitRenderActionFlags()
         output.frameLength = UInt32(frames)
@@ -57,8 +48,7 @@ private final class RenderProbe {
         for side in 0..<2 {
             unit.reset()
             let pair = side == 0 ? (0, 1) : (response.channelCount == 7 ? (1, 0) : (8, 7))
-            var leftMagnitudes: [Float] = []
-            var offset = 0
+            var leftMagnitudes: [Float] = [], offset = 0
             var block = 0
             while offset < response.frameCount + 512 {
                 let frames = schedule[block % schedule.count]
@@ -93,50 +83,17 @@ private final class RenderProbe {
         input.floatChannelData![0][0] = 0.25
         process(1)
         precondition(output.floatChannelData![0][0] == 0.25, "Bypass delayed the dry input")
-        unit.shouldBypassEffect = false
-        unit.reset()
     }
-
-    func benchmark(frames: Int, rate: Double) {
-        input.frameLength = UInt32(frames)
-        for i in 0..<frames {
-            input.floatChannelData![0][i] = Float(sin(Double(i) * 0.17) * 0.1)
-            input.floatChannelData![1][i] = Float(cos(Double(i) * 0.23) * 0.08)
-        }
-        for _ in 0..<1000 { process(frames) }
-        let blocks = 8_192_000 / frames
-        let start = cpuSeconds()
-        for _ in 0..<blocks { process(frames) }
-        let percent = 100 * (cpuSeconds() - start) / (Double(blocks * frames) / rate)
-        var durations = [UInt64](repeating: 0, count: 12_000)
-        for i in durations.indices {
-            let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-            process(frames)
-            durations[i] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start
-        }
-        durations.sort()
-        print(String(format: "%d frames  %.3f%% of one core  p99 %.2f µs  max %.2f µs", frames, percent,
-                     Double(durations[durations.count * 99 / 100 - 1]) / 1000, Double(durations.last!) / 1000))
-    }
-}
-
-private func cpuSeconds() -> Double {
-    var usage = rusage()
-    precondition(getrusage(RUSAGE_SELF, &usage) == 0)
-    return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
-        + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6
 }
 
 @main enum VerifySpatialRender {
     static func main() throws {
         for (index, path) in CommandLine.arguments.dropFirst().enumerated() {
-            let url = URL(fileURLWithPath: path)
-            let wav = try WAVLoader.load(from: url)
+            let url = URL(fileURLWithPath: path), wav = try WAVLoader.load(from: url)
             print("\(url.lastPathComponent), \(wav.sampleRate) Hz")
             let probe = try RenderProbe(preset: index == 0 ? nil : url, rate: wav.sampleRate)
             probe.verify(response: wav)
             print("Both input impulses matched both ears at zero added frames.")
-            for frames in [64, 128, 512] { probe.benchmark(frames: frames, rate: wav.sampleRate) }
             if wav.sampleRate == 48_000 {
                 let rate = 44_100.0
                 let channels = try wav.audioData.map {

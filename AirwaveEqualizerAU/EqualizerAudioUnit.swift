@@ -1,15 +1,12 @@
-import AudioToolbox
 import AVFoundation
-import Foundation
 import os
 
 nonisolated struct EqualizerPresetSummary: Equatable, Sendable {
-    let name: String
-    let preampDB: Double
+    let name: String, preampDB: Double
     let filterCount: Int
 }
 
-nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerState> {
+nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerState>, EditableEffect {
     static let presetDidChange = Notification.Name("EqualizerPresetDidChange")
     private static let logger = os.Logger(subsystem: AirwaveLog.subsystem, category: "Equalizer Audio Unit")
 
@@ -17,57 +14,43 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
     private static let factoryNames = [
         "Bass Booster", "Bass Reducer", "Treble Booster", "Treble Reducer", "Vocal Booster"
     ]
-
+    private typealias Preset = EqualizerAUState.Preset
     private struct Selection {
-        var preset: EqualizerAUState.Preset
+        var preset: Preset
         let definition: EqualizerDefinition
-
-        init(preset: EqualizerAUState.Preset) throws {
+        init(preset: Preset, prepared: EqualizerDefinition? = nil) throws {
             self.preset = preset
-            if let legacy = preset.legacyText {
+            if let prepared {
+                definition = prepared
+            } else if let legacy = preset.legacyText {
                 let source = legacy.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
                     .map { $0.prefix(while: { $0 != "#" }) }.joined(separator: "\n")
                 guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw EffectError.preset("Enter an Equalizer APO preset.")
                 }
-                definition = try EqualizerAPOParser.parse(
-                    data: Data(source.utf8), filename: preset.filename, allowDeferred: false
-                )
+                definition = try EqualizerAPOParser.parse(data: Data(source.utf8), filename: preset.filename, allowDeferred: false)
             } else {
                 definition = try EqualizerConfigFiles.parseManagedDefinition(data: preset.data, filename: preset.filename)
             }
         }
-
-        init(preset: EqualizerAUState.Preset, definition: EqualizerDefinition) {
-            self.preset = preset
-            self.definition = definition
-        }
-
         static func pasted(name: String, text: String) throws -> Selection {
-            let preset = EqualizerAUState.Preset(name: name, filename: "Preset.txt", data: Data(text.utf8))
-            do {
-                return try Selection(preset: preset)
-            } catch {
-                if let priorFormat = try? Selection(preset: EqualizerAUState.Preset(name: preset.name, legacyText: text)) {
-                    return priorFormat
-                }
-                throw error
+            let preset = Preset(name: name, filename: "Preset.txt", data: Data(text.utf8))
+            do { return try Selection(preset: preset) }
+            catch {
+                guard let legacy = try? Selection(preset: Preset(name: preset.name, legacyText: text)) else { throw error }
+                return legacy
             }
         }
-
         func resolve(sampleRate: Double, context: EqualizerAUState.OutputContext?) throws -> EqualizerDefinition {
             guard let program = definition.program else { return definition }
-            let resolved = try program.resolve(context: EqualizerConfigContext(
-                sampleRate: sampleRate,
-                inputChannelCount: context?.inputChannelCount ?? 2,
-                deviceName: context?.deviceName ?? "",
-                deviceUID: context?.deviceUID ?? ""
-            ))
+            let resolved = try program.resolve(context: EqualizerConfigContext(sampleRate: sampleRate,
+                inputChannelCount: context?.inputChannelCount ?? 2, deviceName: context?.deviceName ?? "",
+                deviceUID: context?.deviceUID ?? ""))
             return EqualizerDefinition(directives: resolved.directives, sourceLocations: definition.sourceLocations)
         }
     }
 
-    private struct State {
+    private struct State: EffectState {
         var selection: Selection?
         var context: EqualizerAUState.OutputContext?
         var definition: EqualizerDefinition?
@@ -75,7 +58,6 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
     }
 
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
-
     @objc convenience init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         try self.init(componentDescription: componentDescription, options: options,
                       userPresetStore: NativeUserPresetStore(effect: "Equalizer"))
@@ -87,20 +69,15 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
                        store: userPresetStore, event: Self.presetDidChange, formatError: .equalizerFormat,
                        inputLayout: { $0.channelCount == 2 ? () : nil })
     }
-
     override var channelCapabilities: [NSNumber]? { [2, 2] }
     override var canProcessInPlace: Bool { true }
-
     override var factoryPresets: [AUAudioUnitPreset]? {
         Self.factoryNames.enumerated().map { AUAudioUnitPreset(name: $0.element, number: $0.offset) }
     }
-
     @objc dynamic override var currentPreset: AUAudioUnitPreset? {
         get {
             guard let preset = state.withLockUnchecked({ $0.selection?.preset }) else { return nil }
-            if let number = preset.userPresetNumber {
-                return AUAudioUnitPreset(name: preset.name, number: number)
-            }
+            if let number = preset.userPresetNumber { return AUAudioUnitPreset(name: preset.name, number: number) }
             guard let number = preset.factoryPresetNumber, Self.factoryNames.indices.contains(number) else { return nil }
             return AUAudioUnitPreset(name: Self.factoryNames[number], number: number)
         }
@@ -126,11 +103,11 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
             throw EffectError.preset("Choose an Equalizer preset first.")
         }
         let document = EqualizerAUState.document(preset: preset.named(preset.name), context: nil)
-        try updatingUserPresets { try presetStore.save(userPreset, state: document) }
+        try changePreset(updatingLibrary: true) { try presetStore.save(userPreset, state: document) }
     }
 
     override func deleteUserPreset(_ userPreset: AUAudioUnitPreset) throws {
-        try updatingUserPresets {
+        try changePreset(updatingLibrary: true) {
             try presetStore.delete(userPreset)
             state.withLockUnchecked { current in
                 guard current.selection?.preset.userPresetNumber == userPreset.number,
@@ -142,46 +119,30 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
 
     func renameUserPreset(_ userPreset: AUAudioUnitPreset, to name: String) throws {
         let previousName = userPreset.name
-        let previousNumber = userPreset.number
-        try updatingUserPresets {
+        try changePreset(updatingLibrary: true) {
             try presetStore.rename(userPreset, to: name)
             state.withLockUnchecked { current in
-                guard var selection = current.selection, selection.preset.userPresetNumber == previousNumber,
-                      selection.preset.name == previousName else { return }
-                selection.preset = selection.preset.named(userPreset.name)
-                selection.preset.userPresetNumber = userPreset.number
-                current.selection = selection
+                guard let preset = current.selection?.preset, preset.userPresetNumber == userPreset.number,
+                      preset.name == previousName else { return }
+                current.selection?.preset = preset.named(userPreset.name, number: userPreset.number)
             }
         }
     }
 
     func selectPreset(_ preset: AUAudioUnitPreset) throws {
-        if preset.number >= 0 {
-            try selectFactoryPreset(number: preset.number)
-        } else {
-            let document = try EqualizerAUState(presetState(for: preset))
-            guard var selection = document.preset?.named(preset.name) else {
-                throw EffectError.preset("This Equalizer preset is unavailable.")
+        let number = preset.number
+        let source: Preset
+        if Self.factoryNames.indices.contains(number) {
+            let name = Self.factoryNames[number]
+            guard let url = Bundle(for: Self.self).url(forResource: name, withExtension: "txt") else {
+                throw EffectError.preset("The \(name) preset is missing from Airwave.")
             }
-            selection.userPresetNumber = preset.number
-            try select(Selection(preset: selection), source: .editor)
-            notifyPresetChange()
-        }
-    }
-
-    func selectFactoryPreset(number: Int) throws {
-        guard Self.factoryNames.indices.contains(number) else {
-            throw EffectError.preset("This Equalizer preset is unavailable.")
-        }
-        let name = Self.factoryNames[number]
-        guard let url = Bundle(for: Self.self).url(forResource: name, withExtension: "txt") else {
-            throw EffectError.preset("The \(name) preset is missing from Airwave.")
-        }
-        let data = try EqualizerConfigFiles.readFile(at: url, limit: EqualizerAPOParser.maximumDataSize)
-        let preset = EqualizerAUState.Preset(name: name, filename: url.lastPathComponent, data: data,
-                                              factoryPresetNumber: number)
-        try select(Selection(preset: preset), source: .editor)
-        notifyPresetChange()
+            let data = try EqualizerConfigFiles.readFile(at: url, limit: EqualizerAPOParser.maximumDataSize)
+            source = Preset(name: name, filename: url.lastPathComponent, data: data, factoryPresetNumber: number)
+        } else if number < 0, let saved = try EqualizerAUState(presetState(for: preset)).preset {
+            source = saved.named(preset.name, number: number)
+        } else { throw EffectError.preset("This Equalizer preset is unavailable.") }
+        try select(Selection(preset: source))
     }
 
     override var fullState: [String: Any]? {
@@ -195,8 +156,8 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
         set {
             do {
                 let document = try EqualizerAUState(newValue)
-                let selection = try document.preset.map(Selection.init(preset:))
-                try select(selection, source: .document(document.context))
+                let selection = try document.preset.map { try Selection(preset: $0) }
+                try installSelection(selection, source: .document(document.context))
                 super.fullState = newValue
                 shouldBypassEffect = document.bypass
                 notifyPresetChange()
@@ -214,116 +175,68 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
     var preset: EqualizerPresetSummary? {
         state.withLockUnchecked { current in
             guard let selection = current.selection else { return nil }
-            let directives = (current.definition ?? selection.definition).directives
-            let preamp = directives.reduce(0.0) { gain, directive in
-                if case .preamp(let value) = directive { return gain + value }
-                return gain
-            }
-            let count = directives.count { directive in
-                switch directive {
-                case .parametric(let filter): filter.isEnabled
-                case .graphic, .convolution, .iir: true
-                default: false
-                }
-            }
-            return EqualizerPresetSummary(name: selection.preset.name, preampDB: preamp, filterCount: count)
+            let resolved = current.definition ?? selection.definition
+            let count = resolved.directives.count(where: \.isFilter)
+            return EqualizerPresetSummary(name: selection.preset.name, preampDB: resolved.preampDB, filterCount: count)
         }
     }
 
     func applyPreset(name: String, text: String, remember: Bool = false) throws {
-        try selectImported(Selection.pasted(name: name, text: text), remember: remember)
+        try select(Selection.pasted(name: name, text: text), remember: remember)
     }
-
     func importPreset(from url: URL, remember: Bool = false) throws {
         let selection: Selection
-        if EqualizerConfigFiles.isArchive(url) {
-            let data = try EqualizerConfigFiles.readFile(at: url, limit: EqualizerConfigFiles.maximumArchiveSize)
-            let preset = EqualizerAUState.Preset(name: url.deletingPathExtension().lastPathComponent,
-                                                 filename: url.lastPathComponent, data: data)
-            selection = try Selection(preset: preset)
-        } else {
-            do {
-                let prepared = try EqualizerConfigFiles.prepareImport(url)
-                let preset = EqualizerAUState.Preset(name: (prepared.filename as NSString).deletingPathExtension,
-                                                     filename: prepared.filename, data: prepared.data)
-                selection = Selection(preset: preset, definition: prepared.definition)
-            } catch {
-                guard url.pathExtension.caseInsensitiveCompare("txt") == .orderedSame,
-                      let data = try? EqualizerConfigFiles.readFile(at: url, limit: EqualizerAPOParser.maximumDataSize),
-                      let text = String(data: data, encoding: .utf8),
-                      let priorFormat = try? Selection.pasted(name: url.deletingPathExtension().lastPathComponent,
-                                                              text: text),
-                      priorFormat.preset.legacyText != nil else { throw error }
-                selection = priorFormat
-            }
+        do {
+            let prepared = try EqualizerConfigFiles.prepareImport(url)
+            let preset = Preset(name: (prepared.filename as NSString).deletingPathExtension,
+                                filename: prepared.filename, data: prepared.data)
+            selection = try Selection(preset: preset, prepared: prepared.definition)
+        } catch {
+            guard url.pathExtension.lowercased() == "txt",
+                  let data = try? EqualizerConfigFiles.readFile(at: url, limit: EqualizerAPOParser.maximumDataSize),
+                  let text = String(data: data, encoding: .utf8),
+                  let imported = try? Selection.pasted(name: url.deletingPathExtension().lastPathComponent, text: text),
+                  imported.preset.legacyText != nil else { throw error }
+            selection = imported
         }
-        try selectImported(selection, remember: remember)
+        try select(selection, remember: remember)
     }
-
-    private func selectImported(_ selection: Selection, remember: Bool) throws {
-        if remember {
-            try updatingUserPresets { try select(selection, source: .imported) }
-        } else {
-            try select(selection, source: .editor)
-            notifyPresetChange()
+    func clearPreset() throws { try select(nil) }
+    private func select(_ selection: Selection?, remember: Bool = false) throws {
+        try changePreset(updatingLibrary: remember) {
+            try installSelection(selection, source: remember ? .imported : .editor)
         }
-    }
-
-    func clearPreset() throws {
-        try select(nil, source: .editor)
-        notifyPresetChange()
     }
 
     func responseDB(frequencies: [Double]) throws -> [Double] {
-        let (selection, context, rate) = state.withLockUnchecked {
-            ($0.selection, $0.context, $0.resources?.sampleRate ?? outputBus.format.sampleRate)
+        let (selection, context, cached, sampleRate) = state.withLockUnchecked {
+            ($0.selection, $0.context, $0.resources == nil ? nil : $0.definition, $0.resources?.sampleRate)
         }
-        let definition = try selection?.resolve(sampleRate: rate, context: context)
+        let rate = sampleRate ?? outputBus.format.sampleRate
+        let definition = try cached ?? selection?.resolve(sampleRate: rate, context: context)
         return try EqualizerResponse.make(definition: definition, sampleRate: rate, frequencies: frequencies)
     }
 
     override func allocateRenderResources() throws {
-        try allocateResources { layout, sampleRate, maxFrames in
-            try state.withLockUnchecked { current in
-                let definition = try current.selection?.resolve(sampleRate: sampleRate, context: current.context)
-                let processor = try Self.prepare(definition: definition, sampleRate: sampleRate)
-                let fade = sampleRate * ParametricEqualizerProcessor.crossfadeDurationSeconds
-                let resources = RenderResources<ParametricEqualizerState>(
-                    processor: processor, layout: layout, sampleRate: sampleRate, maxFrames: maxFrames,
-                    inputInterleaved: inputBus.format.isInterleaved, outputInterleaved: outputBus.format.isInterleaved,
-                    channels: 2, fadeFrames: max(1, Int(fade.rounded()))
-                )
-                current.definition = definition
-                current.resources = resources
-                setTail(definition: definition, sampleRate: sampleRate)
-                install(resources)
-            }
+        try allocateResources(state, fadeFrames: { max(1, Int(($0 * 0.020).rounded())) }) { current, _, rate in
+            let definition = try current.selection?.resolve(sampleRate: rate, context: current.context)
+            let processor = try definition.map { try ParametricEqualizerProcessor.prepare(definition: $0, sampleRate: rate) }
+            current.definition = definition
+            setTail(definition: definition, sampleRate: rate)
+            return processor
         }
         notifyPresetChange()
     }
-
-    override func deallocateRenderResources() {
-        state.withLockUnchecked {
-            install(nil)
-            $0.resources = nil
-        }
-        super.deallocateRenderResources()
-    }
-
+    override func deallocateRenderResources() { releaseResources(state) }
     private enum SelectionSource {
-        case editor
-        case imported
+        case editor, imported
         case document(EqualizerAUState.OutputContext?)
     }
 
-    private func select(_ selection: Selection?, source: SelectionSource) throws {
+    private func installSelection(_ selection: Selection?, source: SelectionSource) throws {
         try state.withLockUnchecked { current in
-            var selection = selection
-            let context: EqualizerAUState.OutputContext?
-            switch source {
-            case .editor, .imported: context = current.context
-            case .document(let restored): context = restored
-            }
+            var selection = selection, context = current.context
+            if case .document(let restored) = source { context = restored }
             let sampleRate = current.resources?.sampleRate ?? outputBus.format.sampleRate
             let definition: EqualizerDefinition?
             if case .document = source, current.resources == nil {
@@ -331,13 +244,12 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
                 definition = try? selection?.resolve(sampleRate: sampleRate, context: context)
             } else {
                 definition = try selection?.resolve(sampleRate: sampleRate, context: context)
-                let processor = try Self.prepare(definition: definition, sampleRate: sampleRate)
+                let processor = try definition.map { try ParametricEqualizerProcessor.prepare(definition: $0, sampleRate: sampleRate) }
                 if case .imported = source, var selected = selection {
                     let saved = try presetStore.insert(named: selected.preset.name) { name in
                         EqualizerAUState.document(preset: selected.preset.named(name), context: nil)
                     }
-                    selected.preset = selected.preset.named(saved.name)
-                    selected.preset.userPresetNumber = saved.number
+                    selected.preset = selected.preset.named(saved.name, number: saved.number)
                     selection = selected
                 }
                 current.resources?.publish(processor)
@@ -346,32 +258,6 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
             current.selection = selection
             current.context = context
             current.definition = definition
-        }
-    }
-
-    private static func prepare(definition: EqualizerDefinition?, sampleRate: Double) throws -> ParametricEqualizerState? {
-        guard let definition else { return nil }
-        do {
-            return try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: sampleRate)
-        } catch let error as ParametricEqualizerPreparationError {
-            let line: Int?
-            switch error {
-            case .invalidFilter(let index, _):
-                let filters = definition.filters.filter(\.isEnabled)
-                line = filters.indices.contains(index) ? filters[index].sourceLine : nil
-            case .invalidGraphicCurve(let sourceLine), .invalidStereoOperation(let sourceLine, _):
-                line = sourceLine
-            default:
-                line = nil
-            }
-            if let line, definition.sourceLocations.indices.contains(line - 1) {
-                let source = definition.sourceLocations[line - 1]
-                throw EffectError.preset("\(source.filename), line \(source.lineNumber): \(error.localizedDescription)")
-            }
-            if let line {
-                throw EffectError.preset("Line \(line): \(error.localizedDescription)")
-            }
-            throw error
         }
     }
 
@@ -388,17 +274,10 @@ private nonisolated enum EqualizerResponse {
             case .graphic(let curve):
                 let flat = curve.points.dropFirst().allSatisfy { $0.gainDB == curve.points.first?.gainDB }
                 return frames + (flat ? 0 : GraphicEqualizerImpulseResponse.tapCount - 1)
-            case .convolution(let asset):
-                return frames + max(0, (asset.channels.first?.count ?? 0) - 1)
+            case .convolution(let asset): return frames + max(0, (asset.channels.first?.count ?? 0) - 1)
             case .stereo(.delay(let delay), _):
-                let samples: Double
-                switch delay {
-                case .milliseconds(let value): samples = sampleRate * value / 1_000
-                case .samples(let value): samples = value
-                }
-                return frames + Int(min(Double(EqualizerStereoDelay.maximumSampleCount), samples.rounded()))
-            default:
-                return frames
+                return frames + Int(min(Double(EqualizerStereoDelay.maximumSampleCount), delay.frames(at: sampleRate)))
+            default: return frames
             }
         } ?? 0
     }
@@ -409,14 +288,12 @@ private nonisolated enum EqualizerResponse {
         // Long delays and cascaded convolution can exceed an interactive preview's time window.
         guard tail < 65_536 else { return [] }
         let processor = try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: sampleRate)
-        let length = min(65_536, max(4_096, tail + 4_096))
+        let length = min(65_536, tail + 4_096)
         func render(impulse: Float) -> (left: [Float], right: [Float]) {
-            var input = [Float](repeating: 0, count: length)
-            var left = input
+            var input = [Float](repeating: 0, count: length), left = input
             var right = input
             input[0] = impulse
-            processor.process(inputLeft: input, inputRight: input, leftOutput: &left, rightOutput: &right,
-                              frameCount: length)
+            processor.process(inputLeft: input, inputRight: input, leftOutput: &left, rightOutput: &right, frameCount: length)
             return (left, right)
         }
         // Copy can add a DC offset, so subtract the response to a silent input.
@@ -435,12 +312,10 @@ private nonisolated enum EqualizerResponse {
         }
         return frequencies.map { frequency in
             guard frequency.isFinite, (0...sampleRate / 2).contains(frequency) else { return .nan }
-            let angle = -2 * Double.pi * frequency / sampleRate
-            let real = cos(angle)
+            let angle = -2 * Double.pi * frequency / sampleRate, real = cos(angle)
             let imaginary = sin(angle)
             func magnitude(_ samples: [Float]) -> Double {
-                var sumReal = 0.0
-                var sumImaginary = 0.0
+                var sumReal = 0.0, sumImaginary = 0.0
                 for tap in samples.reversed() {
                     let nextReal = sumReal * real - sumImaginary * imaginary + Double(tap)
                     sumImaginary = sumReal * imaginary + sumImaginary * real

@@ -3,22 +3,14 @@ import Foundation
 /// The persisted Airwave 2 profile references presets in its managed library.
 /// Resolve those references into self-contained effect state before writing v3 data.
 struct LegacyAirwaveUpgrade {
-    static let domain = "com.southneuhof.Airwave"
-    static let profilesKey = "Airwave.DeviceProfiles.v1"
+    static let domain = "com.southneuhof.Airwave", profilesKey = "Airwave.DeviceProfiles.v1"
     static let completedKey = "Airwave.OnboardingV2.Completed"
-    static let menuBarKey = "Airwave.Application.ShowInMenuBar"
-    static let migrationKey = "Airwave.UpgradeTo3.Completed"
+    static let menuBarKey = "Airwave.Application.ShowInMenuBar", migrationKey = "Airwave.UpgradeTo3.Completed"
     private static let libraryMigrationKey = "Airwave.UpgradeTo3.PresetLibraryCompleted"
     private static let legacyKeys = [profilesKey, completedKey, menuBarKey]
-
-    static func hasStagedPresets(defaults: UserDefaults) -> Bool {
-        defaults.bool(forKey: libraryMigrationKey)
-    }
-
+    static func hasStagedPresets(defaults: UserDefaults) -> Bool { defaults.bool(forKey: libraryMigrationKey) }
     struct Source {
-        let preferences: [String: Any]
-        let library: URL
-
+        let preferences: [String: Any], library: URL
         var exists: Bool {
             LegacyAirwaveUpgrade.legacyKeys.contains { preferences[$0] != nil }
                 || ["presets/presets.json", "Equalizer Presets/manifest.json"].contains { filename in
@@ -28,15 +20,12 @@ struct LegacyAirwaveUpgrade {
     }
 
     private struct Profiles: Decodable {
-        let schemaVersion: Int
-        let profiles: [Profile]
+        let schemaVersion: Int, profiles: [Profile]
     }
 
     private struct Profile: Decodable {
-        let deviceUID: String
-        let deviceName: String
-        let hrirPresetID: UUID?
-        let equalizerPresetID: UUID?
+        let deviceUID, deviceName: String
+        let hrirPresetID, equalizerPresetID: UUID?
         let outputChannels: StereoOutputChannels?
     }
 
@@ -54,24 +43,18 @@ struct LegacyAirwaveUpgrade {
             defaults.object(forKey: key).map { (key, $0) }
         })
         let direct = Source(preferences: directPreferences, library: applicationSupport.appending(path: "Airwave"))
-        let bytes: Data
-        do {
-            bytes = try Data(contentsOf: preferencesURL)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            if !directPreferences.isEmpty { return direct }
+        guard let bytes = try PlistFile.read(preferencesURL) else {
             let sandbox = Source(preferences: [:], library: managedLibrary)
-            return sandbox.exists ? sandbox : direct
+            return directPreferences.isEmpty && sandbox.exists ? sandbox : direct
         }
-        let plist = try PropertyListSerialization.propertyList(from: bytes, format: nil)
-        guard let preferences = plist as? [String: Any] else {
+        guard let preferences = try PlistFile.dictionary(bytes) else {
             throw Failure(reason: "The previous preferences are unreadable.")
         }
         let source = Source(preferences: preferences, library: managedLibrary)
         return source.exists ? source : direct
     }
 
-    @MainActor
-    @discardableResult
+    @MainActor @discardableResult
     static func migrate(defaults: UserDefaults, store: ProfileStore, presetLibrary: PresetMigrationStore,
                         source: () throws -> Source) throws -> Bool {
         let needsProfiles = !defaults.bool(forKey: migrationKey)
@@ -91,8 +74,7 @@ struct LegacyAirwaveUpgrade {
         return true
     }
 
-    @MainActor
-    private static func migrateProfiles(from old: Source, entries: [PresetMigrationStore.Entry],
+    @MainActor private static func migrateProfiles(from old: Source, entries: [PresetMigrationStore.Entry],
                                         defaults: UserDefaults, store: ProfileStore) throws {
         if let data = old.preferences[profilesKey] {
             guard let encoded = data as? Data else {
@@ -104,43 +86,25 @@ struct LegacyAirwaveUpgrade {
             }
             var profiles = try store.load()
             let missing = legacy.profiles.filter { profiles[$0.deviceUID] == nil }
-            if !missing.isEmpty {
-                for profile in missing {
-                    let slots = chain(for: profile, entries: entries)
-                    profiles[profile.deviceUID] = DeviceProfile(name: profile.deviceName, sampleRate: nil,
-                                                                slots: slots, outputChannels: profile.outputChannels)
+            for profile in missing {
+                let presets = [(ComponentID.airwaveSpatial, "Spatial", profile.hrirPresetID),
+                               (.airwaveEqualizer, "Equalizer", profile.equalizerPresetID)]
+                let slots = presets.compactMap { component, name, id -> EffectSlot? in
+                    guard let id else { return nil }
+                    var slot = EffectSlot(.init(id: component, name: name, manufacturer: "Airwave"))
+                    slot.state = entries.first { $0.component == component && $0.id == id }?.state
+                    if slot.state == nil {
+                        slot.isBypassed = true
+                        slot.migrationIssue = "The Airwave 2 preset is unavailable. Choose a preset to restore this effect."
+                    }
+                    return slot
                 }
-                try store.save(profiles)
+                profiles[profile.deviceUID] = DeviceProfile(name: profile.deviceName, slots: slots, outputChannels: profile.outputChannels)
             }
+            if !missing.isEmpty { try store.save(profiles) }
         }
-
-        ShellModel.applyUpgradePreferences(
-            to: defaults, completed: old.preferences[completedKey] as? Bool,
-            showsMenuBar: old.preferences[menuBarKey] as? Bool
-        )
+        ShellModel.applyUpgradePreferences(to: defaults, completed: old.preferences[completedKey] as? Bool,
+                                           showsMenuBar: old.preferences[menuBarKey] as? Bool)
         defaults.set(true, forKey: migrationKey)
-    }
-
-    private static func chain(for profile: Profile, entries: [PresetMigrationStore.Entry]) -> [EffectSlot] {
-        var slots: [EffectSlot] = []
-        if let id = profile.hrirPresetID {
-            slots.append(slot(.airwaveSpatial, name: "Spatial", manufacturer: "Airwave", presetID: id, entries: entries))
-        }
-        if let id = profile.equalizerPresetID {
-            slots.append(slot(.airwaveEqualizer, name: "Equalizer", manufacturer: "Airwave", presetID: id, entries: entries))
-        }
-        return slots
-    }
-
-    private static func slot(_ component: ComponentID, name: String, manufacturer: String,
-                             presetID: UUID, entries: [PresetMigrationStore.Entry]) -> EffectSlot {
-        var slot = EffectSlot(EffectComponent(id: component, name: name, manufacturer: manufacturer))
-        if let preset = entries.first(where: { $0.component == component && $0.id == presetID }) {
-            slot.state = preset.state
-        } else {
-            slot.isBypassed = true
-            slot.migrationIssue = "The Airwave 2 preset is unavailable. Choose a preset to restore this effect."
-        }
-        return slot
     }
 }

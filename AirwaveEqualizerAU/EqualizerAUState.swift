@@ -2,13 +2,10 @@ import Foundation
 
 nonisolated struct EqualizerAUState {
     struct Preset {
-        let name: String
-        let filename: String
+        let name, filename: String
         let data: Data
-        var factoryPresetNumber: Int?
-        var userPresetNumber: Int?
+        var factoryPresetNumber, userPresetNumber: Int?
         fileprivate let isLegacyText: Bool
-
         init(name: String, filename: String, data: Data, factoryPresetNumber: Int? = nil) {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             self.name = name.isEmpty ? "Preset" : name
@@ -17,63 +14,48 @@ nonisolated struct EqualizerAUState {
             self.factoryPresetNumber = factoryPresetNumber
             self.isLegacyText = false
         }
-
         init(name: String, legacyText: String) {
             self.name = name
             self.filename = "Preset.txt"
             self.data = Data(legacyText.utf8)
             self.isLegacyText = true
         }
-
         var legacyText: String? { isLegacyText ? String(decoding: data, as: UTF8.self) : nil }
-
-        func named(_ name: String) -> Preset {
-            if let legacyText { return Preset(name: name, legacyText: legacyText) }
-            return Preset(name: name, filename: filename, data: data)
+        func named(_ name: String, number: Int? = nil) -> Preset {
+            var copy = legacyText.map { Preset(name: name, legacyText: $0) } ?? Preset(name: name, filename: filename, data: data)
+            copy.userPresetNumber = number
+            return copy
         }
     }
 
     struct OutputContext: Equatable, Sendable {
-        let deviceName: String
-        let deviceUID: String
+        let deviceName, deviceUID: String
         let inputChannelCount: Int
-
         fileprivate var dictionary: [String: Any] {
             ["deviceName": deviceName, "deviceUID": deviceUID, "inputChannelCount": inputChannelCount]
         }
     }
 
-    let preset: Preset?
-    let context: OutputContext?
+    let preset: Preset?, context: OutputContext?
     let bypass: Bool
-
     private enum Key {
-        static let version = "Equalizer.version"
-        static let name = "Equalizer.presetName"
-        static let text = "Equalizer.presetText"
-        static let filename = "Equalizer.presetFilename"
-        static let data = "Equalizer.presetData"
-        static let factoryPresetNumber = "Equalizer.factoryPresetNumber"
-        static let userPresetNumber = "Equalizer.userPresetNumber"
-        static let context = "Equalizer.outputContext"
+        static let version = "Equalizer.version", name = "Equalizer.presetName"
+        static let text = "Equalizer.presetText", filename = "Equalizer.presetFilename"
+        static let data = "Equalizer.presetData", factoryPresetNumber = "Equalizer.factoryPresetNumber"
+        static let userPresetNumber = "Equalizer.userPresetNumber", context = "Equalizer.outputContext"
         static let bypass = "Equalizer.bypass"
     }
 
     init(_ dictionary: [String: Any]?) throws {
         let state = dictionary ?? [:]
-        if let context = state[Key.context] {
-            guard let fields = context as? [String: Any],
-                  let deviceName = fields["deviceName"] as? String,
-                  let deviceUID = fields["deviceUID"] as? String,
-                  let inputChannelCount = fields["inputChannelCount"] as? Int,
-                  inputChannelCount > 0 else { throw InvalidDocument() }
-            self.context = OutputContext(deviceName: deviceName, deviceUID: deviceUID, inputChannelCount: inputChannelCount)
-        } else {
-            context = nil
+        context = try state[Key.context].map { value in
+            guard let fields = value as? [String: Any],
+                  let deviceName = fields["deviceName"] as? String, let deviceUID = fields["deviceUID"] as? String,
+                  let count = fields["inputChannelCount"] as? Int, count > 0 else { throw InvalidDocument() }
+            return OutputContext(deviceName: deviceName, deviceUID: deviceUID, inputChannelCount: count)
         }
         guard let bypass = (state[Key.bypass] ?? false) as? Bool else { throw InvalidDocument() }
         self.bypass = bypass
-
         let version = state[Key.version] as? Int
         let hasPreset = [Key.name, Key.text, Key.filename, Key.data, Key.factoryPresetNumber, Key.userPresetNumber]
             .contains { state[$0] != nil }
@@ -95,8 +77,7 @@ nonisolated struct EqualizerAUState {
                   let bytes = state[Key.data] as? Data else { throw InvalidDocument() }
             selection = Preset(name: name, filename: filename, data: bytes,
                                factoryPresetNumber: state[Key.factoryPresetNumber] as? Int)
-        default:
-            throw InvalidDocument()
+        default: throw InvalidDocument()
         }
         if let number = state[Key.userPresetNumber] as? Int, number < 0 { selection.userPresetNumber = number }
         preset = selection

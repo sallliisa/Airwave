@@ -25,8 +25,7 @@ nonisolated enum InputLayoutResolver {
         if tag & 0xFFFF_0000 == kAudioChannelLayoutTag_DiscreteInOrder { return nil }
         let bitmap = tag == kAudioChannelLayoutTag_UseChannelBitmap
         let property = bitmap ? kAudioFormatProperty_ChannelLayoutForBitmap : kAudioFormatProperty_ChannelLayoutForTag
-        var value = bitmap ? layout.pointee.mChannelBitmap.rawValue : tag
-        var size = UInt32(expected)
+        var value = bitmap ? layout.pointee.mChannelBitmap.rawValue : tag, size = UInt32(expected)
         return withUnsafeTemporaryAllocation(byteCount: expected, alignment: MemoryLayout<AudioChannelLayout>.alignment) { buffer in
             let result = buffer.baseAddress!
             guard AudioFormatGetProperty(property, UInt32(MemoryLayout<UInt32>.size), &value, &size, result) == noErr,
@@ -44,9 +43,7 @@ nonisolated enum InputLayoutResolver {
         guard (2...16).contains(channelCount) else {
             return .unsupported(reason: "Airwave supports 2 to 16 output channels on physical devices.")
         }
-        guard let channelLabels, hasMapping(channelLabels) else {
-            return .supported(fallbackLayout(channelCount: channelCount))
-        }
+        guard let channelLabels, hasMapping(channelLabels) else { return .supported(fallbackLayout(channelCount: channelCount)) }
         guard channelLabels.count == channelCount else {
             return .unsupported(reason: "Airwave could not read this output layout. Change output in macOS Settings.")
         }
@@ -61,7 +58,6 @@ nonisolated enum InputLayoutResolver {
     static func fallbackLayout(channelCount: Int) -> InputLayout {
         channelCount == 4 ? InputLayout(channels: [.FL, .FR, .BL, .BR]) : .detect(channelCount: channelCount)
     }
-
     static func hasTwoStereoPairs(_ channelLabels: [UInt32]?) -> Bool {
         guard let channelLabels, channelLabels.count == 4 else { return false }
         let speakers = channelLabels.compactMap(speaker)
@@ -98,8 +94,7 @@ nonisolated enum StereoDownmixGains {
 
     /// Writes one stereo fallback buffer without allocating or resolving a
     /// layout on the render thread.
-    @inline(__always)
-    static func downmix(input: UnsafePointer<Float>, channelCount: Int, speakers: [VirtualSpeaker],
+    @inline(__always) static func downmix(input: UnsafePointer<Float>, channelCount: Int, speakers: [VirtualSpeaker],
                         output: UnsafeMutablePointer<Float>, channelStride: Int, frameCount: Int) {
         let outputRight = output + channelStride
         if channelCount == 1 {
@@ -111,16 +106,10 @@ nonisolated enum StereoDownmixGains {
         memset(output, 0, bytes)
         memset(outputRight, 0, bytes)
         for channel in 0..<min(channelCount, speakers.count) {
-            let source = input + channel * channelStride
-            let gains = gains(for: speakers[channel])
-            var leftGain = gains.left
-            var rightGain = gains.right
-            if leftGain != 0 {
-                vDSP_vsma(source, 1, &leftGain, output, 1, output, 1, vDSP_Length(frameCount))
-            }
-            if rightGain != 0 {
-                vDSP_vsma(source, 1, &rightGain, outputRight, 1, outputRight, 1, vDSP_Length(frameCount))
-            }
+            let source = input + channel * channelStride, gains = gains(for: speakers[channel])
+            var leftGain = gains.left, rightGain = gains.right
+            if leftGain != 0 { vDSP_vsma(source, 1, &leftGain, output, 1, output, 1, vDSP_Length(frameCount)) }
+            if rightGain != 0 { vDSP_vsma(source, 1, &rightGain, outputRight, 1, outputRight, 1, vDSP_Length(frameCount)) }
         }
     }
 }
