@@ -162,9 +162,9 @@ Start audio playback in that app, then check **Applications**. Short macOS alert
 
 ## Build from source
 
-Open `Airwave.xcodeproj` in full Xcode and select the **Airwave3** scheme. That scheme builds the app and embeds both bundled Audio Units. The **Airwave** scheme builds Airwave 2 for upgrade and compatibility testing. See [docs/airwave-3-release.md](docs/airwave-3-release.md) for packaging and release verification steps.
+Open `Airwave.xcodeproj` in full Xcode and select the **Airwave3** scheme. That scheme builds the app and embeds both bundled Audio Units. See [docs/airwave-3-release.md](docs/airwave-3-release.md) for packaging and release verification steps.
 
-Run `scripts/test-offline.sh` to test both apps and their Audio Units in Debug without capturing system audio. The script skips live hardware tests. To leave the desktop free during testing, omit the UI suite with `scripts/test-offline.sh Airwave Airwave3`.
+Run `scripts/test-offline.sh` for Debug tests of the app, both Audio Units, and the UI. The upgrade tests use saved Airwave 2 data in temporary directories. The runner skips live capture tests so macOS won’t ask for audio access. Use `scripts/test-offline.sh Airwave3` to leave the desktop free during testing.
 
 ## License
 

@@ -197,7 +197,6 @@ final class SystemAudioRoute {
     private var running = false
 
     var hasIOFailure: Bool { bridge?.failed.load(ordering: .relaxed) ?? false }
-    var hasRendered: Bool { bridge?.rendered.load(ordering: .relaxed) ?? false }
 
     func retarget(to sources: [AppMixerSource], excluding excludedProcessIDs: Set<AudioObjectID> = []) throws -> Bool {
         let remainderCount = hasRemainder ? 1 : 0
@@ -255,7 +254,7 @@ final class SystemAudioRoute {
         }
         let preferred = HAL.preferredStereoChannels(of: id, channelCount: channelCount)
         let descriptor = OutputDeviceDescriptor(
-            id: .init(UInt64(id)), uid: uid, name: name, transport: "",
+            uid: uid,
             channelLabels: channelCount > 2 ? HAL.channelLabels(of: id, channelCount: channelCount) : nil,
             outputChannelCount: channelCount, nominalSampleRate: sampleRate,
             isVirtual: transport == kAudioDeviceTransportTypeVirtual,
@@ -555,19 +554,19 @@ private struct DeviceDestination {
         }
 
         if preserveCapture, let descriptor = output.routing {
-            switch OutputRoutingResolver.resolve(output: descriptor, channels: pair) {
+            switch OutputRoutingResolver.resolve(output: descriptor, destination: pair) {
             case .resolved(let route):
-                guard streams.indices.contains(route.tapStreamIndex),
-                      let oldSource = route.device.outputStreams.first(where: { $0.streamIndex == route.tapStreamIndex })
-                else { throw SystemAudioRouteError.unsupportedOutput("Core Audio changed the source stream during setup.") }
-                let sourceStream = streams[route.tapStreamIndex]
-                let first = try HAL.read(kAudioStreamPropertyStartingChannel, of: sourceStream, as: UInt32.self)
-                let format = try HAL.read(kAudioStreamPropertyVirtualFormat, of: sourceStream, as: AudioStreamBasicDescription.self)
-                guard Int(first) == oldSource.startingChannel,
-                      Int(format.mChannelsPerFrame) == route.nativeWidth, HAL.isFloatPCM(format, at: output.sampleRate) else {
+                guard streams.indices.contains(route.stream.streamIndex) else {
                     throw SystemAudioRouteError.unsupportedOutput("Core Audio changed the source stream during setup.")
                 }
-                capture = CaptureSource(stream: UInt(route.tapStreamIndex), streamChannels: route.nativeWidth,
+                let sourceStream = streams[route.stream.streamIndex]
+                let first = try HAL.read(kAudioStreamPropertyStartingChannel, of: sourceStream, as: UInt32.self)
+                let format = try HAL.read(kAudioStreamPropertyVirtualFormat, of: sourceStream, as: AudioStreamBasicDescription.self)
+                guard Int(first) == route.stream.startingChannel,
+                      Int(format.mChannelsPerFrame) == route.stream.channelCount, HAL.isFloatPCM(format, at: output.sampleRate) else {
+                    throw SystemAudioRouteError.unsupportedOutput("Core Audio changed the source stream during setup.")
+                }
+                capture = CaptureSource(stream: UInt(route.stream.streamIndex), streamChannels: route.stream.channelCount,
                                         sourceIndices: route.sourceChannelIndices, layout: route.inputLayout)
                 return
             case .unsupported(let reason):
@@ -734,7 +733,6 @@ final class MultichannelTapInput {
 final class StereoIOBridge: @unchecked Sendable {
     let enabled = Atomic(false)
     let failed = Atomic(false)
-    let rendered = Atomic(false)
 
     private let tapInputs: [StereoTapInput]
     private let wideInputs: [MultichannelTapInput]
@@ -851,7 +849,6 @@ final class StereoIOBridge: @unchecked Sendable {
         let processedLeft = direct ? leftData : storage.advanced(by: 2 * capacity)
         let processedRight = direct ? rightData : storage.advanced(by: 3 * capacity)
         processCapture(timestamp, left, right, processedLeft, processedRight, UInt32(frames))
-        rendered.store(true, ordering: .relaxed)
         guard !verification, !direct else { return }
         if outputLeft == outputRight {
             for frame in 0..<frames {

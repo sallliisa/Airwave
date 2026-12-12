@@ -7,9 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A09000000000000000000025 /* CCA CRA ParametricEq.txt in Resources */ = {isa = PBXBuildFile; fileRef = A09000000000000000000015 /* CCA CRA ParametricEq.txt */; };
-		A09300000000000000000002 /* WindowFocus.swift in Sources */ = { isa = PBXBuildFile; fileRef = A09300000000000000000001; };
-		A09100000000000000000002 /* AudioCapturePolicy.swift in Sources */ = { isa = PBXBuildFile; fileRef = A09100000000000000000001; };
 		A09200000000000000000002 /* RenderResources.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09200000000000000000001 /* RenderResources.swift */; };
 		A09000000000000000000002 /* NativeUserPresetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09000000000000000000001 /* NativeUserPresetStore.swift */; };
 		A09200000000000000000003 /* RenderResources.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09200000000000000000001 /* RenderResources.swift */; };
@@ -18,7 +15,6 @@
 		A09000000000000000000004 /* NativeUserPresetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09000000000000000000001 /* NativeUserPresetStore.swift */; };
 		A09200000000000000000005 /* RenderResources.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09200000000000000000001 /* RenderResources.swift */; };
 		A09000000000000000000005 /* NativeUserPresetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09000000000000000000001 /* NativeUserPresetStore.swift */; };
-		A02000000000000000000001 /* AirwaveSpatialAU.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A02000000000000000000002 /* AirwaveSpatialAU.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A02000000000000000000003 /* NeutralSH1.0.wav in Resources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000004 /* NeutralSH1.0.wav */; };
 		A0200000000000000000004B /* StageSH1.0.wav in Resources */ = {isa = PBXBuildFile; fileRef = A0200000000000000000005B /* StageSH1.0.wav */; };
 		A0200000000000000000004A /* RoomSH1.0.wav in Resources */ = {isa = PBXBuildFile; fileRef = A0200000000000000000005A /* RoomSH1.0.wav */; };
@@ -27,31 +23,10 @@
 		A02000000000000000000032 /* HRIRRenderPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000022 /* HRIRRenderPlan.swift */; };
 		A02000000000000000000033 /* InputLayoutResolution.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000023 /* InputLayoutResolution.swift */; };
 		A02000000000000000000034 /* Logger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000024 /* Logger.swift */; };
-		A02000000000000000000035 /* RealtimeAudioProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000025 /* RealtimeAudioProcessor.swift */; };
 		A02000000000000000000036 /* Resampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000026 /* Resampler.swift */; };
 		A02000000000000000000037 /* VirtualSpeaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000027 /* VirtualSpeaker.swift */; };
 		A02000000000000000000038 /* WAVLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000028 /* WAVLoader.swift */; };
-		A01500000000000000000001 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = A01500000000000000000002 /* assets */; };
-		A00100000000000000000011 /* ConvolutionEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00100000000000000000002 /* ConvolutionEngineTests.swift */; };
-		A00100000000000000000012 /* RealtimeAudioProcessorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00100000000000000000003 /* RealtimeAudioProcessorTests.swift */; };
-		A00100000000000000000014 /* PresetActivationCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00100000000000000000005 /* PresetActivationCoordinatorTests.swift */; };
-		A00200000000000000000001 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = A00200000000000000000003 /* Sparkle */; };
-		A00300000000000000000001 /* AudioPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00300000000000000000002 /* AudioPipelineTests.swift */; };
-		A00400000000000000000001 /* CoreAudioPlatformClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00400000000000000000002 /* CoreAudioPlatformClientTests.swift */; };
-		A00500000000000000000001 /* AudioRuntimeControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00500000000000000000002 /* AudioRuntimeControllerTests.swift */; };
-		A00600000000000000000001 /* ProductSurfaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00600000000000000000002 /* ProductSurfaceTests.swift */; };
-		A00700000000000000000001 /* EqualizerAPOParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00700000000000000000002 /* EqualizerAPOParserTests.swift */; };
-		A00800000000000000000001 /* EqualizerLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00800000000000000000002 /* EqualizerLibraryTests.swift */; };
-		A00900000000000000000001 /* ParametricEqualizerProcessorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00900000000000000000002 /* ParametricEqualizerProcessorTests.swift */; };
-		A01000000000000000000001 /* AudioEffectGraphTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01000000000000000000002 /* AudioEffectGraphTests.swift */; };
-		A01100000000000000000001 /* DeviceProfileManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01100000000000000000002 /* DeviceProfileManagerTests.swift */; };
-		A01200000000000000000001 /* DeviceProfileRuntimeCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01200000000000000000002 /* DeviceProfileRuntimeCoordinatorTests.swift */; };
-		A01300000000000000000001 /* DeviceProfileManagementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01300000000000000000002 /* DeviceProfileManagementTests.swift */; };
-		A01400000000000000000001 /* OutputDeviceDiscoveryCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01400000000000000000002 /* OutputDeviceDiscoveryCoordinatorTests.swift */; };
-		A01700000000000000000001 /* PresetLibraryCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01700000000000000000002 /* PresetLibraryCoordinatorTests.swift */; };
-		A01900000000000000000001 /* InputLayoutResolutionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01900000000000000000002 /* InputLayoutResolutionTests.swift */; };
 		A03000000000000000000001 /* Sparkle in Frameworks */ = { isa = PBXBuildFile; productRef = A00200000000000000000003; };
-		A03000000000000000000002 /* Assets.xcassets in Resources */ = { isa = PBXBuildFile; fileRef = A03000000000000000000005; };
 		A03000000000000000000004 /* AirwaveSpatialAU.appex in Embed App Extensions */ = { isa = PBXBuildFile; fileRef = A02000000000000000000002; settings = { ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A04000000000000000000003 /* AirwaveEqualizerAU.appex in Embed App Extensions */ = { isa = PBXBuildFile; fileRef = A04000000000000000000001; settings = { ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A04000000000000000000070 /* EqualizerAPOParser.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000040; };
@@ -86,8 +61,6 @@
 		A0400000000000000000009F /* EqualizerRenderResources.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000061; };
 		A040000000000000000000A0 /* EqualizerAUState.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000062; };
 		A040000000000000000000A1 /* EqualizerViewController.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000063; };
-		A040000000000000000000C0 /* AudioPlatformClient.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004E; };
-		A040000000000000000000C1 /* OutputRouting.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004F; };
 		A040000000000000000000C2 /* VirtualSpeaker.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000050; };
 		A040000000000000000000C3 /* InputLayoutResolution.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000051; };
 		A040000000000000000000C4 /* EqualizerAUState.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000062; };
@@ -105,7 +78,6 @@
 		A05000000000000000000042 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000022; };
 		A05000000000000000000043 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000023; };
 		A05000000000000000000044 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000024; };
-		A05000000000000000000045 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000025; };
 		A05000000000000000000046 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000026; };
 		A05000000000000000000047 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000027; };
 		A05000000000000000000048 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000028; };
@@ -125,24 +97,9 @@
 		A06000000000000000000023 /* Treble Booster.txt in Resources */ = {isa = PBXBuildFile; fileRef = A06000000000000000000003 /* Treble Booster.txt */; };
 		A06000000000000000000024 /* Treble Reducer.txt in Resources */ = {isa = PBXBuildFile; fileRef = A06000000000000000000004 /* Treble Reducer.txt */; };
 		A06000000000000000000025 /* Vocal Booster.txt in Resources */ = {isa = PBXBuildFile; fileRef = A06000000000000000000005 /* Vocal Booster.txt */; };
-		A07000000000000000000002 /* ProcessedOutputHeadroom.swift in Sources */ = {isa = PBXBuildFile; fileRef = A07000000000000000000001; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		A02000000000000000000005 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 25B21E762ECCDD9B00FE4B05 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = A02000000000000000000006;
-			remoteInfo = AirwaveSpatialAU;
-		};
-		A00100000000000000000040 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 25B21E762ECCDD9B00FE4B05 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = 25B21E7D2ECCDD9B00FE4B05;
-			remoteInfo = Airwave;
-		};
 		A0300000000000000000000C /* Spatial target proxy */ = { isa = PBXContainerItemProxy; containerPortal = 25B21E762ECCDD9B00FE4B05; proxyType = 1; remoteGlobalIDString = A02000000000000000000006; remoteInfo = AirwaveSpatialAU; };
 		A0300000000000000000000D /* Airwave3 target proxy */ = { isa = PBXContainerItemProxy; containerPortal = 25B21E762ECCDD9B00FE4B05; proxyType = 1; remoteGlobalIDString = A03000000000000000000010; remoteInfo = Airwave3; };
 		A04000000000000000000004 /* Equalizer extension proxy */ = { isa = PBXContainerItemProxy; containerPortal = 25B21E762ECCDD9B00FE4B05; proxyType = 1; remoteGlobalIDString = A04000000000000000000009; remoteInfo = AirwaveEqualizerAU; };
@@ -150,82 +107,44 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
-		A02000000000000000000007 /* Embed App Extensions */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 13;
-			files = (
-				A02000000000000000000001 /* AirwaveSpatialAU.appex in Embed App Extensions */,
-			);
-			name = "Embed App Extensions";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		A03000000000000000000015 /* Embed App Extensions */ = { isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (A04000000000000000000003, A03000000000000000000004, ); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		A09000000000000000000015 /* CCA CRA ParametricEq.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "AirwaveTests/Fixtures/CCA CRA ParametricEq.txt"; sourceTree = SOURCE_ROOT; };
-		A09300000000000000000001 /* WindowFocus.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/WindowFocus.swift; sourceTree = SOURCE_ROOT; };
-		A09100000000000000000001 /* AudioCapturePolicy.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/AudioCapturePolicy.swift; sourceTree = SOURCE_ROOT; };
 		A09200000000000000000001 /* RenderResources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RenderResources.swift; path = AudioUnitSupport/RenderResources.swift; sourceTree = SOURCE_ROOT; };
 		A09000000000000000000001 /* NativeUserPresetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NativeUserPresetStore.swift; path = AudioUnitSupport/NativeUserPresetStore.swift; sourceTree = SOURCE_ROOT; };
 		A02000000000000000000002 /* AirwaveSpatialAU.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = AirwaveSpatialAU.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A02000000000000000000004 /* NeutralSH1.0.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = NeutralSH1.0.wav; path = assets/hrtf/NeutralSH1.0.wav; sourceTree = SOURCE_ROOT; };
 		A0200000000000000000005B /* StageSH1.0.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = StageSH1.0.wav; path = assets/hrtf/StageSH1.0.wav; sourceTree = SOURCE_ROOT; };
 		A0200000000000000000005A /* RoomSH1.0.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = RoomSH1.0.wav; path = assets/hrtf/RoomSH1.0.wav; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000020 /* ConvolutionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ConvolutionEngine.swift; path = Airwave/ConvolutionEngine.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000021 /* FFTSetupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FFTSetupManager.swift; path = Airwave/FFTSetupManager.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000022 /* HRIRRenderPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HRIRRenderPlan.swift; path = Airwave/HRIRRenderPlan.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000023 /* InputLayoutResolution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InputLayoutResolution.swift; path = Airwave/InputLayoutResolution.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000024 /* Logger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Logger.swift; path = Airwave/Logger.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000025 /* RealtimeAudioProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RealtimeAudioProcessor.swift; path = Airwave/RealtimeAudioProcessor.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000026 /* Resampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Resampler.swift; path = Airwave/Resampler.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000027 /* VirtualSpeaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VirtualSpeaker.swift; path = Airwave/VirtualSpeaker.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000028 /* WAVLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WAVLoader.swift; path = Airwave/WAVLoader.swift; sourceTree = SOURCE_ROOT; };
-		A01500000000000000000002 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = "<group>"; };
-		25B21E7E2ECCDD9B00FE4B05 /* Airwave.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Airwave.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		A00100000000000000000001 /* AirwaveTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AirwaveTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		A00100000000000000000002 /* ConvolutionEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConvolutionEngineTests.swift; sourceTree = "<group>"; };
-		A00100000000000000000003 /* RealtimeAudioProcessorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimeAudioProcessorTests.swift; sourceTree = "<group>"; };
-		A00100000000000000000005 /* PresetActivationCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresetActivationCoordinatorTests.swift; sourceTree = "<group>"; };
-		A00300000000000000000002 /* AudioPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPipelineTests.swift; sourceTree = "<group>"; };
-		A00400000000000000000002 /* CoreAudioPlatformClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAudioPlatformClientTests.swift; sourceTree = "<group>"; };
-		A00500000000000000000002 /* AudioRuntimeControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRuntimeControllerTests.swift; sourceTree = "<group>"; };
-		A00600000000000000000002 /* ProductSurfaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductSurfaceTests.swift; sourceTree = "<group>"; };
-		A00700000000000000000002 /* EqualizerAPOParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerAPOParserTests.swift; sourceTree = "<group>"; };
-		A00800000000000000000002 /* EqualizerLibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerLibraryTests.swift; sourceTree = "<group>"; };
-		A00900000000000000000002 /* ParametricEqualizerProcessorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParametricEqualizerProcessorTests.swift; sourceTree = "<group>"; };
-		A01000000000000000000002 /* AudioEffectGraphTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEffectGraphTests.swift; sourceTree = "<group>"; };
-		A01100000000000000000002 /* DeviceProfileManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceProfileManagerTests.swift; sourceTree = "<group>"; };
-		A01200000000000000000002 /* DeviceProfileRuntimeCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceProfileRuntimeCoordinatorTests.swift; sourceTree = "<group>"; };
-		A01300000000000000000002 /* DeviceProfileManagementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceProfileManagementTests.swift; sourceTree = "<group>"; };
-		A01400000000000000000002 /* OutputDeviceDiscoveryCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputDeviceDiscoveryCoordinatorTests.swift; sourceTree = "<group>"; };
-		A01700000000000000000002 /* PresetLibraryCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresetLibraryCoordinatorTests.swift; sourceTree = "<group>"; };
-		A01900000000000000000002 /* InputLayoutResolutionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputLayoutResolutionTests.swift; sourceTree = "<group>"; };
-		A03000000000000000000005 /* Airwave assets */ = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Airwave/Assets.xcassets; sourceTree = SOURCE_ROOT; };
+		A02000000000000000000020 /* ConvolutionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ConvolutionEngine.swift; path = AudioUnitSupport/ConvolutionEngine.swift; sourceTree = SOURCE_ROOT; };
+		A02000000000000000000021 /* FFTSetupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FFTSetupManager.swift; path = AudioUnitSupport/FFTSetupManager.swift; sourceTree = SOURCE_ROOT; };
+		A02000000000000000000022 /* HRIRRenderPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HRIRRenderPlan.swift; path = AudioUnitSupport/HRIRRenderPlan.swift; sourceTree = SOURCE_ROOT; };
+		A02000000000000000000023 /* InputLayoutResolution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InputLayoutResolution.swift; path = AudioUnitSupport/InputLayoutResolution.swift; sourceTree = SOURCE_ROOT; };
+		A02000000000000000000024 /* Logger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Logger.swift; path = AudioUnitSupport/Logger.swift; sourceTree = SOURCE_ROOT; };
+		A02000000000000000000026 /* Resampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Resampler.swift; path = AudioUnitSupport/Resampler.swift; sourceTree = SOURCE_ROOT; };
+		A02000000000000000000027 /* VirtualSpeaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VirtualSpeaker.swift; path = AudioUnitSupport/VirtualSpeaker.swift; sourceTree = SOURCE_ROOT; };
+		A02000000000000000000028 /* WAVLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WAVLoader.swift; path = AudioUnitSupport/WAVLoader.swift; sourceTree = SOURCE_ROOT; };
 		A03000000000000000000007 /* Airwave 3.app */ = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Airwave.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A03000000000000000000008 /* Airwave3Tests.xctest */ = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Airwave3Tests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A04000000000000000000001 /* AirwaveEqualizerAU.appex */ = { isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = AirwaveEqualizerAU.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A04000000000000000000002 /* AirwaveEqualizerAUTests.xctest */ = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AirwaveEqualizerAUTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		A04000000000000000000040 /* EqualizerAPOParser.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/EqualizerAPOParser.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000041 /* EqualizerConfigFiles.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/EqualizerConfigFiles.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000042 /* EqualizerConfigExpression.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/EqualizerConfigExpression.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000043 /* EqualizerConfigProgram.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/EqualizerConfigProgram.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000044 /* EqualizerConvolutionAsset.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/EqualizerConvolutionAsset.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000045 /* EqualizerCustomIIR.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/EqualizerCustomIIR.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000046 /* EqualizerPreset.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/EqualizerPreset.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000047 /* EqualizerStereoOperations.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/EqualizerStereoOperations.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000048 /* ParametricEqualizerProcessor.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/ParametricEqualizerProcessor.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000049 /* BiquadCoefficientBuilder.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/BiquadCoefficientBuilder.swift; sourceTree = SOURCE_ROOT; };
-		A0400000000000000000004A /* GraphicEqualizer.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/GraphicEqualizer.swift; sourceTree = SOURCE_ROOT; };
-		A0400000000000000000004B /* ConvolutionEngine.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/ConvolutionEngine.swift; sourceTree = SOURCE_ROOT; };
-		A0400000000000000000004C /* WAVLoader.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/WAVLoader.swift; sourceTree = SOURCE_ROOT; };
-		A0400000000000000000004D /* Logger.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/Logger.swift; sourceTree = SOURCE_ROOT; };
-		A0400000000000000000004E /* AudioPlatformClient.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/AudioPlatformClient.swift; sourceTree = SOURCE_ROOT; };
-		A0400000000000000000004F /* OutputRouting.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/OutputRouting.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000050 /* VirtualSpeaker.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/VirtualSpeaker.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000051 /* InputLayoutResolution.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/InputLayoutResolution.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000040 /* EqualizerAPOParser.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerAPOParser.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000041 /* EqualizerConfigFiles.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerConfigFiles.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000042 /* EqualizerConfigExpression.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerConfigExpression.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000043 /* EqualizerConfigProgram.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerConfigProgram.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000044 /* EqualizerConvolutionAsset.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerConvolutionAsset.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000045 /* EqualizerCustomIIR.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerCustomIIR.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000046 /* EqualizerPreset.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerPreset.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000047 /* EqualizerStereoOperations.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerStereoOperations.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000048 /* ParametricEqualizerProcessor.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/ParametricEqualizerProcessor.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000049 /* BiquadCoefficientBuilder.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/BiquadCoefficientBuilder.swift; sourceTree = SOURCE_ROOT; };
+		A0400000000000000000004A /* GraphicEqualizer.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/GraphicEqualizer.swift; sourceTree = SOURCE_ROOT; };
+		A0400000000000000000004B /* ConvolutionEngine.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/ConvolutionEngine.swift; sourceTree = SOURCE_ROOT; };
+		A0400000000000000000004C /* WAVLoader.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/WAVLoader.swift; sourceTree = SOURCE_ROOT; };
+		A0400000000000000000004D /* Logger.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/Logger.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000050 /* VirtualSpeaker.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/VirtualSpeaker.swift; sourceTree = SOURCE_ROOT; };
+		A04000000000000000000051 /* InputLayoutResolution.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/InputLayoutResolution.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000060 /* EqualizerAudioUnit.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveEqualizerAU/EqualizerAudioUnit.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000061 /* EqualizerRenderResources.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveEqualizerAU/EqualizerRenderResources.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000062 /* EqualizerAUState.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveEqualizerAU/EqualizerAUState.swift; sourceTree = SOURCE_ROOT; };
@@ -239,7 +158,6 @@
 		A06000000000000000000003 /* Treble Booster.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Treble Booster.txt"; path = "assets/eq/Treble Booster.txt"; sourceTree = SOURCE_ROOT; };
 		A06000000000000000000004 /* Treble Reducer.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Treble Reducer.txt"; path = "assets/eq/Treble Reducer.txt"; sourceTree = SOURCE_ROOT; };
 		A06000000000000000000005 /* Vocal Booster.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Vocal Booster.txt"; path = "assets/eq/Vocal Booster.txt"; sourceTree = SOURCE_ROOT; };
-		A07000000000000000000001 /* ProcessedOutputHeadroom.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/ProcessedOutputHeadroom.swift; sourceTree = SOURCE_ROOT; };
 		A08000000000000000000002 /* Airwave3UITests.xctest */ = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Airwave3UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -248,13 +166,6 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (AirwaveSpatialAU.entitlements, Info.plist, );
 			target = A02000000000000000000006 /* AirwaveSpatialAU */;
-		};
-		A00200000000000000000006 /* Exceptions for "Airwave" folder in "Airwave" target */ = {
-			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (
-				Info.plist,
-			);
-			target = 25B21E7D2ECCDD9B00FE4B05 /* Airwave */;
 		};
 		A03000000000000000000009 /* Airwave3 build metadata */ = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Info.plist, Airwave3.entitlements, ); target = A03000000000000000000010; };
 		A04000000000000000000006 /* Equalizer extension metadata */ = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Info.plist, AirwaveEqualizerAU.entitlements, ); target = A04000000000000000000009; };
@@ -267,14 +178,6 @@
 			path = AirwaveSpatialAU;
 			sourceTree = "<group>";
 		};
-		25B21E802ECCDD9B00FE4B05 /* Airwave */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-				A00200000000000000000006 /* Exceptions for "Airwave" folder in "Airwave" target */,
-			);
-			path = Airwave;
-			sourceTree = "<group>";
-		};
 		A0300000000000000000000A /* Airwave3 */ = { isa = PBXFileSystemSynchronizedRootGroup; exceptions = (A03000000000000000000009, ); path = Airwave3; sourceTree = "<group>"; };
 		A0300000000000000000000B /* Airwave3Tests */ = { isa = PBXFileSystemSynchronizedRootGroup; path = Airwave3Tests; sourceTree = "<group>"; };
 		A04000000000000000000007 /* AirwaveEqualizerAU */ = { isa = PBXFileSystemSynchronizedRootGroup; exceptions = (A04000000000000000000006, ); path = AirwaveEqualizerAU; sourceTree = "<group>"; };
@@ -284,21 +187,6 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		25B21E7B2ECCDD9B00FE4B05 /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				A00200000000000000000001 /* Sparkle in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		A00100000000000000000031 /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		A03000000000000000000013 /* Frameworks */ = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A03000000000000000000001, ); runOnlyForDeploymentPostprocessing = 0; };
 		A03000000000000000000017 /* Frameworks */ = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		A0400000000000000000000E /* Frameworks */ = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -315,7 +203,6 @@
 				A02000000000000000000022 /* HRIRRenderPlan.swift */,
 				A02000000000000000000023 /* InputLayoutResolution.swift */,
 				A02000000000000000000024 /* Logger.swift */,
-				A02000000000000000000025 /* RealtimeAudioProcessor.swift */,
 				A02000000000000000000026 /* Resampler.swift */,
 				A02000000000000000000027 /* VirtualSpeaker.swift */,
 				A02000000000000000000028 /* WAVLoader.swift */,
@@ -329,7 +216,6 @@
 		25B21E752ECCDD9B00FE4B05 = {
 			isa = PBXGroup;
 			children = (
-				A01500000000000000000002 /* assets */,
 				A0300000000000000000000A /* Airwave3 */,
 				A0300000000000000000000B /* Airwave3Tests */,
 				A08000000000000000000003 /* Airwave3UITests */,
@@ -337,13 +223,10 @@
 				A04000000000000000000008 /* AirwaveEqualizerAUTests */,
 				A05000000000000000000002 /* AirwaveSpatialAUTests */,
 				A04000000000000000000018 /* Shared effect sources */,
-				A03000000000000000000005 /* Airwave assets */,
 				A09200000000000000000001 /* RenderResources.swift */,
 				A09000000000000000000001 /* NativeUserPresetStore.swift */,
 				A02000000000000000000009 /* AirwaveSpatialAU */,
 				A0200000000000000000000A /* Shared HRIR sources */,
-				25B21E802ECCDD9B00FE4B05 /* Airwave */,
-				A00100000000000000000020 /* AirwaveTests */,
 				25B21E7F2ECCDD9B00FE4B05 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -351,7 +234,6 @@
 		25B21E7F2ECCDD9B00FE4B05 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				25B21E7E2ECCDD9B00FE4B05 /* Airwave.app */,
 				A03000000000000000000007 /* Airwave 3.app */,
 				A03000000000000000000008 /* Airwave3Tests.xctest */,
 				A08000000000000000000002 /* Airwave3UITests.xctest */,
@@ -359,37 +241,11 @@
 				A04000000000000000000002 /* AirwaveEqualizerAUTests.xctest */,
 				A05000000000000000000001 /* AirwaveSpatialAUTests.xctest */,
 				A02000000000000000000002 /* AirwaveSpatialAU.appex */,
-				A00100000000000000000001 /* AirwaveTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
-		A00100000000000000000020 /* AirwaveTests */ = {
-			isa = PBXGroup;
-			children = (
-				A09000000000000000000015 /* CCA CRA ParametricEq.txt */,
-				A00100000000000000000002 /* ConvolutionEngineTests.swift */,
-				A00100000000000000000003 /* RealtimeAudioProcessorTests.swift */,
-				A00100000000000000000005 /* PresetActivationCoordinatorTests.swift */,
-				A00300000000000000000002 /* AudioPipelineTests.swift */,
-				A00500000000000000000002 /* AudioRuntimeControllerTests.swift */,
-				A00400000000000000000002 /* CoreAudioPlatformClientTests.swift */,
-				A00600000000000000000002 /* ProductSurfaceTests.swift */,
-				A00700000000000000000002 /* EqualizerAPOParserTests.swift */,
-				A00800000000000000000002 /* EqualizerLibraryTests.swift */,
-				A00900000000000000000002 /* ParametricEqualizerProcessorTests.swift */,
-				A01000000000000000000002 /* AudioEffectGraphTests.swift */,
-				A01100000000000000000002 /* DeviceProfileManagerTests.swift */,
-				A01200000000000000000002 /* DeviceProfileRuntimeCoordinatorTests.swift */,
-				A01300000000000000000002 /* DeviceProfileManagementTests.swift */,
-				A01400000000000000000002 /* OutputDeviceDiscoveryCoordinatorTests.swift */,
-				A01700000000000000000002 /* PresetLibraryCoordinatorTests.swift */,
-				A01900000000000000000002 /* InputLayoutResolutionTests.swift */,
-			);
-			path = AirwaveTests;
-			sourceTree = "<group>";
-		};
-		A04000000000000000000018 /* Shared effect sources */ = { isa = PBXGroup; children = (A04000000000000000000040, A04000000000000000000041, A04000000000000000000042, A04000000000000000000043, A04000000000000000000044, A04000000000000000000045, A04000000000000000000046, A04000000000000000000047, A04000000000000000000048, A04000000000000000000049, A0400000000000000000004A, A0400000000000000000004B, A0400000000000000000004C, A0400000000000000000004D, A0400000000000000000004E, A0400000000000000000004F, A04000000000000000000050, A04000000000000000000051, A04000000000000000000060, A04000000000000000000061, A04000000000000000000062, A04000000000000000000063, ); name = "Shared effect sources"; sourceTree = "<group>"; };
+		A04000000000000000000018 /* Shared effect sources */ = { isa = PBXGroup; children = (A04000000000000000000040, A04000000000000000000041, A04000000000000000000042, A04000000000000000000043, A04000000000000000000044, A04000000000000000000045, A04000000000000000000046, A04000000000000000000047, A04000000000000000000048, A04000000000000000000049, A0400000000000000000004A, A0400000000000000000004B, A0400000000000000000004C, A0400000000000000000004D, A04000000000000000000050, A04000000000000000000051, A04000000000000000000060, A04000000000000000000061, A04000000000000000000062, A04000000000000000000063, ); name = "Shared effect sources"; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -407,49 +263,6 @@
 			productName = AirwaveSpatialAU;
 			productReference = A02000000000000000000002 /* AirwaveSpatialAU.appex */;
 			productType = "com.apple.product-type.app-extension";
-		};
-		25B21E7D2ECCDD9B00FE4B05 /* Airwave */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = 25B21E892ECCDD9C00FE4B05 /* Build configuration list for PBXNativeTarget "Airwave" */;
-			buildPhases = (
-				25B21E7A2ECCDD9B00FE4B05 /* Sources */,
-				25B21E7B2ECCDD9B00FE4B05 /* Frameworks */,
-				25B21E7C2ECCDD9B00FE4B05 /* Resources */,
-				A02000000000000000000007 /* Embed App Extensions */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-				A0200000000000000000000E /* PBXTargetDependency */,
-			);
-			fileSystemSynchronizedGroups = (
-				25B21E802ECCDD9B00FE4B05 /* Airwave */,
-			);
-			name = Airwave;
-			packageProductDependencies = (
-				A00200000000000000000003 /* Sparkle */,
-			);
-			productName = Airwave;
-			productReference = 25B21E7E2ECCDD9B00FE4B05 /* Airwave.app */;
-			productType = "com.apple.product-type.application";
-		};
-		A00100000000000000000050 /* AirwaveTests */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = A00100000000000000000062 /* Build configuration list for PBXNativeTarget "AirwaveTests" */;
-			buildPhases = (
-				A00100000000000000000030 /* Sources */,
-				A00100000000000000000031 /* Frameworks */,
-				A00100000000000000000032 /* Resources */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-				A00100000000000000000041 /* PBXTargetDependency */,
-			);
-			name = AirwaveTests;
-			productName = AirwaveTests;
-			productReference = A00100000000000000000001 /* AirwaveTests.xctest */;
-			productType = "com.apple.product-type.bundle.unit-test";
 		};
 		A03000000000000000000010 /* Airwave3 */ = { isa = PBXNativeTarget; buildConfigurationList = A0300000000000000000001C; buildPhases = (A03000000000000000000012, A03000000000000000000013, A03000000000000000000014, A03000000000000000000015, ); buildRules = (); dependencies = (A04000000000000000000005, A0300000000000000000000E, ); fileSystemSynchronizedGroups = (A0300000000000000000000A, ); name = Airwave3; packageProductDependencies = (A00200000000000000000003, ); productName = Airwave; productReference = A03000000000000000000007; productType = "com.apple.product-type.application"; };
 		A03000000000000000000011 /* Airwave3Tests */ = { isa = PBXNativeTarget; buildConfigurationList = A0300000000000000000001D; buildPhases = (A03000000000000000000016, A03000000000000000000017, A03000000000000000000018, ); buildRules = (); dependencies = (A0300000000000000000000F, ); fileSystemSynchronizedGroups = (A0300000000000000000000B, ); name = Airwave3Tests; productName = Airwave3Tests; productReference = A03000000000000000000008; productType = "com.apple.product-type.bundle.unit-test"; };
@@ -471,13 +284,6 @@
 						CreatedOnToolsVersion = 26.1.1;
 						TestTargetID = A03000000000000000000010;
 					};
-					25B21E7D2ECCDD9B00FE4B05 = {
-						CreatedOnToolsVersion = 26.1.1;
-					};
-					A00100000000000000000050 = {
-						CreatedOnToolsVersion = 26.1.1;
-						TestTargetID = 25B21E7D2ECCDD9B00FE4B05;
-					};
 				};
 			};
 			buildConfigurationList = 25B21E792ECCDD9B00FE4B05 /* Build configuration list for PBXProject "Airwave" */;
@@ -497,8 +303,6 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				25B21E7D2ECCDD9B00FE4B05 /* Airwave */,
-				A00100000000000000000050 /* AirwaveTests */,
 				A02000000000000000000006 /* AirwaveSpatialAU */,
 				A03000000000000000000010 /* Airwave3 */,
 				A03000000000000000000011 /* Airwave3Tests */,
@@ -517,23 +321,7 @@
 			files = (A02000000000000000000003 /* NeutralSH1.0.wav in Resources */, A0200000000000000000004A /* RoomSH1.0.wav in Resources */, A0200000000000000000004B /* StageSH1.0.wav in Resources */, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		25B21E7C2ECCDD9B00FE4B05 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				A01500000000000000000001 /* assets in Resources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		A00100000000000000000032 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				A09000000000000000000025 /* CCA CRA ParametricEq.txt in Resources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		A03000000000000000000014 /* Resources */ = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A03000000000000000000002, ); runOnlyForDeploymentPostprocessing = 0; };
+		A03000000000000000000014 /* Resources */ = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		A03000000000000000000018 /* Resources */ = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		A0400000000000000000000C /* Resources */ = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A06000000000000000000011, A06000000000000000000012, A06000000000000000000013, A06000000000000000000014, A06000000000000000000015, ); runOnlyForDeploymentPostprocessing = 0; };
 		A0400000000000000000000F /* Resources */ = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A06000000000000000000021, A06000000000000000000022, A06000000000000000000023, A06000000000000000000024, A06000000000000000000025, ); runOnlyForDeploymentPostprocessing = 0; };
@@ -553,63 +341,21 @@
 				A02000000000000000000032 /* HRIRRenderPlan.swift in Sources */,
 				A02000000000000000000033 /* InputLayoutResolution.swift in Sources */,
 				A02000000000000000000034 /* Logger.swift in Sources */,
-				A02000000000000000000035 /* RealtimeAudioProcessor.swift in Sources */,
 				A02000000000000000000036 /* Resampler.swift in Sources */,
 				A02000000000000000000037 /* VirtualSpeaker.swift in Sources */,
 				A02000000000000000000038 /* WAVLoader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		25B21E7A2ECCDD9B00FE4B05 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		A00100000000000000000030 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				A00100000000000000000011 /* ConvolutionEngineTests.swift in Sources */,
-				A00100000000000000000012 /* RealtimeAudioProcessorTests.swift in Sources */,
-				A00100000000000000000014 /* PresetActivationCoordinatorTests.swift in Sources */,
-				A00300000000000000000001 /* AudioPipelineTests.swift in Sources */,
-				A00500000000000000000001 /* AudioRuntimeControllerTests.swift in Sources */,
-				A00400000000000000000001 /* CoreAudioPlatformClientTests.swift in Sources */,
-				A00600000000000000000001 /* ProductSurfaceTests.swift in Sources */,
-				A00700000000000000000001 /* EqualizerAPOParserTests.swift in Sources */,
-				A00800000000000000000001 /* EqualizerLibraryTests.swift in Sources */,
-				A00900000000000000000001 /* ParametricEqualizerProcessorTests.swift in Sources */,
-				A01000000000000000000001 /* AudioEffectGraphTests.swift in Sources */,
-				A01100000000000000000001 /* DeviceProfileManagerTests.swift in Sources */,
-				A01200000000000000000001 /* DeviceProfileRuntimeCoordinatorTests.swift in Sources */,
-				A01300000000000000000001 /* DeviceProfileManagementTests.swift in Sources */,
-				A01400000000000000000001 /* OutputDeviceDiscoveryCoordinatorTests.swift in Sources */,
-				A01700000000000000000001 /* PresetLibraryCoordinatorTests.swift in Sources */,
-				A01900000000000000000001 /* InputLayoutResolutionTests.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		A03000000000000000000012 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09300000000000000000002, A09100000000000000000002, A07000000000000000000002, A040000000000000000000C0, A040000000000000000000C1, A040000000000000000000C2, A040000000000000000000C3, A040000000000000000000C4, A040000000000000000000C5, A040000000000000000000C6, A040000000000000000000C7, A040000000000000000000C8, A040000000000000000000C9, A040000000000000000000CA, A040000000000000000000CB, A040000000000000000000CC, A040000000000000000000CD, ); runOnlyForDeploymentPostprocessing = 0; };
+		A03000000000000000000012 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A040000000000000000000C2, A040000000000000000000C3, A040000000000000000000C4, A040000000000000000000C5, A040000000000000000000C6, A040000000000000000000C7, A040000000000000000000C8, A040000000000000000000C9, A040000000000000000000CA, A040000000000000000000CB, A040000000000000000000CC, A040000000000000000000CD, ); runOnlyForDeploymentPostprocessing = 0; };
 		A03000000000000000000016 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		A0400000000000000000000B /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09000000000000000000003, A09200000000000000000003, A04000000000000000000070, A04000000000000000000071, A04000000000000000000072, A04000000000000000000073, A04000000000000000000074, A04000000000000000000075, A04000000000000000000076, A04000000000000000000077, A04000000000000000000078, A04000000000000000000079, A0400000000000000000007A, A0400000000000000000007B, A0400000000000000000007C, A0400000000000000000007D, ); runOnlyForDeploymentPostprocessing = 0; };
 		A0400000000000000000000D /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09000000000000000000004, A09200000000000000000004, A04000000000000000000090, A04000000000000000000091, A04000000000000000000092, A04000000000000000000093, A04000000000000000000094, A04000000000000000000095, A04000000000000000000096, A04000000000000000000097, A04000000000000000000098, A04000000000000000000099, A0400000000000000000009A, A0400000000000000000009B, A0400000000000000000009C, A0400000000000000000009D, A0400000000000000000009E, A0400000000000000000009F, A040000000000000000000A0, A040000000000000000000A1, ); runOnlyForDeploymentPostprocessing = 0; };
-		A05000000000000000000004 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09000000000000000000005, A09200000000000000000005, A05000000000000000000040, A05000000000000000000041, A05000000000000000000042, A05000000000000000000043, A05000000000000000000044, A05000000000000000000045, A05000000000000000000046, A05000000000000000000047, A05000000000000000000048, A05000000000000000000049, A0500000000000000000004A, A0500000000000000000004B, ); runOnlyForDeploymentPostprocessing = 0; };
+		A05000000000000000000004 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09000000000000000000005, A09200000000000000000005, A05000000000000000000040, A05000000000000000000041, A05000000000000000000042, A05000000000000000000043, A05000000000000000000044, A05000000000000000000046, A05000000000000000000047, A05000000000000000000048, A05000000000000000000049, A0500000000000000000004A, A0500000000000000000004B, ); runOnlyForDeploymentPostprocessing = 0; };
 		A08000000000000000000007 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		A0200000000000000000000E /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = A02000000000000000000006 /* AirwaveSpatialAU */;
-			targetProxy = A02000000000000000000005 /* PBXContainerItemProxy */;
-		};
-		A00100000000000000000041 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = 25B21E7D2ECCDD9B00FE4B05 /* Airwave */;
-			targetProxy = A00100000000000000000040 /* PBXContainerItemProxy */;
-		};
 		A0300000000000000000000E /* AirwaveSpatialAU */ = { isa = PBXTargetDependency; target = A02000000000000000000006; targetProxy = A0300000000000000000000C; };
 		A0300000000000000000000F /* Airwave3 */ = { isa = PBXTargetDependency; target = A03000000000000000000010; targetProxy = A0300000000000000000000D; };
 		A04000000000000000000005 /* AirwaveEqualizerAU */ = { isa = PBXTargetDependency; target = A04000000000000000000009; targetProxy = A04000000000000000000004; };
@@ -624,14 +370,14 @@
 				CODE_SIGN_ENTITLEMENTS = AirwaveSpatialAU/AirwaveSpatialAU.entitlements;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2000000;
+				CURRENT_PROJECT_VERSION = 3000000;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				INFOPLIST_FILE = AirwaveSpatialAU/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 3.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.southneuhof.Airwave.Spatial;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -646,14 +392,14 @@
 				CODE_SIGN_ENTITLEMENTS = AirwaveSpatialAU/AirwaveSpatialAU.entitlements;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2000000;
+				CURRENT_PROJECT_VERSION = 3000000;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				INFOPLIST_FILE = AirwaveSpatialAU/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 3.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.southneuhof.Airwave.Spatial;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -783,156 +529,6 @@
 			};
 			name = Release;
 		};
-		25B21E8A2ECCDD9C00FE4B05 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
-				AUTOMATION_APPLE_EVENTS = NO;
-				CODE_SIGN_ENTITLEMENTS = Airwave/Airwave.entitlements;
-				CODE_SIGN_IDENTITY = "Apple Development";
-				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
-				CODE_SIGN_STYLE = Automatic;
-				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2000000;
-				DEAD_CODE_STRIPPING = YES;
-				DEVELOPMENT_TEAM = "";
-				ENABLE_APP_SANDBOX = YES;
-				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
-				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
-				ENABLE_PREVIEWS = YES;
-				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
-				ENABLE_RESOURCE_ACCESS_BLUETOOTH = NO;
-				ENABLE_RESOURCE_ACCESS_CALENDARS = NO;
-				ENABLE_RESOURCE_ACCESS_CAMERA = NO;
-				ENABLE_RESOURCE_ACCESS_CONTACTS = NO;
-				ENABLE_RESOURCE_ACCESS_LOCATION = NO;
-				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = NO;
-				ENABLE_RESOURCE_ACCESS_PRINTING = NO;
-				ENABLE_RESOURCE_ACCESS_USB = NO;
-				ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Airwave/Info.plist;
-				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_LSUIElement = YES;
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-				);
-				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 2.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.southneuhof.Airwave;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				PROVISIONING_PROFILE_SPECIFIER = "";
-				REGISTER_APP_GROUPS = YES;
-				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
-				RUNTIME_EXCEPTION_ALLOW_JIT = NO;
-				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
-				RUNTIME_EXCEPTION_DEBUGGING_TOOL = NO;
-				RUNTIME_EXCEPTION_DISABLE_EXECUTABLE_PAGE_PROTECTION = NO;
-				RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = NO;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "${inherited}";
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-			};
-			name = Debug;
-		};
-		25B21E8B2ECCDD9C00FE4B05 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
-				AUTOMATION_APPLE_EVENTS = NO;
-				CODE_SIGN_ENTITLEMENTS = Airwave/AirwaveRelease.entitlements;
-				CODE_SIGN_IDENTITY = "Apple Development";
-				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
-				CODE_SIGN_STYLE = Automatic;
-				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2000000;
-				DEAD_CODE_STRIPPING = YES;
-				DEVELOPMENT_TEAM = "";
-				ENABLE_APP_SANDBOX = YES;
-				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
-				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
-				ENABLE_PREVIEWS = YES;
-				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
-				ENABLE_RESOURCE_ACCESS_BLUETOOTH = NO;
-				ENABLE_RESOURCE_ACCESS_CALENDARS = NO;
-				ENABLE_RESOURCE_ACCESS_CAMERA = NO;
-				ENABLE_RESOURCE_ACCESS_CONTACTS = NO;
-				ENABLE_RESOURCE_ACCESS_LOCATION = NO;
-				ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY = NO;
-				ENABLE_RESOURCE_ACCESS_PRINTING = NO;
-				ENABLE_RESOURCE_ACCESS_USB = NO;
-				ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Airwave/Info.plist;
-				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_LSUIElement = YES;
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-				);
-				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 2.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.southneuhof.Airwave;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				PROVISIONING_PROFILE_SPECIFIER = "";
-				REGISTER_APP_GROUPS = YES;
-				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
-				RUNTIME_EXCEPTION_ALLOW_JIT = NO;
-				RUNTIME_EXCEPTION_ALLOW_UNSIGNED_EXECUTABLE_MEMORY = NO;
-				RUNTIME_EXCEPTION_DEBUGGING_TOOL = NO;
-				RUNTIME_EXCEPTION_DISABLE_EXECUTABLE_PAGE_PROTECTION = NO;
-				RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = NO;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "${inherited}";
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
-				SWIFT_VERSION = 5.0;
-			};
-			name = Release;
-		};
-		A00100000000000000000060 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				BUNDLE_LOADER = "$(TEST_HOST)";
-				CODE_SIGNING_ALLOWED = NO;
-				CODE_SIGN_IDENTITY = "";
-				GENERATE_INFOPLIST_FILE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.southneuhof.AirwaveTests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Airwave.app/Contents/MacOS/Airwave";
-			};
-			name = Debug;
-		};
-		A00100000000000000000061 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				BUNDLE_LOADER = "$(TEST_HOST)";
-				CODE_SIGNING_ALLOWED = NO;
-				CODE_SIGN_IDENTITY = "";
-				GENERATE_INFOPLIST_FILE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.southneuhof.AirwaveTests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Airwave.app/Contents/MacOS/Airwave";
-			};
-			name = Release;
-		};
 		A03000000000000000000019 /* Debug */ = { isa = XCBuildConfiguration; buildSettings = { ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_ENTITLEMENTS = Airwave3/Airwave3.entitlements; CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; CURRENT_PROJECT_VERSION = 3000000; ENABLE_APP_SANDBOX = NO; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Airwave3/Info.plist; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", ); MACOSX_DEPLOYMENT_TARGET = 15.0; MARKETING_VERSION = 3.0.0; PRODUCT_MODULE_NAME = Airwave3; SWIFT_VERSION = 5.0; PRODUCT_BUNDLE_IDENTIFIER = com.southneuhof.Airwave; PRODUCT_NAME = "Airwave Preview"; }; name = Debug; };
 		A0300000000000000000001A /* Release */ = { isa = XCBuildConfiguration; buildSettings = { ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_ENTITLEMENTS = Airwave3/Airwave3.entitlements; CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; CURRENT_PROJECT_VERSION = 3000000; ENABLE_APP_SANDBOX = NO; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Airwave3/Info.plist; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", ); MACOSX_DEPLOYMENT_TARGET = 15.0; MARKETING_VERSION = 3.0.0; PRODUCT_MODULE_NAME = Airwave3; SWIFT_VERSION = 5.0; PRODUCT_BUNDLE_IDENTIFIER = com.southneuhof.Airwave; PRODUCT_NAME = Airwave; AIRWAVE_UPDATE_FEED = "https://github.com/sallliisa/Airwave/releases/latest/download/appcast.xml"; AIRWAVE_UPDATE_PUBLIC_KEY = "t7ScyDMhT5qnuQx9OROZBaprpFgmZKXS7hbsm9FVvRY="; }; name = Release; };
 		A0300000000000000000001B /* Debug */ = { isa = XCBuildConfiguration; buildSettings = { BUNDLE_LOADER = "$(TEST_HOST)"; CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; GENERATE_INFOPLIST_FILE = YES; MACOSX_DEPLOYMENT_TARGET = 15.0; PRODUCT_BUNDLE_IDENTIFIER = com.southneuhof.Airwave3Tests; PRODUCT_NAME = Airwave3Tests; SWIFT_VERSION = 5.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@loader_path/../Frameworks", ); TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Airwave Preview.app/Contents/MacOS/Airwave Preview"; }; name = Debug; };
@@ -962,24 +558,6 @@
 			buildConfigurations = (
 				25B21E872ECCDD9C00FE4B05 /* Debug */,
 				25B21E882ECCDD9C00FE4B05 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		25B21E892ECCDD9C00FE4B05 /* Build configuration list for PBXNativeTarget "Airwave" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				25B21E8A2ECCDD9C00FE4B05 /* Debug */,
-				25B21E8B2ECCDD9C00FE4B05 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		A00100000000000000000062 /* Build configuration list for PBXNativeTarget "AirwaveTests" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				A00100000000000000000060 /* Debug */,
-				A00100000000000000000061 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -13,7 +13,7 @@ final class RoutingTests: XCTestCase {
         let output = OutputDevice(
             id: 1, uid: "surround", name: "Surround", sampleRate: 48_000,
             routing: OutputDeviceDescriptor(
-                id: .init(1), uid: "surround", name: "Surround", transport: "USB",
+                uid: "surround",
                 channelLabels: nil, outputChannelCount: 6, nominalSampleRate: 48_000,
                 isVirtual: false, isAggregate: false, outputStreamCount: 1,
                 outputStreams: [OutputStreamDescriptor(streamIndex: 0, startingChannel: 1, channelCount: 6)],
@@ -201,7 +201,6 @@ final class RoutingTests: XCTestCase {
             }
         }
 
-        XCTAssertTrue(route.rendered.load(ordering: .relaxed))
         XCTAssertEqual(firstOutput, [6, 0, 12, 0, 18, 0])
         XCTAssertEqual(secondOutput, [0, 5, 0, 11, 0, 17])
     }
@@ -213,7 +212,7 @@ final class RoutingTests: XCTestCase {
         let output = OutputDevice(
             id: 1, uid: "audio-interface", name: "Audio Interface", sampleRate: 48_000,
             routing: OutputDeviceDescriptor(
-                id: .init(1), uid: "audio-interface", name: "Audio Interface", transport: "USB",
+                uid: "audio-interface",
                 channelLabels: [1, 2, 1, 2], outputChannelCount: 4, nominalSampleRate: 48_000,
                 isVirtual: false, isAggregate: false, outputStreamCount: 2,
                 outputStreams: [

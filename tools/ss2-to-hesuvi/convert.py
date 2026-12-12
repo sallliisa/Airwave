@@ -542,6 +542,21 @@ def validate_output(path: Path, expected: np.ndarray, sample_rate: int) -> None:
         raise ConversionError("Decoded output samples differ from generated Float32 samples")
 
 
+def clear_peak_timestamp(path: Path) -> None:
+    # libsndfile timestamps Float32 WAVs, changing the manifest hash on every run.
+    with path.open("r+b") as wav:
+        wav.seek(12)
+        while len(header := wav.read(8)) == 8:
+            size = int.from_bytes(header[4:], "little")
+            if header[:4] == b"data":
+                return
+            if header[:4] == b"PEAK" and size >= 8:
+                wav.seek(4, os.SEEK_CUR)
+                wav.write(bytes(4))
+                return
+            wav.seek(size + size % 2, os.SEEK_CUR)
+
+
 def convert_file(
     source_path: Path,
     source_root: Path,
@@ -573,6 +588,7 @@ def convert_file(
         raise ConversionError(f"Output already exists (use --force): {output_path}")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     soundfile.write(str(output_path), output, data.sample_rate, format="WAV", subtype="FLOAT")
+    clear_peak_timestamp(output_path)
     if validate:
         validate_output(output_path, output, data.sample_rate)
     output_hash = sha256_file(output_path)

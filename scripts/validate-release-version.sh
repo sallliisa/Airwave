@@ -14,7 +14,7 @@ fail() {
 
 IFS=. read -r major minor patch <<< "$version"
 build_number=$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))
-(( build_number > 0 )) || fail "version 0.0.0 cannot be released"
+(( major >= 3 )) || fail "this project builds Airwave 3 and later"
 
 if [[ -n $latest ]]; then
   latest=${latest#v}
@@ -24,8 +24,4 @@ if [[ -n $latest ]]; then
   (( build_number > latest_build )) || fail "$version must be greater than $latest"
 fi
 
-scheme=Airwave
-if (( 10#$major >= 3 )); then
-  scheme=Airwave3
-fi
-printf 'VERSION=%s\nBUILD_NUMBER=%s\nTAG=v%s\nSCHEME=%s\n' "$version" "$build_number" "$version" "$scheme"
+printf 'VERSION=%s\nBUILD_NUMBER=%s\nTAG=v%s\n' "$version" "$build_number" "$version"

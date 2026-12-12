@@ -58,44 +58,32 @@ jobs:
       - name: Test release validation
         run: |
           scripts/test-release-version.sh
-          scripts/test-audio-safety-invariants.sh
-          scripts/verify-2.0-metadata.sh
+          scripts/check-audio-safety-invariants.sh
 
       - name: Show Xcode version
         run: xcodebuild -version
 
       - name: Resolve packages
-        env:
-          SCHEME: ${{ steps.version.outputs.SCHEME }}
-        run: xcodebuild -resolvePackageDependencies -project Airwave.xcodeproj -scheme "$SCHEME" -derivedDataPath build/ReleaseDerivedData
+        run: xcodebuild -resolvePackageDependencies -project Airwave.xcodeproj -scheme Airwave3 -derivedDataPath build/ReleaseDerivedData
 
       - name: Test
-        env:
-          SCHEME: ${{ steps.version.outputs.SCHEME }}
         run: |
-          args=(-project Airwave.xcodeproj -scheme "$SCHEME" -configuration Debug -destination 'platform=macOS' -derivedDataPath build/ReleaseDerivedData)
-          if [[ "$SCHEME" == Airwave3 ]]; then
-            TEST_RUNNER_SYSTEM_AUDIO_HOST_TEST_PROFILE="$RUNNER_TEMP/airwave-test-profiles.plist" \
-              xcodebuild "${args[@]}" -parallel-testing-enabled NO test
-          else
-            xcodebuild "${args[@]}" CODE_SIGNING_ALLOWED=NO test
-          fi
+          args=(-project Airwave.xcodeproj -scheme Airwave3 -configuration Debug -destination 'platform=macOS' -derivedDataPath build/ReleaseDerivedData)
+          TEST_RUNNER_SYSTEM_AUDIO_HOST_TEST_PROFILE="$RUNNER_TEMP/airwave-test-profiles.plist" \
+            xcodebuild "${args[@]}" -parallel-testing-enabled NO test
           xcodebuild "${args[@]}" clean
 
       - name: Analyze
-        env:
-          SCHEME: ${{ steps.version.outputs.SCHEME }}
-        run: xcodebuild -project Airwave.xcodeproj -scheme "$SCHEME" -configuration Release -destination 'platform=macOS' -derivedDataPath build/ReleaseDerivedData CODE_SIGNING_ALLOWED=NO analyze
+        run: xcodebuild -project Airwave.xcodeproj -scheme Airwave3 -configuration Release -destination 'platform=macOS' -derivedDataPath build/ReleaseDerivedData CODE_SIGNING_ALLOWED=NO analyze
 
       - name: Build universal release
         env:
-          SCHEME: ${{ steps.version.outputs.SCHEME }}
           VERSION: ${{ steps.version.outputs.VERSION }}
           BUILD_NUMBER: ${{ steps.version.outputs.BUILD_NUMBER }}
         run: |
           xcodebuild archive \
             -project Airwave.xcodeproj \
-            -scheme "$SCHEME" \
+            -scheme Airwave3 \
             -configuration Release \
             -derivedDataPath build/ReleaseDerivedData \
             -archivePath "$PWD/build/Airwave.xcarchive" \
@@ -141,9 +129,6 @@ jobs:
           done
           codesign --verify --strict --verbose=2 "$app"
           test -f "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"
-          if (( ${VERSION%%.*} < 3 )); then
-            scripts/verify-bundled-presets.sh "$app"
-          fi
 
       - name: Prepare release notes
         env:
@@ -237,17 +222,9 @@ jobs:
             exit 1
           }
 
-          cp Casks/airwave.rb "$cask"
-
-          ruby - "$cask" "$VERSION" "$sha256" <<'RUBY'
-          path, version, sha256 = ARGV
-          content = File.read(path)
-          content = content.sub(/^  version "[^"]+"$/, %(  version "#{version}"))
-          content = content.sub(/^  sha256 "[^"]+"$/, %(  sha256 "#{sha256}"))
-          abort "cask version was not found" unless content.include?(%(  version "#{version}"))
-          abort "cask checksum was not found" unless content.include?(%(  sha256 "#{sha256}"))
-          File.write(path, content)
-          RUBY
+          sed -e "s/RELEASE_VERSION/$VERSION/" -e "s/RELEASE_SHA256/$sha256/" Casks/airwave.rb > "$cask"
+          grep -Fq "version \"$VERSION\"" "$cask"
+          grep -Fq "sha256 \"$sha256\"" "$cask"
 
           git -C homebrew-airwave config user.name 'github-actions[bot]'
           git -C homebrew-airwave config user.email '41898282+github-actions[bot]@users.noreply.github.com'

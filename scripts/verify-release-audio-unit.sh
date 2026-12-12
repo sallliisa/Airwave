@@ -90,15 +90,12 @@ if [[ "$mode" != --package-only ]]; then
     "$lsregister" -f "$app"
 fi
 verify_unit AirwaveSpatialAU com.southneuhof.Airwave.Spatial Awsp Awve
-
-if (( ${version%%.*} >= 3 )); then
-    verify_unit AirwaveEqualizerAU com.southneuhof.Airwave.Equalizer EqAP Snhf
-    for preset in Neutral Room Stage; do
-        wav="${preset}SH1.0.wav"
-        cmp "$root/assets/hrtf/$wav" "$plugins/AirwaveSpatialAU.appex/Contents/Resources/$wav"
-    done
-    for file in "$root"/assets/eq/*.txt; do
-        cmp "$file" "$plugins/AirwaveEqualizerAU.appex/Contents/Resources/${file##*/}"
-    done
-fi
+verify_unit AirwaveEqualizerAU com.southneuhof.Airwave.Equalizer EqAP Snhf
+for preset in Neutral Room Stage; do
+    wav="${preset}SH1.0.wav"
+    cmp "$root/assets/hrtf/$wav" "$plugins/AirwaveSpatialAU.appex/Contents/Resources/$wav"
+done
+for file in "$root"/assets/eq/*.txt; do
+    cmp "$file" "$plugins/AirwaveEqualizerAU.appex/Contents/Resources/${file##*/}"
+done
 echo "release audio units verified for Airwave $version"

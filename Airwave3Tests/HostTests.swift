@@ -27,14 +27,6 @@ extension XCTestCase {
 }
 
 final class SystemAudioHostTests: XCTestCase {
-    private static let airwaveID = ComponentID(AudioComponentDescription(
-        componentType: kAudioUnitType_Effect,
-        componentSubType: 0x41777370,
-        componentManufacturer: 0x41777665,
-        componentFlags: 0,
-        componentFlagsMask: 0
-    ))
-
     func testOnlyExplicitHardwareTestsCanCaptureSystemAudio() {
         XCTAssertTrue(AudioCapturePolicy.current.isTestHost)
         XCTAssertTrue(AudioCapturePolicy(environment: [:]).allowsProcessTaps)
@@ -51,7 +43,7 @@ final class SystemAudioHostTests: XCTestCase {
     func testProfilesKeepOrderedDuplicateInstancesAndSeparateDevices() throws {
         let store = try scratchProfiles()
 
-        let airwave = EffectComponent(id: Self.airwaveID, name: "Spatial", manufacturer: "Airwave")
+        let airwave = EffectComponent(id: .airwaveSpatial, name: "Spatial", manufacturer: "Airwave")
         var first = EffectSlot(airwave)
         first.state = Data([7, 12])
         var second = EffectSlot(airwave)
@@ -71,7 +63,7 @@ final class SystemAudioHostTests: XCTestCase {
 
     func testLegacyProfilesKeepTheirOrderAndPluginState() throws {
         let location = try scratchDirectory().appending(path: "legacy.plist")
-        let airwave = EffectComponent(id: Self.airwaveID, name: "Spatial", manufacturer: "Airwave")
+        let airwave = EffectComponent(id: .airwaveSpatial, name: "Spatial", manufacturer: "Airwave")
         var first = EffectSlot(airwave)
         first.state = Data([1, 3, 5])
         var second = EffectSlot(airwave)
@@ -222,8 +214,8 @@ final class SystemAudioHostTests: XCTestCase {
     @MainActor
     func testAirwaveSpatialRendersAndCanBeInstantiatedTwice() async throws {
         let component = try XCTUnwrap(
-            EffectCatalog.discover().first { $0.id == Self.airwaveID },
-            "Install Airwave 2.2.0 or later and open it once to register Airwave Spatial."
+            EffectCatalog.discover().first { $0.id == .airwaveSpatial },
+            "Open Airwave once to register the bundled Spatial Audio Unit."
         )
         let first = try await LiveEffect.load(EffectSlot(component), sampleRate: 48_000, maximumFrames: 4_096)
         let second = try await LiveEffect.load(EffectSlot(component), sampleRate: 48_000, maximumFrames: 4_096)
@@ -270,7 +262,7 @@ final class SystemAudioHostTests: XCTestCase {
         ))
         let components = EffectCatalog.discover()
         let apple = try XCTUnwrap(components.first { $0.id == lowpass })
-        let airwave = try XCTUnwrap(components.first { $0.id == Self.airwaveID })
+        let airwave = try XCTUnwrap(components.first { $0.id == .airwaveSpatial })
         let filter = try await LiveEffect.load(EffectSlot(apple), sampleRate: 48_000, maximumFrames: 4_096)
         let spatial = try await LiveEffect.load(EffectSlot(airwave), sampleRate: 48_000, maximumFrames: 4_096)
         let chain = RenderChain()
@@ -504,7 +496,7 @@ final class SystemAudioHostTests: XCTestCase {
             environment["SYSTEM_AUDIO_HOST_LIVE"] == "1",
             "Set TEST_RUNNER_SYSTEM_AUDIO_HOST_LIVE=1 for the live output test.")
         let output = try SystemAudioRoute.currentOutput()
-        let component = try XCTUnwrap(EffectCatalog.discover().first { $0.id == Self.airwaveID })
+        let component = try XCTUnwrap(EffectCatalog.discover().first { $0.id == .airwaveSpatial })
         let effect = try await LiveEffect.load(
             EffectSlot(component), sampleRate: output.sampleRate, maximumFrames: SystemAudioRoute.maximumFrames
         )
@@ -556,7 +548,7 @@ final class SystemAudioHostTests: XCTestCase {
         let second = try play(secondFile)
         defer { stop(second) }
 
-        let component = try XCTUnwrap(EffectCatalog.discover().first { $0.id == Self.airwaveID })
+        let component = try XCTUnwrap(EffectCatalog.discover().first { $0.id == .airwaveSpatial })
         let effect = try await LiveEffect.load(
             EffectSlot(component), sampleRate: output.sampleRate, maximumFrames: SystemAudioRoute.maximumFrames
         )

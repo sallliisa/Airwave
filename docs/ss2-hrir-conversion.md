@@ -135,11 +135,10 @@ relative level preservation,
 integer/fractional delays, malformed SOFA data, NaNs, overwrite protection, and
 manifest determinism.
 
-`scripts/validate-ss2-presets.sh` requires 44 WAVs and 44 manifests, reruns the
-Python suite, then runs `SS2PresetValidationTests`. That opt-in Swift test loads
-every file through Airwave's `WAVLoader`, confirms 14-channel Float32 metadata,
-applies `HRIRChannelMap.hesuvi14Channel`, constructs the stereo convolution
-engines, and processes an impulse with finite output.
+`scripts/validate-ss2-presets.sh` runs the converter tests and requires 44
+14-channel Float32 WAVs with matching manifests. It runs the Spatial Audio
+Unit offline and compares each ear’s output with the expected impulse response
+for both stereo inputs.
 
 [ss2]: https://facebookresearch.github.io/SS2_HRTF/
 [sofa]: https://www.sofaconventions.org/mediawiki/index.php/SOFA_specifications

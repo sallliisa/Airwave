@@ -15,16 +15,15 @@ expect_failure() {
   fi
 }
 
-expect_success 1.2.0 v1.1.1
-expect_success 2.0.0 v1.999.999
-test "$("$validator" 2.2.1 v2.2.0 | sed -n 's/^SCHEME=//p')" = Airwave
-test "$("$validator" 3.0.0 v2.2.0 | sed -n 's/^SCHEME=//p')" = Airwave3
-expect_failure 1.1.1 v1.1.1
-expect_failure 1.1.0 v1.1.1
-expect_failure v1.2.0 v1.1.1
-expect_failure 1.2 v1.1.1
-expect_failure 1.02.0 v1.1.1
-expect_failure 1.1000.0 v1.1.1
-expect_failure 0.0.0 ""
+expect_success 3.0.0 v2.999.999
+expect_success 3.1.0 v3.0.999
+test "$("$validator" 3.10.2 "" | grep '^BUILD_NUMBER=')" = BUILD_NUMBER=3010002
+expect_failure 2.2.1 v2.2.0
+expect_failure 3.1.1 v3.1.1
+expect_failure 3.1.0 v3.1.1
+expect_failure v3.2.0 v3.1.1
+expect_failure 3.2 v3.1.1
+expect_failure 3.02.0 v3.1.1
+expect_failure 3.1000.0 v3.1.1
 
 echo "release version validation tests passed"

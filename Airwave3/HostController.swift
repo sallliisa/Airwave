@@ -287,7 +287,7 @@ final class HostController: NSObject, ObservableObject, NSWindowDelegate {
             guard let output = connectedDevice(uid)?.routing else {
                 throw SystemAudioRouteError.unsupportedOutput("Connect this output to configure its channels.")
             }
-            if case .unsupported(let reason) = OutputRoutingResolver.resolve(output: output, channels: channels) {
+            if case .unsupported(let reason) = OutputRoutingResolver.resolve(output: output, destination: channels) {
                 throw SystemAudioRouteError.unsupportedOutput(reason)
             }
         }
