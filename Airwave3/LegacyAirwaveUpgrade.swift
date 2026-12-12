@@ -85,12 +85,11 @@ struct LegacyAirwaveUpgrade {
             var profiles = try store.load()
             let missing = legacy.profiles.filter { profiles[$0.deviceUID] == nil }
             for profile in missing {
-                let presets = [(ComponentID.airwaveSpatial, "Spatial", profile.hrirPresetID),
-                               (.airwaveEqualizer, "Equalizer", profile.equalizerPresetID)]
-                let slots = presets.compactMap { component, name, id -> EffectSlot? in
+                let presets = [(EffectComponent.spatial, profile.hrirPresetID), (.equalizer, profile.equalizerPresetID)]
+                let slots = presets.compactMap { effect, id -> EffectSlot? in
                     guard let id else { return nil }
-                    var slot = EffectSlot(.init(id: component, name: name, manufacturer: "Airwave"))
-                    slot.state = entries.first { $0.component == component && $0.id == id }?.state
+                    var slot = EffectSlot(effect)
+                    slot.state = entries.first { $0.component == effect.id && $0.id == id }?.state
                     if slot.state == nil {
                         slot.isBypassed = true
                         slot.migrationIssue = "The Airwave 2 preset is unavailable. Choose a preset to restore this effect."

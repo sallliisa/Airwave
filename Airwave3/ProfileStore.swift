@@ -22,6 +22,8 @@ extension ComponentID {
 struct EffectComponent: Identifiable, Equatable {
     let id: ComponentID
     let name, manufacturer: String
+    static let spatial = Self(id: .airwaveSpatial, name: "Spatial", manufacturer: "Airwave")
+    static let equalizer = Self(id: .airwaveEqualizer, name: "Equalizer", manufacturer: "Airwave")
 }
 
 struct EffectSlot: Identifiable, Codable, Equatable {
@@ -58,8 +60,7 @@ struct DeviceProfile: Codable, Equatable {
 }
 
 struct ProfileStore {
-    private let url: URL
-    init(url: URL = URL.applicationSupportDirectory.appending(path: "Airwave/Effect Chains.plist")) { self.url = url }
+    private(set) var url = URL.applicationSupportDirectory.appending(path: "Airwave/Effect Chains.plist")
     func load() throws -> [String: DeviceProfile] {
         guard let data = try PlistFile.read(url) else { return [:] }
         let decoder = PropertyListDecoder()

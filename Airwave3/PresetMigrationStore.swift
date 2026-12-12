@@ -13,7 +13,9 @@ struct PresetMigrationStore {
 
     private struct Document: Codable {
         var entries: [Entry] = [], deleted: Set<Key> = []
-        init() {}
+        init(at url: URL) throws {
+            if let data = try PlistFile.read(url) { self = try PropertyListDecoder().decode(Self.self, from: data) }
+        }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             entries = try values.decode([DecodableEntry<Entry>].self, forKey: .entries).compactMap(\.value)
@@ -37,7 +39,7 @@ struct PresetMigrationStore {
 
     var url = URL.applicationSupportDirectory.appending(path: "Airwave/Effect Presets.plist")
     func load(for component: ComponentID) throws -> [Entry] {
-        try read().entries.filter { $0.component == component }.sorted { lhs, rhs in
+        try Document(at: url).entries.filter { $0.component == component }.sorted { lhs, rhs in
             let order = lhs.name.localizedStandardCompare(rhs.name)
             return order == .orderedSame ? lhs.id.uuidString < rhs.id.uuidString : order == .orderedAscending
         }
@@ -45,7 +47,7 @@ struct PresetMigrationStore {
 
     func mergeLegacy(_ entries: [Entry]) throws {
         guard !entries.isEmpty else { return }
-        var document = try read()
+        var document = try Document(at: url)
         var known = document.deleted.union(document.entries.map(\.key))
         let additions = entries.filter { known.insert($0.key).inserted }
         guard !additions.isEmpty else { return }
@@ -76,11 +78,6 @@ struct PresetMigrationStore {
                   let state = try? PlistFile.encode(EqualizerAUState.document(preset: selection, context: nil)) else { return nil }
             return Entry(id: preset.id, component: .airwaveEqualizer, name: name, state: state)
         }
-    }
-
-    private func read() throws -> Document {
-        guard let data = try PlistFile.read(url) else { return Document() }
-        return try PropertyListDecoder().decode(Document.self, from: data)
     }
 
     private static func legacyManifest<Value: Decodable>(_ name: String, in folder: URL) -> Value? {

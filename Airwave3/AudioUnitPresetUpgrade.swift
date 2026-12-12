@@ -6,18 +6,16 @@ import Foundation
                         instantiate: EffectCatalog.Instantiate) async throws {
         let allCompletedKey = "Airwave.UpgradeTo3.AudioUnitPresetsCompleted"
         guard !defaults.bool(forKey: allCompletedKey) else { return }
-        let effects = [(ComponentID.airwaveSpatial, "Spatial"), (.airwaveEqualizer, "Equalizer")]
-        try await importAll(effects) { component, effectName in
-            let effectKey = "Airwave.UpgradeTo3.AudioUnitPresets.\(effectName)"
+        try await importAll([EffectComponent.spatial, .equalizer]) { effect in
+            let effectKey = "Airwave.UpgradeTo3.AudioUnitPresets.\(effect.name)"
             guard !defaults.bool(forKey: effectKey) else { return }
-            let entries = try store.load(for: component)
             let importedKey = effectKey + ".ImportedIDs"
             var imported = Set(defaults.stringArray(forKey: importedKey) ?? [])
-            let pending = entries.filter { !imported.contains($0.id.uuidString) }
+            let pending = try store.load(for: effect.id).filter { !imported.contains($0.id.uuidString) }
             if !pending.isEmpty {
-                let unit = try await instantiate(component)
+                let unit = try await instantiate(effect.id)
                 guard unit.supportsUserPresets else {
-                    throw PresetImportError(errorDescription: "The \(effectName) Audio Unit isn't ready to import saved presets.")
+                    throw PresetImportError(errorDescription: "The \(effect.name) Audio Unit isn't ready to import saved presets.")
                 }
                 try await importAll(pending) { entry in
                     try Task.checkCancellation()
