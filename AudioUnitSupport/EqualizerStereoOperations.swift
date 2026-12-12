@@ -39,22 +39,17 @@ nonisolated struct EqualizerCopyAssignment: Equatable {
         guard terms.count <= 64 else { throw invalid }
         for term in terms {
             guard !term.isEmpty else { throw invalid }
-            let factor: Float, channel: Substring
+            var channel = term, factor: Float = 1
             if let star = term.firstIndex(of: "*") {
                 channel = term[term.index(after: star)...]
                 let scale = term[..<star], decibels = scale.lowercased().hasSuffix("db")
-                guard !channel.isEmpty, let value = Double(decibels ? scale.dropLast(2) : scale), value.isFinite else {
-                    throw invalid
-                }
+                guard !channel.isEmpty, let value = Double(decibels ? scale.dropLast(2) : scale), value.isFinite else { throw invalid }
                 factor = Float(decibels ? pow(10, value / 20) : value)
                 guard factor.isFinite else { throw invalid }
             } else if term == "0" || term.contains(".") {
                 guard let value = Float(term), value.isFinite else { throw invalid }
                 constant += Double(value)
                 continue
-            } else {
-                channel = term
-                factor = 1
             }
             if try EqualizerStereoChannels(channel) == .left { leftFactor += Double(factor) }
             else { rightFactor += Double(factor) }
@@ -68,37 +63,32 @@ nonisolated struct EqualizerCopyAssignment: Equatable {
 }
 
 private extension EqualizerProblem {
-    static let invalidCopy = Self("Copy requires assignments such as L=L+0.5*R or R=0.0.")
     static let invalidDelay = Self("Delay requires a nonnegative number followed by ms or samples.")
+    static let invalidCopy = Self("Copy requires assignments such as L=L+0.5*R or R=0.0.")
 }
 
 extension EqualizerDirective {
     static func stereo(_ command: String, _ parameters: String, line: Int) throws -> Self? {
         switch command {
         case "channel":
-            let channels = parameters.split(whereSeparator: \.isWhitespace)
-            try requireEQ(!channels.isEmpty, "Channel requires a stereo channel or all.")
-            let selection = try channels.reduce(into: EqualizerStereoChannels()) { selected, channel in
-                selected.insert(channel.lowercased() == "all" ? .both : try EqualizerStereoChannels(channel))
+            var selection = EqualizerStereoChannels()
+            for channel in parameters.split(whereSeparator: \.isWhitespace) {
+                selection.insert(channel.lowercased() == "all" ? .both : try EqualizerStereoChannels(channel))
             }
+            try requireEQ(!selection.isEmpty, "Channel requires a stereo channel or all.")
             return .channel(selection)
         case "copy":
-            let maximumCopyAssignments = 64
-            let assignments = parameters.split(maxSplits: maximumCopyAssignments, whereSeparator: \.isWhitespace)
-            guard !assignments.isEmpty, assignments.count <= maximumCopyAssignments else { throw EqualizerProblem.invalidCopy }
+            let assignments = parameters.split(maxSplits: 64, whereSeparator: \.isWhitespace)
+            guard (1...64).contains(assignments.count) else { throw EqualizerProblem.invalidCopy }
             return .copy(try assignments.map(EqualizerCopyAssignment.init))
-        case "delay": return .delay(try parseDelay(parameters), line: line)
+        case "delay":
+            guard let match = parameters.lowercased().wholeMatch(of: #/(\S+?)\s*(ms|samples)/#),
+                  let delay = Double(match.1.replacingOccurrences(of: ",", with: ".")), delay.isFinite, delay >= 0 else {
+                throw EqualizerProblem.invalidDelay
+            }
+            return .delay(match.2 == "ms" ? .milliseconds(delay) : .samples(delay), line: line)
         default: return nil
         }
-    }
-
-    private static func parseDelay(_ parameters: String) throws -> EqualizerDelay {
-        let value = parameters.trimmingCharacters(in: .whitespaces).lowercased()
-        guard let unit = ["ms", "samples"].first(where: { value.hasSuffix($0) }) else { throw EqualizerProblem.invalidDelay }
-        let number = value.dropLast(unit.count).trimmingCharacters(in: .whitespaces)
-            .replacingOccurrences(of: ",", with: ".")
-        guard let delay = Double(number), delay.isFinite, delay >= 0 else { throw EqualizerProblem.invalidDelay }
-        return unit == "ms" ? .milliseconds(delay) : .samples(delay)
     }
 }
 

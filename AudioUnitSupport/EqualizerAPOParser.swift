@@ -26,9 +26,6 @@ nonisolated func requireEQ(_ valid: Bool, _ message: @autoclosure () -> String) 
 extension EqualizerAPOParser {
     static let maximumDataSize = 1_048_576, maximumFilterCount = 64
     static let maximumGraphicCurveCount = 4, maximumGraphicPointCount = 1_024
-    private static let filterPattern = try! NSRegularExpression(
-        pattern: #"^([a-z]+)(?:\s+(\S+?)\s*dB)?\s+Fc\s*((?:\S|\u00A0)+?)\s*H\s*z(?:\s+Gain\s*(\S+?)\s*dB)?(?:\s+(?:(Q)|(BW\s+Oct))\s*(\S+))?(?:\s+T60\s+target\s+(\S+)\s*ms)?$"#,
-        options: .caseInsensitive)
     static func parse(data: Data, filename: String, allowDeferred: Bool = true) throws -> EqualizerDefinition {
         try checkSize(data.count, filename: filename)
         guard let source = String(data: data, encoding: .utf8) else { throw failure(filename, "file is not valid UTF-8") }
@@ -39,78 +36,58 @@ extension EqualizerAPOParser {
         guard bytes <= maximumDataSize else { throw failure(filename, "file exceeds the 1 MiB limit") }
     }
 
-    private static func failure(_ filename: String, _ reason: String) -> EqualizerParseError {
+    static func failure(_ filename: String, _ reason: String) -> EqualizerParseError {
         EqualizerParseError(filename: filename, issues: [.init(lineNumber: nil, reason: reason)])
     }
 
-    func decode(_ lines: [Line], requireEffective: Bool) throws -> EqualizerDefinition {
+    struct Decoder {
         var filters = 0, iirOrder = 0, curves = 0, stereoCommands = 0
-        var directives: [EqualizerDirective] = [], issues: [EqualizerParseIssue] = []
-        func parseLine(_ command: CommandLine, at number: Int) throws -> EqualizerDirective? {
-            let key = command.key
+        var directives: [EqualizerDirective] = []
+        mutating func append(_ command: Line) throws {
+            let key = command.key, number = command.number
             if key == "preamp", let match = command.parameters?.wholeMatch(of: #/(?i)(\S+)\s+dB/#) {
-                guard let gain = Self.filterNumber(String(match.1)) else { throw EqualizerProblem("Preamp must be a finite number") }
-                return .preamp(gain)
-            }
-            if key.hasPrefix("graphiceq") {
+                guard let gain = filterNumber(match.1) else { throw EqualizerProblem("Preamp must be a finite number") }
+                directives.append(.preamp(gain))
+            } else if key.hasPrefix("graphiceq") {
                 curves += 1
-                try requireEQ(curves <= Self.maximumGraphicCurveCount,
-                              "more than \(Self.maximumGraphicCurveCount) GraphicEQ declarations are not allowed")
+                try requireEQ(curves <= maximumGraphicCurveCount,
+                              "more than \(maximumGraphicCurveCount) GraphicEQ declarations are not allowed")
                 guard key == "graphiceq", let argument = command.parameters else {
                     throw EqualizerProblem("malformed GraphicEQ directive")
                 }
-                return try .graphic(.init(sourceLine: number, points: Self.parseGraphicPoints(argument)))
-            }
-            if key.hasPrefix("filter") {
+                directives.append(try .graphic(.init(sourceLine: number, points: parseGraphicPoints(argument))))
+            } else if key.hasPrefix("filter") {
                 filters += 1
-                try requireEQ(filters <= Self.maximumFilterCount, "more than 64 filter declarations are not allowed")
+                try requireEQ(filters <= maximumFilterCount, "more than 64 filter declarations are not allowed")
                 guard key.wholeMatch(of: #/filter(?:\s+[0-9]+)?/#) != nil,
                       let match = command.parameters?.wholeMatch(of: #/(?i)(ON|OFF)(?:\s+(.*))?/#) else {
                     throw EqualizerProblem("malformed Filter directive")
                 }
-                guard match.1.lowercased() == "on" else { return nil }
+                guard match.1.lowercased() == "on" else { return }
                 let argument = String(match.2 ?? "")
-                if argument.lowercased() == "none" { return nil }
+                if argument.lowercased() == "none" { return }
                 if argument.prefix(while: { !$0.isWhitespace }).lowercased() == "iir" {
                     let filter = try EqualizerCustomIIR(argument)
                     iirOrder += filter.feedback.count
                     try requireEQ(iirOrder <= EqualizerCustomIIR.maximumCombinedOrder,
                                   "combined custom IIR order exceeds \(EqualizerCustomIIR.maximumCombinedOrder)")
-                    return .iir(filter)
+                    directives.append(.iir(filter))
+                } else {
+                    directives.append(try .parametric(parseFilter(argument, lineNumber: number)))
                 }
-                return try .parametric(Self.parseFilter(argument, lineNumber: number))
-            }
-            if let argument = command.parameters {
-                if key == "convolution" {
-                    guard let asset = assets[number] else {
-                        throw EqualizerProblem("import the config folder with its WAV impulse responses")
-                    }
-                    return .convolution(asset)
+            } else if key == "convolution", command.parameters != nil {
+                guard case .impulse(let asset) = command.attachment else {
+                    throw EqualizerProblem("import the config folder with its WAV impulse responses")
                 }
-                if let stereo = try EqualizerDirective.stereo(key, argument, line: number) {
-                    stereoCommands += 1
-                    try requireEQ(stereoCommands <= 64, "more than 64 stereo commands are not allowed")
-                    return stereo
-                }
-            }
-            throw EqualizerProblem(key.hasPrefix("preamp") ? "malformed Preamp directive" : "unsupported directive")
-        }
-        for item in lines {
-            switch item {
-            case .scope(_, let entering): directives.append(entering ? .enterInclude : .leaveInclude)
-            case .command(let number, let line):
-                do {
-                    if let directive = try parseLine(line, at: number) { directives.append(directive) }
-                } catch { issues.append(issue(number, error.localizedDescription)) }
+                directives.append(.convolution(asset))
+            } else if let argument = command.parameters, let stereo = try EqualizerDirective.stereo(key, argument, line: number) {
+                stereoCommands += 1
+                try requireEQ(stereoCommands <= 64, "more than 64 stereo commands are not allowed")
+                directives.append(stereo)
+            } else {
+                throw EqualizerProblem(key.hasPrefix("preamp") ? "malformed Preamp directive" : "unsupported directive")
             }
         }
-        if requireEffective && issues.isEmpty && !directives.contains(where: \.isEffective) {
-            issues.append(.init(lineNumber: nil,
-                reason: "effective configuration must contain a non-zero preamp, an enabled filter, a GraphicEQ curve, Copy, or Delay"
-            ))
-        }
-        guard issues.isEmpty else { throw EqualizerParseError(filename: filename, issues: issues) }
-        return EqualizerDefinition(directives: directives, sourceLocations: locations)
     }
 
     private static let filterTypes: [String: EqualizerFilterType] = [
@@ -119,39 +96,47 @@ extension EqualizerAPOParser {
         "BP": .bandPass, "NO": .notch, "AP": .allPass,
         "LS": .lowShelf, "LSC": .lowShelf, "HS": .highShelf, "HSC": .highShelf
     ]
+    private static let filterPattern = try! NSRegularExpression(pattern: #"""
+        ^(?<type>[a-z]+)(?:\s+(?<slope>\S+?)\s*dB)?
+        \s+Fc\s*(?<frequency>(?:\S|\u00A0)+?)\s*H\s*z
+        (?:\s+Gain\s*(?<gain>\S+?)\s*dB)?
+        (?:\s+(?<unit>Q|BW\s+Oct)\s*(?<width>\S+))?
+        (?:\s+T60\s+target\s+(?<target>\S+)\s*ms)?$
+        """#, options: [.caseInsensitive, .allowCommentsAndWhitespace])
     private static func parseFilter(_ argument: String, lineNumber: Int) throws -> EqualizerFilter {
         let source = argument as NSString, range = NSRange(location: 0, length: source.length)
         guard let match = filterPattern.firstMatch(in: argument, range: range), match.range == range else {
             throw EqualizerProblem("malformed Filter parameters")
         }
-        let fields = (1..<match.numberOfRanges).map { index in
-            let group = match.range(at: index)
+        func field(_ name: String) -> String {
+            let group = match.range(withName: name)
             return group.location == NSNotFound ? "" : source.substring(with: group)
         }
-        let spelling = fields[0].uppercased()
-        guard let type = filterTypes[spelling] else { throw EqualizerProblem("unsupported filter type \(fields[0])") }
-        let frequency = fields[2].replacingOccurrences(of: "\u{00A0}", with: "")
+        let name = field("type"), spelling = name.uppercased()
+        guard let type = filterTypes[spelling] else { throw EqualizerProblem("unsupported filter type \(name)") }
+        let frequency = field("frequency").replacingOccurrences(of: "\u{00A0}", with: "")
         guard let frequencyHz = filterNumber(frequency), frequencyHz > 0 else {
             throw EqualizerProblem("filter frequency must be finite and positive")
         }
         let isShelf = type == .lowShelf || type == .highShelf, requiresGain = isShelf || type == .peaking
-        guard let gainDB = fields[3].isEmpty && !requiresGain ? 0 : filterNumber(fields[3]) else {
+        let gain = field("gain"), target = field("target"), slope = field("slope"), width = field("width")
+        guard let gainDB = gain.isEmpty && !requiresGain ? 0 : filterNumber(gain) else {
             throw EqualizerProblem("filter requires a finite gain")
         }
-        try requireEQ(fields[7].isEmpty || (spelling == "MODAL" && filterNumber(fields[7]) != nil),
+        try requireEQ(target.isEmpty || (spelling == "MODAL" && filterNumber(target) != nil),
                       "malformed Filter parameters")
         let frequencyReference: EqualizerShelfFrequency = isShelf && !spelling.hasSuffix("C") ? .corner : .center
         let shape: EqualizerFilterShape
-        if !fields[1].isEmpty {
-            guard isShelf, fields[6].isEmpty, let slope = filterNumber(fields[1]), slope > 0 else {
+        if !slope.isEmpty {
+            guard isShelf, width.isEmpty, let slope = filterNumber(slope), slope > 0 else {
                 throw EqualizerProblem("shelf slope must be positive and used by itself on a shelf filter")
             }
             shape = .shelfSlope(normalized: slope / 12, frequency: frequencyReference)
-        } else if !fields[4].isEmpty {
-            guard let q = filterNumber(fields[6]), q > 0 else { throw EqualizerProblem("filter Q must be finite and positive") }
+        } else if field("unit").uppercased() == "Q" {
+            guard let q = filterNumber(width), q > 0 else { throw EqualizerProblem("filter Q must be finite and positive") }
             shape = .q(q, frequency: frequencyReference)
-        } else if !fields[5].isEmpty {
-            guard !isShelf, let bandwidth = filterNumber(fields[6]), bandwidth > 0 else {
+        } else if !width.isEmpty {
+            guard !isShelf, let bandwidth = filterNumber(width), bandwidth > 0 else {
                 throw EqualizerProblem("filter octave bandwidth must be positive and used on a non-shelf filter")
             }
             shape = .bandwidthOctaves(bandwidth)
@@ -168,7 +153,7 @@ extension EqualizerAPOParser {
         return EqualizerFilter(sourceLine: lineNumber, type: type,
                                frequencyHz: frequencyHz, gainDB: gainDB, shape: shape)
     }
-    private static func filterNumber(_ value: String) -> Double? { finiteDouble(value.replacingOccurrences(of: ",", with: ".")) }
+    private static func filterNumber(_ value: some StringProtocol) -> Double? { finiteDouble(value.replacingOccurrences(of: ",", with: ".")) }
     private static func parseGraphicPoints(_ argument: String) throws -> [EqualizerGraphicPoint] {
         let normalized = argument.contains(".") ? argument : argument.replacingOccurrences(of: ",", with: ".")
         let value = normalized.last == ";" ? normalized.dropLast() : normalized[...]
@@ -176,8 +161,8 @@ extension EqualizerAPOParser {
         try requireEQ(pairs.count <= maximumGraphicPointCount,
                       "more than \(maximumGraphicPointCount) GraphicEQ points are not allowed")
         try requireEQ(!value.isEmpty, "GraphicEQ needs at least one frequency and gain pair")
-        var points: [EqualizerGraphicPoint] = [], frequencies: Set<Double> = []
-        for pair in pairs {
+        var frequencies = Set<Double>()
+        return try pairs.map { pair -> EqualizerGraphicPoint in
             let fields = pair.split(maxSplits: 2, whereSeparator: \.isWhitespace)
             guard fields.count == 2, let frequencyHz = finiteDouble(fields[0]), frequencyHz >= 0,
                   let gainDB = finiteDouble(fields[1]) else {
@@ -186,9 +171,8 @@ extension EqualizerAPOParser {
             guard frequencies.insert(frequencyHz).inserted else {
                 throw EqualizerProblem("duplicate GraphicEQ frequency \(frequencyHz) Hz")
             }
-            points.append(.init(frequencyHz: frequencyHz, gainDB: gainDB))
-        }
-        return points.sorted { $0.frequencyHz < $1.frequencyHz }
+            return .init(frequencyHz: frequencyHz, gainDB: gainDB)
+        }.sorted { $0.frequencyHz < $1.frequencyHz }
     }
 
     private static func finiteDouble(_ value: some StringProtocol) -> Double? {

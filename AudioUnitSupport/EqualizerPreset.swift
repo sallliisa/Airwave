@@ -26,6 +26,11 @@ nonisolated struct EqualizerGraphicCurve: Equatable {
     let sourceLine: Int, points: [EqualizerGraphicPoint]
 }
 
+nonisolated struct EqualizerConvolutionAsset: Equatable {
+    let sourceLine: Int, filename: String
+    let sampleRate: Double, channels: [[Float]]
+}
+
 nonisolated enum EqualizerDirective: Equatable {
     case preamp(Double)
     case parametric(EqualizerFilter)

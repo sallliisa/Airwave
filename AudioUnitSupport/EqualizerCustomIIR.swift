@@ -15,14 +15,12 @@ nonisolated struct EqualizerCustomIIR: Equatable {
             guard let value = Double($0), value.isFinite else { throw invalid }
             return value
         }
-        guard coefficients[order + 1] != 0 else { throw invalid }
         let a0 = coefficients[order + 1]
-        let b = coefficients.prefix(order + 1).map { $0 / a0 }
-        let a = coefficients.dropFirst(order + 2).map { $0 / a0 }
-        guard b.allSatisfy({ Float($0).isFinite }), a.allSatisfy(\.isFinite),
-              Self.isStable(a) else { throw EqualizerProblem("IIR coefficients must produce a finite, stable filter.") }
-        feedforward = b
-        feedback = a
+        guard a0 != 0 else { throw invalid }
+        feedforward = coefficients.prefix(order + 1).map { $0 / a0 }
+        feedback = coefficients.dropFirst(order + 2).map { $0 / a0 }
+        guard feedforward.allSatisfy({ Float($0).isFinite }), feedback.allSatisfy(\.isFinite),
+              Self.isStable(feedback) else { throw EqualizerProblem("IIR coefficients must produce a finite, stable filter.") }
     }
 
     private static func isStable(_ denominator: [Double]) -> Bool {

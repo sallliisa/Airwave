@@ -43,10 +43,9 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
         }
         func resolve(sampleRate: Double, context: EqualizerAUState.OutputContext?) throws -> EqualizerDefinition {
             guard let program = definition.program else { return definition }
-            let resolved = try program.resolve(context: EqualizerConfigContext(sampleRate: sampleRate,
+            return try program.parse(context: EqualizerConfigContext(sampleRate: sampleRate,
                 inputChannelCount: context?.inputChannelCount ?? 2, deviceName: context?.deviceName ?? "",
                 deviceUID: context?.deviceUID ?? ""))
-            return EqualizerDefinition(directives: resolved.directives, sourceLocations: definition.sourceLocations)
         }
     }
 
