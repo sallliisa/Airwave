@@ -779,14 +779,13 @@ private struct EffectBypassIcon: View {
 struct EffectChain: View {
     @ObservedObject var host: HostController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dragging: UUID?
+    @State private var drag: (id: UUID, monitor: Any?)?
     @State private var liftedID: UUID?
     @State private var startY: CGFloat = 0
     @State private var pointer = CGPoint.zero
     @State private var viewport = CGRect.zero
     @State private var scrollY: CGFloat = 0
     @State private var position = ScrollPosition()
-    @State private var monitor: Any?
     private let height: CGFloat = 52
     private var slots: [EffectSlot] { host.editingSlots }
     private var offset: CGFloat { pointer.y + scrollY - startY }
@@ -794,12 +793,12 @@ struct EffectChain: View {
     private var chainHeight: CGFloat { CGFloat(slots.count) * height }
     private var limit: CGFloat { max(0, chainHeight - viewport.height) }
     private var move: (source: Int, target: Int)? {
-        guard let dragging, let source = slots.firstIndex(where: { $0.id == dragging }) else { return nil }
+        guard let drag, let source = slots.firstIndex(where: { $0.id == drag.id }) else { return nil }
         return (source, min(slots.count - 1, max(0, source + Int((offset / height).rounded()))))
     }
 
     private var scrollStep: CGFloat {
-        guard dragging != nil, viewport.contains(pointer) else { return 0 }
+        guard drag != nil, viewport.contains(pointer) else { return 0 }
         if pointer.y < viewport.minY + 28, scrollY > 0 { return -6 }
         if pointer.y > viewport.maxY - 28, scrollY < limit { return 6 }
         return 0
@@ -810,7 +809,7 @@ struct EffectChain: View {
         ScrollView {
             VStack(spacing: 0) {
                 ForEach(Array(slots.enumerated()), id: \.element.id) { index, slot in
-                    let lifted = dragging == slot.id && !reduceMotion
+                    let lifted = drag?.id == slot.id && !reduceMotion
                     card(slot, index, issues[slot.id]).frame(height: height)
                         .background(lifted ? Color(white: 0.2) : .clear, in: .rect(cornerRadius: 8))
                         .overlay(alignment: .bottom) {
@@ -840,8 +839,8 @@ struct EffectChain: View {
                 try? await Task.sleep(for: .milliseconds(16))
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in cancel() }
-        .onDisappear(perform: cancel).accessibilityIdentifier("effect-chain")
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in endDrag() }
+        .onDisappear { endDrag() }.accessibilityIdentifier("effect-chain")
     }
 
     private func displacement(_ index: Int, _ preview: (Int, Int)?) -> CGFloat {
@@ -865,11 +864,11 @@ struct EffectChain: View {
                 .frame(maxWidth: .infinity, minHeight: height, alignment: .leading).contentShape(.rect)
             }
             .buttonStyle(.plain).modifier(FocusRing(radius: 8))
-            .modifier(HoverFill(opacity: dragging == nil ? 0.044 : 0)).controlTitle("Open \(slot.name) controls")
+            .modifier(HoverFill(opacity: drag == nil ? 0.044 : 0)).controlTitle("Open \(slot.name) controls")
             .accessibilityValue(slot.isBypassed ? "Bypassed" : "Enabled").accessibilityIdentifier("open-editor")
             .overlay {
                 CardPointer(click: { host.openEditingEditor(slot.id) },
-                            start: { start(slot.id, $0) }, move: { pointer = $0 }, end: finish)
+                            start: { start(slot.id, $0) }, move: { pointer = $0 }, end: endDrag)
                     .accessibilityHidden(true)
             }
             HStack(spacing: 2) {
@@ -897,34 +896,28 @@ struct EffectChain: View {
 
     private func start(_ id: UUID, _ y: CGFloat) {
         guard slots.count > 1 else { return }
-        dragging = id
         liftedID = reduceMotion ? nil : id
         startY = y + scrollY
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.keyCode == 53 else { return event }
-            cancel()
+            endDrag()
             return nil
         }
+        drag = (id, monitor)
     }
 
-    private func cancel() { endDrag(nil) }
-
-    private func finish(_ point: CGPoint) {
-        pointer = point
-        endDrag(viewport.contains(point) ? move : nil)
-    }
-
-    private func endDrag(_ destination: (Int, Int)?) {
-        guard let id = dragging else { return }
+    private func endDrag(at point: CGPoint? = nil) {
+        guard let (id, monitor) = drag else { return }
         if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
+        if let point { pointer = point }
+        let destination = point.flatMap { viewport.contains($0) ? move : nil }
         withAnimation(spring) {
-            dragging = nil
+            drag = nil
             if let (source, target) = destination, source != target {
                 host.moveEditing(from: [source], to: target > source ? target + 1 : target)
             }
         } completion: {
-            if dragging == nil, liftedID == id { liftedID = nil }
+            if drag == nil, liftedID == id { liftedID = nil }
         }
     }
 }
