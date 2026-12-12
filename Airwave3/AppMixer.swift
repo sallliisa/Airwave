@@ -61,9 +61,9 @@ struct AppMixerApplication {
         for (id, app) in apps where app.hasActiveOutput { recent[id] = (app, now) }
         updateTapAssignments()
     }
-    private var trackedAppIDs: Set<String> { Set(recent.keys).union(adjustments.keys) }
     var rows: [AppMixerRow] {
-        trackedAppIDs.map { id in
+        tapSlots.compactMap { slot -> AppMixerRow? in
+            guard let id = slot.applicationID else { return nil }
             let saved = adjustments[id], app = applications[id] ?? recent[id]?.application
             let isSystemSound = Self.systemSoundIDs.contains(id)
             let name = isSystemSound ? "System Sounds" : (app?.name ?? saved?.name ?? id)
@@ -120,12 +120,12 @@ struct AppMixerApplication {
         guard adjustments[id] != saved else { return }
         tapSlots.first { $0.applicationID == id }?.gain.set(adjustment.gain)
         adjustments[id] = saved
-        updateTapAssignments()
+        if recent[id] == nil { updateTapAssignments() }
         if let data = try? PropertyListEncoder().encode(adjustments) { defaults.set(data, forKey: Self.key) }
     }
 
     private func updateTapAssignments() {
-        var unassigned = trackedAppIDs
+        var unassigned = Set(recent.keys).union(adjustments.keys)
         while tapSlots.count < max(Self.tapBatchSize, unassigned.count) {
             tapSlots += (0..<Self.tapBatchSize).map { _ in (nil, AppMixerGain(1)) }
         }
