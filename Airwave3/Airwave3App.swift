@@ -26,9 +26,7 @@ import SwiftUI
     private var shouldQuit = false
     private(set) var settingsWindow: NSWindow?
     private var captureSubscription: AnyCancellable?
-    private lazy var updates = HostUpdateManager(onRelaunch: { [weak self] in
-        self?.shouldQuit = true
-    })
+    private lazy var updates = HostUpdateManager { [weak self] in self?.shouldQuit = true }
     func applicationWillFinishLaunching(_ notification: Notification) {
         let manager = NSAppleEventManager.shared()
         for event in HostLaunch.openEvents {
@@ -47,7 +45,7 @@ import SwiftUI
         let checks = host.$captureCheck
         captureSubscription = checks.zip(checks.dropFirst()).sink { [weak self] previous, current in
             guard previous == .checking, current != .idle, current != .checking,
-                  let window = self?.settingsWindow, window.isVisible, !window.isMiniaturized else { return }
+                  let window = self?.visibleSettingsWindow else { return }
             self?.front(window)
         }
         updates.start()
@@ -133,8 +131,8 @@ extension NSWindow {
     init() {
 #if DEBUG
         let environment = ProcessInfo.processInfo.environment
-        let profile = environment["SYSTEM_AUDIO_HOST_TEST_PROFILE"].map { URL(filePath: $0) }
         if AudioCapturePolicy.current.isTestHost {
+            let profile = environment["SYSTEM_AUDIO_HOST_TEST_PROFILE"].map { URL(filePath: $0) }
             let defaults = FixtureDefaults(file: profile?.appendingPathExtension("preferences"))
             defaults.set(false, forKey: "ProcessingEnabled")
             let testProfile = profile ?? FileManager.default.temporaryDirectory
@@ -147,16 +145,14 @@ extension NSWindow {
 #endif
         let preferences = UserDefaults.standard, store = ProfileStore()
         let migrationPresets = PresetMigrationStore()
-        let migrationWarning: String?
+        var migrationWarning: String?
         do {
             try LegacyAirwaveUpgrade.migrate(defaults: preferences, store: store, presetLibrary: migrationPresets) {
                 try LegacyAirwaveUpgrade.installedSource(defaults: preferences)
             }
-            migrationWarning = nil
         } catch {
-            let failure = error as? LegacyAirwaveUpgrade.Failure
-                ?? .init(reason: "Your old settings are preserved. Reopen Airwave to retry.")
-            migrationWarning = failure.localizedDescription
+            migrationWarning = (error as? LegacyAirwaveUpgrade.Failure
+                ?? .init(reason: "Your old settings are preserved. Reopen Airwave to retry.")).localizedDescription
             ShellModel.applyUpgradePreferences(to: preferences, completed: nil, showsMenuBar: nil)
         }
         let presets = LegacyAirwaveUpgrade.hasStagedPresets(defaults: preferences) ? migrationPresets : nil
@@ -177,12 +173,6 @@ private final class FixtureDefaults: UserDefaults, HostLoginItem {
     }
     override func object(forKey defaultName: String) -> Any? { arguments[defaultName] ?? values[defaultName] }
     override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
-    override func bool(forKey defaultName: String) -> Bool {
-        let value = object(forKey: defaultName)
-        if let number = value as? NSNumber { return number.boolValue }
-        return (value as? NSString)?.boolValue ?? false
-    }
-
     override func set(_ value: Any?, forKey defaultName: String) {
         values[defaultName] = value
         guard let file, let data = try? PlistFile.encode(values) else { return }

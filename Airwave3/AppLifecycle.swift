@@ -50,9 +50,7 @@ extension SMAppService: HostLoginItem {}
         page = .setup
     }
 
-    func returnFromSetup() {
-        if setupCompleted { page = setupReturnPage }
-    }
+    func returnFromSetup() { if setupCompleted { page = setupReturnPage } }
     func finishSetup() {
         defaults.set(showsMenuBar, forKey: Self.menuBarKey)
         setupCompleted = true
@@ -76,12 +74,9 @@ extension SMAppService: HostLoginItem {}
     func setLaunchAtLogin(_ enable: Bool) {
         refreshLoginItem()
         guard launchesAtLogin != enable else { return }
-        do {
-            if enable { try loginItem.register() }
-            else { try loginItem.unregister() }
-            refreshLoginItem()
-        } catch {
-            refreshLoginItem()
+        let change = Result(catching: enable ? loginItem.register : loginItem.unregister)
+        refreshLoginItem()
+        if case .failure(let error) = change {
             loginItemError = "Could not change Launch at Login. \(error.localizedDescription)"
         }
     }

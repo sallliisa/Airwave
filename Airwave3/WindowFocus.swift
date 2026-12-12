@@ -13,20 +13,19 @@ extension HostAppDelegate {
         updateActivationPolicy()
     }
 
+    var visibleSettingsWindow: NSWindow? {
+        guard let settingsWindow, settingsWindow.isVisible, !settingsWindow.isMiniaturized else { return nil }
+        return settingsWindow
+    }
+
     func applicationWillResignActive(_ notification: Notification) {
-        // Only a Space switch just after resigning should restore focus on return.
-        guard let window = settingsWindow, window.isKeyWindow, !window.isMiniaturized else {
-            departure = nil
-            return
-        }
-        departure = .pending(.now + .milliseconds(500))
+        // Restore focus only for a Space switch just after resigning.
+        let leaving = settingsWindow?.isKeyWindow == true && settingsWindow?.isMiniaturized == false
+        departure = leaving ? .pending(.now + .milliseconds(500)) : nil
     }
 
     @objc private func activeSpaceChanged() {
-        guard let window = settingsWindow, window.isVisible, !window.isMiniaturized else {
-            departure = nil
-            return
-        }
+        guard let window = visibleSettingsWindow else { departure = nil; return }
         switch departure {
         case .pending(let deadline) where deadline < .now: departure = nil
         case .pending where !window.isOnActiveSpace: departure = .away
