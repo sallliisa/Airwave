@@ -1,20 +1,19 @@
 import Foundation
 
-nonisolated enum VirtualSpeaker: Hashable, Sendable {
-    case FL, FR, FC, LFE, BL, BR, SL, SR
-    case TFL, TFR, TBL, TBR
-    case FLC, FRC, BC
-    case custom(String)
+// Canonical Core Audio channel labels. Imported aliases are normalized by InputLayoutResolver.
+nonisolated enum VirtualSpeaker: UInt32, Sendable {
+    case FL = 1, FR = 2, FC = 3, LFE = 4, SL = 5, SR = 6, FLC = 7, FRC = 8
+    case BC = 9, BL = 10, BR = 11, TFL = 13, TFR = 15, TBL = 16, TBR = 18
+    case custom = 0xFFFF_FFFF
 }
 
 nonisolated struct InputLayout: Equatable, Sendable {
     let channels: [VirtualSpeaker]
-    let name: String
 
-    static let stereo = InputLayout(channels: [.FL, .FR], name: "Stereo")
-    static let surround51 = InputLayout(channels: [.FL, .FR, .FC, .LFE, .BL, .BR], name: "5.1 Surround")
-    static let surround71 = InputLayout(channels: surround51.channels + [.SL, .SR], name: "7.1 Surround")
-    static let atmos714 = InputLayout(channels: surround71.channels + [.TFL, .TFR, .TBL, .TBR], name: "7.1.4 Atmos")
+    static let stereo = InputLayout(channels: [.FL, .FR])
+    static let surround51 = InputLayout(channels: [.FL, .FR, .FC, .LFE, .BL, .BR])
+    static let surround71 = InputLayout(channels: surround51.channels + [.SL, .SR])
+    static let atmos714 = InputLayout(channels: surround71.channels + [.TFL, .TFR, .TBL, .TBR])
 
     static func detect(channelCount: Int) -> InputLayout {
         switch channelCount {
@@ -22,7 +21,7 @@ nonisolated struct InputLayout: Equatable, Sendable {
         case 6: .surround51
         case 8: .surround71
         case 12: .atmos714
-        default: InputLayout(channels: (0..<channelCount).map { .custom("Ch\($0)") }, name: "\(channelCount) Channel")
+        default: InputLayout(channels: Array(repeating: .custom, count: channelCount))
         }
     }
 }

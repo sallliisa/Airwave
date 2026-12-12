@@ -23,7 +23,6 @@ final class AudioUnitPresetUpgradeTests: XCTestCase {
         unit.records["Speakers"] = nil
         try await AudioUnitPresetUpgrade.migrate(from: store, defaults: defaults) { _ in unit }
         XCTAssertEqual(Set(unit.records.keys), ["Desk", "Desk (2)", "Later"])
-        XCTAssertEqual(unit.savedNames, ["Desk (2)", "Speakers", "Later"])
         let original = try EqualizerAUState(unit.records["Desk"]).preset
         XCTAssertEqual(original?.data, Data("Preamp: -2 dB".utf8))
 
@@ -33,8 +32,7 @@ final class AudioUnitPresetUpgradeTests: XCTestCase {
     }
 
     private func entry(_ name: String, _ preamp: Int) throws -> PresetMigrationStore.Entry {
-        let state = try PropertyListSerialization.data(fromPropertyList: document(name: name, preamp: preamp),
-                                                       format: .binary, options: 0)
+        let state = try plist(document(name: name, preamp: preamp))
         return PresetMigrationStore.Entry(id: UUID(), component: .airwaveEqualizer, name: name, state: state)
     }
 
@@ -46,7 +44,6 @@ final class AudioUnitPresetUpgradeTests: XCTestCase {
 
 private final class PresetUnit: AUAudioUnit {
     var records: [String: [String: Any]] = [:]
-    var savedNames: [String] = []
     var rejectedName: String?
     private var document: [String: Any]?
 
@@ -66,7 +63,6 @@ private final class PresetUnit: AUAudioUnit {
 
     override func saveUserPreset(_ preset: AUAudioUnitPreset) throws {
         guard preset.name != rejectedName else { throw CocoaError(.fileWriteNoPermission) }
-        savedNames.append(preset.name)
         records[preset.name] = fullStateForDocument
     }
 

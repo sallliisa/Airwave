@@ -16,14 +16,7 @@ nonisolated enum EqualizerStereoChannel: Equatable {
         switch spelling.uppercased() {
         case "L", "1": self = .left
         case "R", "2": self = .right
-        default: throw EqualizerStereoCommandError.unsupportedChannel(String(spelling))
-        }
-    }
-
-    var mask: EqualizerStereoChannels {
-        switch self {
-        case .left: .left
-        case .right: .right
+        default: throw EqualizerProblem("Channel '\(spelling)' is unavailable in stereo. Use L, R, 1, or 2.")
         }
     }
 }
@@ -34,41 +27,59 @@ nonisolated enum EqualizerDelay: Equatable {
 }
 
 nonisolated struct EqualizerCopyAssignment: Equatable {
-    nonisolated enum Term: Equatable {
-        case channel(EqualizerStereoChannel, factor: Float)
-        case constant(Float)
-    }
-
     let target: EqualizerStereoChannel
-    let terms: [Term]
-}
+    private var leftFactor = 0.0
+    private var rightFactor = 0.0
+    private var constant = 0.0
 
-nonisolated enum EqualizerStereoCommandError: LocalizedError {
-    case unsupportedChannel(String)
-    case invalidChannelSelection
-    case invalidCopy
-    case invalidDelay
-    case delayTooLong
-
-    var errorDescription: String? {
-        switch self {
-        case .unsupportedChannel(let channel):
-            "Channel '\(channel)' is unavailable in stereo. Use L, R, 1, or 2."
-        case .invalidChannelSelection:
-            "Channel requires a stereo channel or all."
-        case .invalidCopy:
-            "Copy requires assignments such as L=L+0.5*R or R=0.0."
-        case .invalidDelay:
-            "Delay requires a nonnegative number followed by ms or samples."
-        case .delayTooLong:
-            "Delay exceeds Airwave's 10-second or 1,920,000-sample limit."
+    init(_ assignment: Substring) throws {
+        let invalid = EqualizerProblem.invalidCopy
+        let fields = assignment.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        guard fields.count == 2, !fields[0].isEmpty, !fields[1].isEmpty else { throw invalid }
+        target = try EqualizerStereoChannel(fields[0])
+        let terms = fields[1].split(separator: "+", maxSplits: 64, omittingEmptySubsequences: false)
+        guard terms.count <= 64 else { throw invalid }
+        for term in terms {
+            guard !term.isEmpty else { throw invalid }
+            let factor: Float
+            let channel: Substring
+            if let star = term.firstIndex(of: "*") {
+                channel = term[term.index(after: star)...]
+                let scale = term[..<star]
+                let decibels = scale.lowercased().hasSuffix("db")
+                guard !channel.isEmpty, let value = Double(decibels ? scale.dropLast(2) : scale), value.isFinite else {
+                    throw invalid
+                }
+                factor = Float(decibels ? pow(10, value / 20) : value)
+                guard factor.isFinite else { throw invalid }
+            } else if term == "0" || term.contains(".") {
+                guard let value = Float(term), value.isFinite else { throw invalid }
+                constant += Double(value)
+                continue
+            } else {
+                channel = term
+                factor = 1
+            }
+            switch try EqualizerStereoChannel(channel) {
+            case .left: leftFactor += Double(factor)
+            case .right: rightFactor += Double(factor)
+            }
         }
     }
+
+    func sample(left: Float, right: Float) -> Float {
+        let value = Float(leftFactor * Double(left) + rightFactor * Double(right) + constant)
+        return value.isFinite ? value : 0
+    }
+}
+
+private extension EqualizerProblem {
+    static let invalidCopy = Self("Copy requires assignments such as L=L+0.5*R or R=0.0.")
+    static let invalidDelay = Self("Delay requires a nonnegative number followed by ms or samples.")
 }
 
 nonisolated enum EqualizerStereoCommand: Equatable {
     static let maximumCopyAssignments = 64
-    static let maximumCopyTerms = 64
 
     case channel(EqualizerStereoChannels)
     case copy([EqualizerCopyAssignment])
@@ -78,22 +89,22 @@ nonisolated enum EqualizerStereoCommand: Equatable {
         switch command.lowercased() {
         case "channel":
             let channels = parameters.split(whereSeparator: \.isWhitespace)
-            guard !channels.isEmpty else { throw EqualizerStereoCommandError.invalidChannelSelection }
+            guard !channels.isEmpty else { throw EqualizerProblem("Channel requires a stereo channel or all.") }
             var selection: EqualizerStereoChannels = []
             for channel in channels {
                 if channel.lowercased() == "all" {
                     selection = .both
                 } else {
-                    selection.formUnion(try EqualizerStereoChannel(channel).mask)
+                    selection.insert(try EqualizerStereoChannel(channel) == .left ? .left : .right)
                 }
             }
             return .channel(selection)
         case "copy":
             let assignments = parameters.split(maxSplits: maximumCopyAssignments, whereSeparator: \.isWhitespace)
             guard !assignments.isEmpty, assignments.count <= maximumCopyAssignments else {
-                throw EqualizerStereoCommandError.invalidCopy
+                throw EqualizerProblem.invalidCopy
             }
-            return .copy(try assignments.map(parseAssignment))
+            return .copy(try assignments.map(EqualizerCopyAssignment.init))
         case "delay":
             return .delay(try parseDelay(parameters))
         default:
@@ -101,63 +112,27 @@ nonisolated enum EqualizerStereoCommand: Equatable {
         }
     }
 
-    private static func parseAssignment(_ assignment: Substring) throws -> EqualizerCopyAssignment {
-        let fields = assignment.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-        guard fields.count == 2, !fields[0].isEmpty, !fields[1].isEmpty else {
-            throw EqualizerStereoCommandError.invalidCopy
-        }
-        let target = try EqualizerStereoChannel(fields[0])
-        let terms = fields[1].split(separator: "+", maxSplits: maximumCopyTerms, omittingEmptySubsequences: false)
-        guard terms.count <= maximumCopyTerms else { throw EqualizerStereoCommandError.invalidCopy }
-        return EqualizerCopyAssignment(target: target, terms: try terms.map(parseTerm))
-    }
-
-    private static func parseTerm(_ term: Substring) throws -> EqualizerCopyAssignment.Term {
-        let fields = term.split(separator: "*", maxSplits: 1, omittingEmptySubsequences: false)
-        guard !term.isEmpty else { throw EqualizerStereoCommandError.invalidCopy }
-        if fields.count == 2 {
-            let isDecibel = fields[0].lowercased().hasSuffix("db")
-            let number = isDecibel ? fields[0].dropLast(2) : fields[0]
-            guard let value = Double(number), value.isFinite, !fields[1].isEmpty else {
-                throw EqualizerStereoCommandError.invalidCopy
-            }
-            let factor = Float(isDecibel ? pow(10, value / 20) : value)
-            guard factor.isFinite else { throw EqualizerStereoCommandError.invalidCopy }
-            return .channel(try EqualizerStereoChannel(fields[1]), factor: factor)
-        }
-        if term == "0" || term.contains(".") {
-            guard let value = Float(term), value.isFinite else { throw EqualizerStereoCommandError.invalidCopy }
-            return .constant(value)
-        }
-        return .channel(try EqualizerStereoChannel(term), factor: 1)
-    }
-
     private static func parseDelay(_ parameters: String) throws -> EqualizerDelay {
         let value = parameters.trimmingCharacters(in: .whitespaces).lowercased()
-        let unit: String
-        if value.hasSuffix("ms") {
-            unit = "ms"
-        } else if value.hasSuffix("samples") {
-            unit = "samples"
-        } else {
-            throw EqualizerStereoCommandError.invalidDelay
+        guard let unit = ["ms", "samples"].first(where: { value.hasSuffix($0) }) else {
+            throw EqualizerProblem.invalidDelay
         }
         let number = value.dropLast(unit.count).trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: ",", with: ".")
         guard let delay = Double(number), delay.isFinite, delay >= 0 else {
-            throw EqualizerStereoCommandError.invalidDelay
+            throw EqualizerProblem.invalidDelay
         }
         return unit == "ms" ? .milliseconds(delay) : .samples(delay)
     }
 }
 
 nonisolated struct EqualizerStereoCopy {
-    private let leftMix: Mix?
-    private let rightMix: Mix?
+    private let leftMix: EqualizerCopyAssignment?
+    private let rightMix: EqualizerCopyAssignment?
 
     init(assignments: [EqualizerCopyAssignment]) {
-        leftMix = assignments.last(where: { $0.target == .left }).map { Mix($0.terms) }
-        rightMix = assignments.last(where: { $0.target == .right }).map { Mix($0.terms) }
+        leftMix = assignments.last(where: { $0.target == .left })
+        rightMix = assignments.last(where: { $0.target == .right })
     }
 
     // BEGIN REALTIME CALLBACK
@@ -170,27 +145,6 @@ nonisolated struct EqualizerStereoCopy {
         }
     }
     // END REALTIME CALLBACK
-
-    nonisolated private struct Mix {
-        private var leftFactor = 0.0
-        private var rightFactor = 0.0
-        private var constant = 0.0
-
-        init(_ terms: [EqualizerCopyAssignment.Term]) {
-            for term in terms {
-                switch term {
-                case .channel(.left, let factor): leftFactor += Double(factor)
-                case .channel(.right, let factor): rightFactor += Double(factor)
-                case .constant(let value): constant += Double(value)
-                }
-            }
-        }
-
-        func sample(left: Float, right: Float) -> Float {
-            let value = Float(leftFactor * Double(left) + rightFactor * Double(right) + constant)
-            return value.isFinite ? value : 0
-        }
-    }
 }
 
 nonisolated final class EqualizerStereoDelay {
@@ -202,16 +156,16 @@ nonisolated final class EqualizerStereoDelay {
     private var position = 0
 
     init(delay: EqualizerDelay, sampleRate: Double, channels: EqualizerStereoChannels) throws {
-        guard sampleRate.isFinite, sampleRate > 0 else { throw EqualizerStereoCommandError.invalidDelay }
+        guard sampleRate.isFinite, sampleRate > 0 else { throw EqualizerProblem.invalidDelay }
         let samples: Double
         switch delay {
         case .milliseconds(let value): samples = sampleRate * value / 1_000
         case .samples(let value): samples = value
         }
-        guard samples >= 0 else { throw EqualizerStereoCommandError.invalidDelay }
+        guard samples >= 0 else { throw EqualizerProblem.invalidDelay }
         let rounded = samples.rounded()
         let limit = min(sampleRate * 10, Double(Self.maximumSampleCount))
-        guard rounded <= limit else { throw EqualizerStereoCommandError.delayTooLong }
+        guard rounded <= limit else { throw EqualizerProblem("Delay exceeds Airwave's 10-second or 1,920,000-sample limit.") }
         sampleCount = Int(rounded)
         leftHistory = Self.makeHistory(count: sampleCount, enabled: channels.contains(.left))
         rightHistory = Self.makeHistory(count: sampleCount, enabled: channels.contains(.right))

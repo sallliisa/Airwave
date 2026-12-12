@@ -56,10 +56,9 @@ nonisolated final class SpatialProcessor {
         channelCount = layout.channelCount
         blockSize = size
         tailFrames = max(0, longestResponse - 1)
-        let setup = FFTSetupManager.shared.getSetup(log2n: vDSP_Length(log2(Double(2 * size))))
         func filter(_ left: [Float], _ right: [Float]) throws -> StereoConvolutionEngine {
             guard let engine = StereoConvolutionEngine(leftEarHRIR: left, rightEarHRIR: right,
-                                                       blockSize: size, sharedFFTSetup: setup) else {
+                                                       blockSize: size) else {
                 throw HRIRError.convolutionSetupFailed("Could not prepare the stereo filters.")
             }
             return engine

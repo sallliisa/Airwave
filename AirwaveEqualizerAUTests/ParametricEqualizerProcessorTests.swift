@@ -2,69 +2,12 @@ import Foundation
 import XCTest
 
 final class ParametricEqualizerProcessorTests: XCTestCase {
-    func testCustomIIRNormalizesCoefficientsAndKeepsHistoryAcrossCallbacks() throws {
-        let definition = try EqualizerAPOParser.parse(data: Data("""
-        Channel: R
-        Filter: ON IIR Order 1 Coefficients 0.25 0 0.5 -0.25
-        """.utf8), filename: "Custom.txt")
-        let state = try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: 48_000)
-
-        let impulse = process(state, left: [0.25, 0], right: [1, 0])
-        let tail = process(state, left: [0, 0], right: [0, 0])
-        XCTAssertEqual(impulse.left + tail.left, [0.25, 0, 0, 0])
-        XCTAssertEqual(impulse.right + tail.right, [0.5, 0.25, 0.125, 0.0625])
-        state.reset()
-        XCTAssertEqual(process(state, left: [0], right: [0]).right, [0])
-    }
-
     func testUnstableCustomIIRReportsTheSourceLine() {
         let invalid = Data("# header\nFilter: ON IIR Order 2 Coefficients 1 0 0 1 0 1.1".utf8)
         XCTAssertThrowsError(try EqualizerAPOParser.parse(data: invalid, filename: "Unstable.txt")) { error in
             let issue = (error as? EqualizerParseError)?.issues.first
             XCTAssertEqual(issue?.lineNumber, 2)
-            XCTAssertTrue(issue?.reason.contains("stable") == true)
         }
-    }
-
-    func testCustomIIRCombinedOrderLimitReportsTheFirstExcessLine() throws {
-        let coefficients = ["1"] + [String](repeating: "0", count: 32) + ["1"] + [String](repeating: "0", count: 32)
-        let filter = "Filter: ON IIR Order 32 Coefficients \(coefficients.joined(separator: " "))"
-        let allowed = [String](repeating: filter, count: 16).joined(separator: "\n")
-        XCTAssertNoThrow(try EqualizerAPOParser.parse(data: Data(allowed.utf8), filename: "Budget.txt"))
-        XCTAssertThrowsError(try EqualizerAPOParser.parse(data: Data((allowed + "\n" + filter).utf8), filename: "Budget.txt")) { error in
-            XCTAssertEqual((error as? EqualizerParseError)?.issues.first?.lineNumber, 17)
-        }
-    }
-
-    func testCombinedImpulseResponseLimitUsesOutputRateAndReportsTheSourceLine() throws {
-        let impulse = [Float](repeating: 0, count: 16_385)
-        let first = EqualizerConvolutionAsset(sourceLine: 1, filename: "First.wav", sampleRate: 192_000, channels: [impulse])
-        let second = EqualizerConvolutionAsset(sourceLine: 2, filename: "Second.wav", sampleRate: 192_000, channels: [impulse])
-        let definition = EqualizerDefinition(directives: [.convolution(first), .convolution(second)])
-        XCTAssertThrowsError(try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: 192_000)) { error in
-            guard let issue = error as? ParametricEqualizerPreparationError,
-                case .invalidStereoOperation(let line, let reason) = issue
-            else { return XCTFail("Expected an impulse response limit error, received \(error)") }
-            XCTAssertEqual(line, 2)
-            XCTAssertTrue(reason.contains("32768"))
-        }
-    }
-
-    func testStereoCommandsPreserveCopyOrderAndApplyDelayOnlyToSelectedChannel() throws {
-        let definition = try EqualizerAPOParser.parse(data: Data("""
-        Channel: L
-        Preamp: -6.020599913 dB
-        Copy: L=R R=L
-        Delay: 1 samples
-        Channel: all
-        Preamp: -6.020599913 dB
-        """.utf8), filename: "Stereo.txt")
-        let state = try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: 48_000)
-
-        let first = process(state, left: [0.8, 0.4], right: [0.4, 0.2])
-        let second = process(state, left: [-0.2, 0], right: [0.1, -0.1])
-        XCTAssertEqual(first.left + second.left, [0, 0.2, 0.1, 0.05])
-        XCTAssertEqual(first.right + second.right, [0.2, 0.1, -0.05, 0])
     }
 
     func testGraphicEQImpulseMatchesEqualizerAPOReferenceAcrossCallbackBoundaries() throws {

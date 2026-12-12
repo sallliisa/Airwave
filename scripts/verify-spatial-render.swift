@@ -142,8 +142,7 @@ private func cpuSeconds() -> Double {
                 let channels = try wav.audioData.map {
                     try Resampler.resampleHighQuality(input: $0, fromRate: wav.sampleRate, toRate: rate)
                 }
-                let reference = WAVData(sampleRate: rate, channelCount: channels.count,
-                                        frameCount: channels[0].count, audioData: channels)
+                let reference = WAVData(sampleRate: rate, audioData: channels)
                 let converted = try RenderProbe(preset: index == 0 ? nil : url, rate: rate)
                 print("Checking resampled response at 44100 Hz")
                 converted.verify(response: reference)

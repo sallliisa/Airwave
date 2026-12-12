@@ -4,57 +4,26 @@ import Combine
 import CoreAudioKit
 import SwiftUI
 import UniformTypeIdentifiers
-import os
 
 final class EqualizerViewController: AUViewController, AUAudioUnitFactory {
-    private nonisolated let unit = OSAllocatedUnfairLock<EqualizerAudioUnit?>(uncheckedState: nil)
     private let editor = EQEditorModel()
 
     nonisolated func createAudioUnit(with componentDescription: AudioComponentDescription) throws -> AUAudioUnit {
-        let audioUnit = try EqualizerAudioUnit(componentDescription: componentDescription)
-        unit.withLockUnchecked { $0 = audioUnit }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.isViewLoaded else { return }
-            self.connectEditor()
-        }
-        return audioUnit
+        try editor.attach(EqualizerAudioUnit(componentDescription: componentDescription))
     }
 
     override func loadView() {
         preferredContentSize = NSSize(width: 540, height: 325)
         view = NSHostingView(rootView: EQEditor(model: editor))
-        connectEditor()
-    }
-
-    override func viewWillAppear() {
-        super.viewWillAppear()
-        editor.refresh()
-    }
-
-    private func connectEditor() {
-        let audioUnit = unit.withLockUnchecked { $0 }
-        let notifications = NotificationCenter.default
-        notifications.removeObserver(self, name: EqualizerAudioUnit.presetDidChange, object: nil)
-        if let audioUnit {
-            notifications.addObserver(self, selector: #selector(presetDidChange),
-                                      name: EqualizerAudioUnit.presetDidChange, object: audioUnit)
-        }
-        editor.connect(audioUnit)
-    }
-
-    @objc private nonisolated func presetDidChange(_ notification: Notification) {
-        DispatchQueue.main.async { [weak self] in self?.editor.refresh() }
+        view.frame.size = preferredContentSize
     }
 }
 
 @MainActor
-private final class EQEditorModel: ObservableObject {
+private final class EQEditorModel: PresetEditor<EqualizerAudioUnit> {
     static let frequencies = (0...150).map { 20 * pow(1_000, Double($0) / 150) }
-    @Published private(set) var isConnected = false
     @Published private(set) var preset: EqualizerPresetSummary?
     @Published private(set) var response: [Double] = []
-    @Published private(set) var error: String?
-    private weak var unit: EqualizerAudioUnit?
 
     var factoryPresets: [AUAudioUnitPreset] { unit?.factoryPresets ?? [] }
     var userPresets: [AUAudioUnitPreset] { unit?.userPresets ?? [] }
@@ -64,13 +33,7 @@ private final class EQEditorModel: ObservableObject {
         return userPresets.first { $0.number == current.number && $0.name == current.name }
     }
 
-    func connect(_ unit: EqualizerAudioUnit?) {
-        self.unit = unit
-        isConnected = unit != nil
-        refresh()
-    }
-
-    func refresh() {
+    override func refresh() {
         preset = unit?.preset
         guard let unit else {
             response = []
@@ -136,22 +99,6 @@ private final class EQEditorModel: ObservableObject {
             try unit.applyPreset(name: "Pasted Preset", text: text, remember: true)
         }
     }
-
-    func deleteCurrentUserPreset() {
-        guard let preset = currentUserPreset else { return }
-        apply { try $0.deleteUserPreset(preset) }
-    }
-
-    func apply(_ change: (EqualizerAudioUnit) throws -> Void) {
-        guard let unit else { return }
-        do {
-            try change(unit)
-            error = nil
-            refresh()
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
 }
 
 private struct EQEditor: View {
@@ -183,7 +130,9 @@ private struct EQEditor: View {
                         presetName = preset.name
                         presetToRename = preset
                     }
-                    Button("Remove from Personal Presets", role: .destructive, action: model.deleteCurrentUserPreset)
+                    Button("Remove from Personal Presets", role: .destructive) {
+                        model.apply { try $0.deleteUserPreset(preset) }
+                    }
                 }
             } label: {
                 Text(model.preset?.name ?? "Choose Preset")
@@ -191,7 +140,7 @@ private struct EQEditor: View {
                     .truncationMode(.middle)
             }
             .frame(maxWidth: 240, alignment: .leading)
-            .disabled(!model.isConnected)
+            .disabled(model.unit == nil)
             .accessibilityLabel("Equalizer preset")
             .accessibilityValue(model.preset?.name ?? "No Preset")
             .accessibilityIdentifier("eq-presets")
@@ -234,13 +183,9 @@ private struct EQEditor: View {
         .padding(16)
         .frame(minWidth: 440, minHeight: 260)
         .background(Color(nsColor: .windowBackgroundColor))
-        .alert("Rename Personal Preset", isPresented: Binding(
-            get: { presetToRename != nil }, set: { if !$0 { presetToRename = nil } }
-        ), presenting: presetToRename) { preset in
-            TextField("Preset name", text: $presetName)
-            Button("Rename") { model.apply { try $0.renameUserPreset(preset, to: presetName) } }
-                .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("Cancel", role: .cancel) {}
+        .observePresets(model, event: EqualizerAudioUnit.presetDidChange)
+        .renamePreset("Rename Personal Preset", preset: $presetToRename, name: $presetName) { preset, name in
+            model.apply { try $0.renameUserPreset(preset, to: name) }
         }
     }
 

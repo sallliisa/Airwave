@@ -7,36 +7,29 @@ nonisolated struct EqualizerCustomIIR: Equatable {
     let feedforward: [Double]
     let feedback: [Double]
 
-    init(order: Int, coefficients: [Double], sourceLine: Int) throws {
+    init(_ parameters: String, sourceLine: Int) throws {
+        let invalid = EqualizerProblem("IIR needs 2 × (order + 1) finite coefficients and a nonzero a0.")
+        let parts = parameters.split(maxSplits: 2 * (Self.maximumOrder + 1) + 4, whereSeparator: \.isWhitespace)
+        guard parts.count >= 5, parts[1].caseInsensitiveCompare("Order") == .orderedSame,
+              parts[3].caseInsensitiveCompare("Coefficients") == .orderedSame,
+              let order = Int(parts[2]) else { throw invalid }
         guard (1...Self.maximumOrder).contains(order) else {
-            throw ValidationError.order
+            throw EqualizerProblem("IIR order must be from 1 to \(Self.maximumOrder).")
         }
-        guard coefficients.count == 2 * (order + 1), coefficients.allSatisfy(\.isFinite),
-              coefficients[order + 1] != 0 else {
-            throw ValidationError.coefficients
+        guard parts.count == 4 + 2 * (order + 1) else { throw invalid }
+        let coefficients = try parts.dropFirst(4).map {
+            guard let value = Double($0), value.isFinite else { throw invalid }
+            return value
         }
-
+        guard coefficients[order + 1] != 0 else { throw invalid }
         let a0 = coefficients[order + 1]
         let b = coefficients.prefix(order + 1).map { $0 / a0 }
         let a = coefficients.dropFirst(order + 2).map { $0 / a0 }
         guard b.allSatisfy({ Float($0).isFinite }), a.allSatisfy(\.isFinite),
-              Self.isStable(a) else { throw ValidationError.unstable }
+              Self.isStable(a) else { throw EqualizerProblem("IIR coefficients must produce a finite, stable filter.") }
         self.sourceLine = sourceLine
         feedforward = b
         feedback = a
-    }
-
-    static func parse(_ parameters: String, sourceLine: Int) throws -> Self {
-        let parts = parameters.split(whereSeparator: \.isWhitespace)
-        guard parts.count >= 5, parts[1].caseInsensitiveCompare("Order") == .orderedSame,
-              parts[3].caseInsensitiveCompare("Coefficients") == .orderedSame,
-              let order = Int(parts[2]) else {
-            throw ValidationError.coefficients
-        }
-        guard (1...maximumOrder).contains(order) else { throw ValidationError.order }
-        let coefficients = parts.dropFirst(4).compactMap { Double($0) }
-        guard coefficients.count == parts.count - 4 else { throw ValidationError.coefficients }
-        return try Self(order: order, coefficients: coefficients, sourceLine: sourceLine)
     }
 
     private static func isStable(_ denominator: [Double]) -> Bool {
@@ -52,20 +45,6 @@ nonisolated struct EqualizerCustomIIR: Equatable {
             }
         }
         return true
-    }
-
-    nonisolated enum ValidationError: LocalizedError {
-        case order
-        case coefficients
-        case unstable
-
-        var errorDescription: String? {
-            switch self {
-            case .order: "IIR order must be from 1 to \(EqualizerCustomIIR.maximumOrder)."
-            case .coefficients: "IIR needs 2 × (order + 1) finite coefficients and a nonzero a0."
-            case .unstable: "IIR coefficients must produce a finite, stable filter."
-            }
-        }
     }
 }
 

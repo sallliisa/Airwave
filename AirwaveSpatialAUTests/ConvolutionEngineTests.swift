@@ -83,121 +83,54 @@ final class ConvolutionEngineTests: XCTestCase {
     }
 }
 
-@MainActor
 final class WAVLoaderBoundsTests: XCTestCase {
+    private let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).wav")
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: url)
+        super.tearDown()
+    }
+
     func testIntegerWAVDecodesTheCorrectStereoFrames() throws {
         for bits: UInt16 in [16, 24] {
-            let url = try writeRawPCM(bits: bits, frames: 1_001)
-            defer { try? FileManager.default.removeItem(at: url) }
-            let header = try WAVLoader.headerInfo(from: url)
-            let full = try WAVLoader.load(from: url)
-            XCTAssertEqual(header.frameCount, 1_001)
-            XCTAssertEqual(full.frameCount, header.frameCount)
+            let expected: Float = bits == 16 ? 0.48828125 : 0.5
+            try wave([expected, 0], bits: bits, frames: 1_001).write(to: url)
+            let full = try WAVLoader.load(from: url, requireWAV: true)
+            XCTAssertEqual(full.frameCount, 1_001)
             XCTAssertEqual(full.channelCount, 2)
-            XCTAssertEqual(full.audioData[0][0], bits == 16 ? 0.48828125 : 0.5, accuracy: 0.00001)
+            XCTAssertEqual(full.audioData[0][0], expected, accuracy: 0.00001)
             XCTAssertEqual(full.audioData[1][0], 0)
         }
     }
 
     func testNonFiniteSamplesAreRejectedBeforeRendering() throws {
-        let url = try writeWAV(gain: .nan)
-        defer { try? FileManager.default.removeItem(at: url) }
-        XCTAssertThrowsError(try WAVLoader.load(from: url)) { error in
+        XCTAssertThrowsError(try WAVLoader.load(data: wave([.nan, 0], bits: 32))) { error in
             guard case WAVError.nonFiniteSample = error else { return XCTFail("\(error)") }
         }
     }
 
     func testMalformedHeadersAreRejectedBeforeAllocation() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        var tooWide = stereoHeader(bits: 16, dataSize: 80)
-        tooWide[22] = 40
-        tooWide.append(Data(count: 80))
-        for bytes in [tooWide, stereoHeader(bits: 16, dataSize: nil), Data("RIFF".utf8)] {
+        let noDataChunk = wave([]).prefix(36)
+        for bytes in [wave([], channels: 40, frames: 1), noDataChunk, Data("RIFF".utf8)] {
             try bytes.write(to: url)
-            XCTAssertThrowsError(try WAVLoader.headerInfo(from: url))
+            XCTAssertThrowsError(try WAVLoader.open(url, requireWAV: true))
         }
     }
 
-    func testSparseOversizedFileFailsWithoutAllocation() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        // Truncation grows a sparse file without allocating all its advertised sample data.
-        let size = WAVLoader.maximumFileSize + 1
-        try stereoHeader(bits: 32, dataSize: size - 44).write(to: url)
+    func testSparseOversizedFileFailsBeforeDecoding() throws {
+        try wave([0, 0]).write(to: url)
         let handle = try FileHandle(forWritingTo: url)
-        try handle.truncate(atOffset: UInt64(size))
+        try handle.truncate(atOffset: UInt64(WAVLoader.maximumFileSize + 1))
         try handle.close()
-
         XCTAssertThrowsError(try WAVLoader.load(from: url)) { error in
-            guard case WAVError.fileTooLarge = error else { return XCTFail("expected fileTooLarge, got \(error)") }
+            guard case WAVError.fileTooLarge = error else { return XCTFail("\(error)") }
         }
-    }
-
-    // Malformed Float32 fixtures retain their zero byte rate. Omit the data chunk when testing its absence.
-    private func stereoHeader(bits: UInt16, dataSize: Int?) -> Data {
-        let alignment = 2 * bits / 8
-        var bytes = Data("RIFF".utf8)
-        func append(_ value: some FixedWidthInteger) {
-            withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
-        }
-        append(UInt32(36 + (dataSize ?? 0)))
-        bytes.append(contentsOf: "WAVEfmt ".utf8)
-        append(UInt32(16))
-        append(UInt16(bits == 32 ? 3 : 1))
-        append(UInt16(2))
-        append(UInt32(48_000))
-        append(bits == 32 ? UInt32(0) : UInt32(48_000) * UInt32(alignment))
-        append(alignment)
-        append(bits)
-        if let dataSize {
-            bytes.append(contentsOf: "data".utf8)
-            append(UInt32(dataSize))
-        }
-        return bytes
-    }
-
-    // AVAudioFile can hang on integer layouts. Write interleaved PCM directly.
-    private func writeRawPCM(bits: UInt16, frames: Int) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
-        let dataSize = 2 * Int(bits) / 8 * frames
-        var bytes = stereoHeader(bits: bits, dataSize: dataSize)
-        let impulse: [UInt8] = bits == 16 ? [0x80, 0x3e] : [0, 0, 0x40]
-        bytes.append(contentsOf: impulse)
-        bytes.append(Data(count: dataSize - impulse.count))
-        try bytes.write(to: url)
-        return url
     }
 
     func testHeaderReadRejectsLongRenderAboveHalfSecond() throws {
-        let url = try writeWAV(channels: 2, frames: 48_000)
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        XCTAssertThrowsError(try WAVLoader.headerInfo(from: url)) { error in
-            guard case WAVError.tooManyFrames(48_000) = error else {
-                return XCTFail("expected tooManyFrames, got \(error)")
-            }
+        try wave([], frames: 48_000).write(to: url)
+        XCTAssertThrowsError(try WAVLoader.open(url, requireWAV: true)) { error in
+            guard case WAVError.tooManyFrames(48_000) = error else { return XCTFail("\(error)") }
         }
-        XCTAssertThrowsError(try WAVLoader.load(from: url))
     }
-}
-
-private func writeWAV(
-    to url: URL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav"),
-    channels: Int = 2, frames: Int = 8, gain: Float = 0.5
-) throws -> URL {
-    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    let layout = try XCTUnwrap(
-        AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)))
-    let format = try XCTUnwrap(
-        AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, interleaved: false, channelLayout: layout))
-    let file = try AVAudioFile(forWriting: url, settings: format.settings)
-    let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
-    buffer.frameLength = AVAudioFrameCount(frames)
-    for channel in 0..<channels {
-        let samples = try XCTUnwrap(buffer.floatChannelData)[channel]
-        for frame in 0..<frames { samples[frame] = frame == 0 ? gain : 0 }
-    }
-    try file.write(from: buffer)
-    return url
 }

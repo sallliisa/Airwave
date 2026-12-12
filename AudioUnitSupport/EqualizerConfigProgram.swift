@@ -34,12 +34,7 @@ nonisolated struct EqualizerConfigProgram: Equatable {
     }
 
     private func process(context: EqualizerConfigContext?) throws -> Data {
-        var expression = context.map {
-            EqualizerConfigExpression(
-                sampleRate: $0.sampleRate, inputChannelCount: $0.inputChannelCount,
-                outputChannelCount: 2, deviceName: $0.deviceName, deviceUID: $0.deviceUID, stage: "post-mix"
-            )
-        }
+        var expression = context.map(EqualizerConfigExpression.init)
         let boundaries = Dictionary(grouping: fileBoundaries, by: \.line)
         let source = String(decoding: data, as: UTF8.self)
         let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -56,20 +51,17 @@ nonisolated struct EqualizerConfigProgram: Equatable {
 
         for index in 0...lines.count {
             let lineNumber = index + 1
-            if let events = boundaries[lineNumber] {
-                for scope in events {
-                    switch scope {
-                    case .enter:
-                        let enabled = (scopes.last?.enabled ?? true) && deviceMatches && (branches.last?.active ?? true)
-                        scopes.append(Scope(branchCount: branches.count, deviceMatches: deviceMatches,
-                                            stageMatches: stageMatches, enabled: enabled))
-                    case .leave:
-                        guard let previous = scopes.popLast(), branches.count == previous.branchCount else {
-                            throw fail(lineNumber, "An If block must end in the file where it starts.")
-                        }
-                        deviceMatches = previous.deviceMatches
-                        stageMatches = previous.stageMatches
+            for scope in boundaries[lineNumber] ?? [] {
+                if scope.entering {
+                    let enabled = (scopes.last?.enabled ?? true) && deviceMatches && (branches.last?.active ?? true)
+                    scopes.append(Scope(branchCount: branches.count, deviceMatches: deviceMatches,
+                                        stageMatches: stageMatches, enabled: enabled))
+                } else {
+                    guard let previous = scopes.popLast(), branches.count == previous.branchCount else {
+                        throw fail(lineNumber, "An If block must end in the file where it starts.")
                     }
+                    deviceMatches = previous.deviceMatches
+                    stageMatches = previous.stageMatches
                 }
             }
             guard index < lines.count else { break }
@@ -99,14 +91,11 @@ nonisolated struct EqualizerConfigProgram: Equatable {
                         throw fail(lineNumber, "ElseIf requires an expression and a preceding If.")
                     }
                     if context == nil { try EqualizerConfigExpression.validateSyntax(argument) }
-                    let last = branches.count - 1
-                    var branch = branches[last]
-                    branch.active = false
-                    if branch.parentActive && scopeEnabled && deviceMatches && !branch.hasMatched {
-                        branch.active = try expression?.evaluate(argument).boolValue ?? false
-                        branch.hasMatched = branch.active
-                    }
-                    branches[last] = branch
+                    var branch = branches.removeLast()
+                    let eligible = branch.parentActive && scopeEnabled && deviceMatches && !branch.hasMatched
+                    branch.active = eligible ? try expression?.evaluate(argument).boolValue ?? false : false
+                    branch.hasMatched = branch.hasMatched || branch.active
+                    branches.append(branch)
                 case .else:
                     guard branches.count > minimumDepth, !branches[branches.count - 1].hasElse, argument.isEmpty else {
                         throw fail(lineNumber, "Else must follow If or ElseIf, with no argument.")
@@ -172,7 +161,7 @@ nonisolated struct EqualizerConfigProgram: Equatable {
         case `if`, elseIf = "elseif", `else`, endIf = "endif", eval, device, stage
     }
 
-    private struct CommandLine {
+    struct CommandLine {
         let originalKey: String
         let key: String
         let parameters: String

@@ -1,42 +1,33 @@
 import CoreAudio
 import Foundation
+import Synchronization
 
 struct PlaybackRouteConfiguration: Equatable {
     let output: OutputDevice
-    let sources: [AppMixerSource]
-    let includeRemainder: Bool
-    let excludedProcessIDs: Set<AudioObjectID>
-    let outputChannels: StereoOutputChannels?
+    var sources: [AppMixerSource] = []
+    var includeRemainder = true
+    var excludedProcessIDs: Set<AudioObjectID> = []
+    var outputChannels: StereoOutputChannels?
 
     var processIDs: [AudioObjectID] { sources.flatMap(\.processIDs) }
-
-    func makeRoute(capturedRender: @escaping CapturedRender, render: @escaping StereoRender) throws -> SystemAudioRoute {
-        try SystemAudioRoute(output: output, appSources: sources, includeRemainder: includeRemainder,
-                             excludedProcessIDs: excludedProcessIDs, outputChannels: outputChannels,
-                             capturedRender: capturedRender, render: render)
-    }
 }
 
 @MainActor
 final class OutputEffects {
-    enum Effect {
-        case loading(UUID, Task<Void, Never>)
-        case loaded(LiveEffect)
-        case failed
-
-        var unit: LiveEffect? {
-            if case .loaded(let effect) = self { return effect }
-            return nil
-        }
-
-        func cancel() {
-            if case .loading(_, let task) = self { task.cancel() }
-        }
-    }
-
-    struct Slot {
+    final class Slot {
         let layout: InputLayout?
-        var effect: Effect
+        var task: Task<Void, Never>?
+        var unit: LiveEffect?
+
+        init(layout: InputLayout?, unit: LiveEffect? = nil) {
+            self.layout = layout
+            self.unit = unit
+        }
+
+        deinit { task?.cancel() }
+
+        var failed: Bool { task == nil && unit == nil }
+        var renderStatus: OSStatus { unit?.stage.failure.load(ordering: .relaxed) ?? noErr }
     }
 
     let output: OutputDevice
@@ -65,12 +56,7 @@ final class OutputEffects {
         chain.replace(with: effects)
     }
 
-    func remove(_ id: UUID) {
-        slots.removeValue(forKey: id)?.effect.cancel()
-    }
-
     func invalidate() {
-        for slot in slots.values { slot.effect.cancel() }
         slots.removeAll()
         replaceChain(with: [])
     }

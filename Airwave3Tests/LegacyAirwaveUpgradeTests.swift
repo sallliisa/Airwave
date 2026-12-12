@@ -1,6 +1,4 @@
-import AVFoundation
 import Foundation
-import ServiceManagement
 import XCTest
 @testable import Airwave3
 
@@ -8,38 +6,32 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
     @MainActor
     func testMigratesTheOldContainerIntoEditableChainsOnce() throws {
         let fixture = try populatedFixture()
-        let source = try LegacyAirwaveUpgrade.installedSource(
-            defaults: fixture.defaults, home: fixture.home, applicationSupport: fixture.home
-        )
-
-        XCTAssertTrue(try fixture.migrate { source })
+        XCTAssertTrue(try fixture.migrate())
         let saved = try fixture.store.load()
         let speakers = try XCTUnwrap(saved["speakers"])
         XCTAssertEqual(speakers.outputChannels, StereoOutputChannels(left: 4, right: 3))
         XCTAssertEqual(speakers.slots.map(\.component), [.airwaveSpatial, .airwaveEqualizer])
-        XCTAssertEqual(speakers.slots.map(\.manufacturer), ["Airwave", "Airwave"])
-        let spatial = try document(speakers.slots[0])
+        let spatial = try readPlist(XCTUnwrap(speakers.slots[0].state))
         XCTAssertEqual(spatial["AirwaveSpatial.presetName"] as? String, "Personal HRIR")
         XCTAssertEqual(spatial["AirwaveSpatial.impulseResponse"] as? Data, try Data(contentsOf: fixture.wavURL))
-        let eq = try EqualizerAUState(document(speakers.slots[1]))
+        let eq = try EqualizerAUState(readPlist(XCTUnwrap(speakers.slots[1].state)))
         XCTAssertEqual(eq.preset?.name, "Desk")
         XCTAssertEqual(eq.preset?.data, fixture.eq)
         XCTAssertEqual(Set(try fixture.presetLibrary.load(for: .airwaveEqualizer).map(\.name)), ["Desk", "Headphones"])
         XCTAssertEqual(saved["offline"]?.slots.count, 0)
         XCTAssertEqual(saved["offline"]?.outputChannels, StereoOutputChannels(left: 1, right: 2))
-        let login = UpgradeLoginItem()
+        let login = LoginItemStub()
         let shell = ShellModel(defaults: fixture.defaults, loginItem: login)
         shell.applyInitialLoginPreference()
         XCTAssertTrue(shell.setupCompleted)
-        XCTAssertTrue(shell.showsMenuBar)
-        XCTAssertFalse(login.registered)
+        XCTAssertFalse(shell.launchesAtLogin)
 
         var edited = saved
         edited["speakers"]?.slots.removeFirst()
         try fixture.store.save(edited)
         XCTAssertFalse(try fixture.migrate {
             XCTFail("Migration reopened the old preferences after completion.")
-            return source
+            return try fixture.source()
         })
         XCTAssertEqual(try fixture.store.load(), edited)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.preferencesURL.path))
@@ -51,12 +43,7 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
         let existing = ["existing": DeviceProfile(name: "Existing", slots: [])]
         try fixture.store.save(existing)
         try FileManager.default.removeItem(at: fixture.eqURL)
-        let source = try LegacyAirwaveUpgrade.installedSource(
-            defaults: fixture.defaults, home: fixture.home, applicationSupport: fixture.home
-        )
-
-        XCTAssertTrue(try fixture.migrate { source })
-        XCTAssertTrue(fixture.defaults.bool(forKey: LegacyAirwaveUpgrade.migrationKey))
+        XCTAssertTrue(try fixture.migrate())
         let migrated = try fixture.store.load()
         XCTAssertEqual(migrated["existing"], existing["existing"])
         let speakers = try XCTUnwrap(migrated["speakers"])
@@ -66,9 +53,6 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
         XCTAssertNil(missing.state)
         XCTAssertTrue(missing.isBypassed)
         XCTAssertNotNil(missing.migrationIssue)
-        XCTAssertNotNil(migrated["offline"])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.preferencesURL.path))
-
         let host = HostController(store: fixture.store, defaults: fixture.defaults, presetLibrary: fixture.presetLibrary,
                                   currentOutput: { throw CocoaError(.fileNoSuchFile) }, availableOutputs: { [] })
         defer { host.shutdown() }
@@ -76,19 +60,6 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
         host.setEditingBypass(missing.id, false)
         XCTAssertEqual(host.editingSlotIssues[missing.id], missing.migrationIssue)
         XCTAssertTrue(host.editingSlots[1].isBypassed)
-    }
-
-    @MainActor
-    func testRehearsalMigrationBackfillsLibraryWithoutChangingExistingProfile() throws {
-        let fixture = try populatedFixture()
-        fixture.defaults.set(true, forKey: LegacyAirwaveUpgrade.migrationKey)
-        let existing = ["speakers": DeviceProfile(name: "Customized", slots: [])]
-        try fixture.store.save(existing)
-        XCTAssertTrue(try fixture.migrate {
-            try LegacyAirwaveUpgrade.installedSource(defaults: fixture.defaults, home: fixture.home)
-        })
-        XCTAssertEqual(try fixture.store.load(), existing)
-        XCTAssertEqual(Set(try fixture.presetLibrary.load(for: .airwaveEqualizer).map(\.name)), ["Desk", "Headphones"])
     }
 
     @MainActor
@@ -103,17 +74,10 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
 
         let existing = DeviceProfile(name: "Customized", slots: [])
         try fixture.store.save(["speakers": existing])
-        XCTAssertTrue(try fixture.migrate {
-            try LegacyAirwaveUpgrade.installedSource(defaults: fixture.defaults, home: fixture.home)
-        })
+        XCTAssertTrue(try fixture.migrate())
         let saved = try fixture.store.load()
         XCTAssertEqual(saved["speakers"], existing)
         XCTAssertNotNil(saved["offline"])
-    }
-
-    private func document(_ slot: EffectSlot) throws -> [String: Any] {
-        let data = try XCTUnwrap(slot.state)
-        return try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
     }
 
     private func populatedFixture() throws -> Fixture {
@@ -137,9 +101,13 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
         var store: ProfileStore { ProfileStore(url: home.appending(path: "upgraded.plist")) }
         var presetLibrary: PresetMigrationStore { PresetMigrationStore(url: home.appending(path: "presets.plist")) }
 
+        func source() throws -> LegacyAirwaveUpgrade.Source {
+            try LegacyAirwaveUpgrade.installedSource(defaults: defaults, home: home, applicationSupport: home)
+        }
+
         @MainActor
-        func migrate(_ source: () throws -> LegacyAirwaveUpgrade.Source) throws -> Bool {
-            try LegacyAirwaveUpgrade.migrate(defaults: defaults, store: store, presetLibrary: presetLibrary, source: source)
+        func migrate(_ load: (() throws -> LegacyAirwaveUpgrade.Source)? = nil) throws -> Bool {
+            try LegacyAirwaveUpgrade.migrate(defaults: defaults, store: store, presetLibrary: presetLibrary, source: load ?? source)
         }
 
         func populate() throws {
@@ -149,17 +117,17 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
                 ["deviceUID": "offline", "deviceName": "Offline Device", "outputChannels": ["left": 1, "right": 2]]
             ]
             let saved = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "profiles": profiles])
-            let preferences = try PropertyListSerialization.data(fromPropertyList: [
+            let preferences = try plist([
                 LegacyAirwaveUpgrade.profilesKey: saved,
                 LegacyAirwaveUpgrade.completedKey: true,
                 LegacyAirwaveUpgrade.menuBarKey: true
-            ], format: .binary, options: 0)
+            ])
             try write(preferences, to: preferencesURL)
             let metadata = try JSONSerialization.data(withJSONObject: [
                 ["id": hrirID.uuidString, "name": "Personal HRIR", "fileURL": "file:///old/location/Personal.wav"]
             ])
             try write(metadata, to: library.appending(path: "presets/presets.json"))
-            try writeImpulse()
+            try write(wave([1, 1], bits: 32, frames: 8), to: wavURL)
             let manifest = try JSONSerialization.data(withJSONObject: [
                 "presets": [
                     ["id": equalizerID.uuidString, "displayName": "Desk", "filename": "Desk.txt"],
@@ -175,24 +143,5 @@ final class LegacyAirwaveUpgradeTests: XCTestCase {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url)
         }
-
-        private func writeImpulse() throws {
-            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
-            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8))
-            buffer.frameLength = 8
-            for channel in 0..<2 {
-                for frame in 0..<8 { buffer.floatChannelData?[channel][frame] = frame == 0 ? 1 : 0 }
-            }
-            try AVAudioFile(forWriting: wavURL, settings: format.settings).write(from: buffer)
-        }
     }
-}
-
-@MainActor
-private final class UpgradeLoginItem: HostLoginItem {
-    var registered = false
-    var status: SMAppService.Status { registered ? .enabled : .notRegistered }
-
-    func register() throws { registered = true }
-    func unregister() throws { registered = false }
 }

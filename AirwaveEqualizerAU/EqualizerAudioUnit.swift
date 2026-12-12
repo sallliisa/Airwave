@@ -84,7 +84,8 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
     init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = [],
          userPresetStore: NativeUserPresetStore) throws {
         try super.init(componentDescription: componentDescription, options: options,
-                       store: userPresetStore, formatError: .equalizerFormat)
+                       store: userPresetStore, event: Self.presetDidChange, formatError: .equalizerFormat,
+                       inputLayout: { $0.channelCount == 2 ? () : nil })
     }
 
     override var channelCapabilities: [NSNumber]? { [2, 2] }
@@ -126,7 +127,6 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
         }
         let document = EqualizerAUState.document(preset: preset.named(preset.name), context: nil)
         try updatingUserPresets { try presetStore.save(userPreset, state: document) }
-        notifyPresetChange()
     }
 
     override func deleteUserPreset(_ userPreset: AUAudioUnitPreset) throws {
@@ -138,7 +138,6 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
                 current.selection?.preset.userPresetNumber = nil
             }
         }
-        notifyPresetChange()
     }
 
     func renameUserPreset(_ userPreset: AUAudioUnitPreset, to name: String) throws {
@@ -154,7 +153,6 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
                 current.selection = selection
             }
         }
-        notifyPresetChange()
     }
 
     func selectPreset(_ preset: AUAudioUnitPreset) throws {
@@ -267,8 +265,8 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
             try updatingUserPresets { try select(selection, source: .imported) }
         } else {
             try select(selection, source: .editor)
+            notifyPresetChange()
         }
-        notifyPresetChange()
     }
 
     func clearPreset() throws {
@@ -277,54 +275,37 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
     }
 
     func responseDB(frequencies: [Double]) throws -> [Double] {
-        let snapshot = state.withLockUnchecked { ($0.selection, $0.context, $0.resources?.sampleRate ?? outputBus.format.sampleRate) }
-        return try EqualizerResponse.make(
-            definition: snapshot.0?.resolve(sampleRate: snapshot.2, context: snapshot.1),
-            sampleRate: snapshot.2,
-            frequencies: frequencies
-        )
-    }
-
-    override func shouldChange(to format: AVAudioFormat, for bus: AUAudioUnitBus) -> Bool {
-        Self.supports(format) && super.shouldChange(to: format, for: bus)
+        let (selection, context, rate) = state.withLockUnchecked {
+            ($0.selection, $0.context, $0.resources?.sampleRate ?? outputBus.format.sampleRate)
+        }
+        let definition = try selection?.resolve(sampleRate: rate, context: context)
+        return try EqualizerResponse.make(definition: definition, sampleRate: rate, frequencies: frequencies)
     }
 
     override func allocateRenderResources() throws {
-        let input = inputBus.format
-        let output = outputBus.format
-        guard Self.supports(input), Self.supports(output), input.sampleRate == output.sampleRate else {
-            throw EffectError.equalizerFormat
-        }
-        let maxFrames = Int(maximumFramesToRender)
-        guard (1...65_536).contains(maxFrames) else { throw EffectError.unsupportedFrameCount }
-
-        try super.allocateRenderResources()
-        do {
+        try allocateResources { layout, sampleRate, maxFrames in
             try state.withLockUnchecked { current in
-                let definition = try current.selection?.resolve(sampleRate: output.sampleRate, context: current.context)
-                let processor = try Self.prepare(definition: definition, sampleRate: output.sampleRate)
-                let fade = output.sampleRate * ParametricEqualizerProcessor.crossfadeDurationSeconds
+                let definition = try current.selection?.resolve(sampleRate: sampleRate, context: current.context)
+                let processor = try Self.prepare(definition: definition, sampleRate: sampleRate)
+                let fade = sampleRate * ParametricEqualizerProcessor.crossfadeDurationSeconds
                 let resources = RenderResources<ParametricEqualizerState>(
-                    processor: processor, layout: (), sampleRate: output.sampleRate, maxFrames: maxFrames,
-                    inputInterleaved: input.isInterleaved, outputInterleaved: output.isInterleaved,
-                    channels: 2, transition: .immediateFade(frames: max(1, Int(fade.rounded())))
+                    processor: processor, layout: layout, sampleRate: sampleRate, maxFrames: maxFrames,
+                    inputInterleaved: inputBus.format.isInterleaved, outputInterleaved: outputBus.format.isInterleaved,
+                    channels: 2, fadeFrames: max(1, Int(fade.rounded()))
                 )
                 current.definition = definition
                 current.resources = resources
-                setTail(definition: definition, sampleRate: output.sampleRate)
-                renderAccess.resources.store(Unmanaged.passUnretained(resources).toOpaque(), ordering: .releasing)
+                setTail(definition: definition, sampleRate: sampleRate)
+                install(resources)
             }
-        } catch {
-            super.deallocateRenderResources()
-            throw error
         }
         notifyPresetChange()
     }
 
     override func deallocateRenderResources() {
-        state.withLockUnchecked { current in
-            renderAccess.resources.store(nil, ordering: .releasing)
-            current.resources = nil
+        state.withLockUnchecked {
+            install(nil)
+            $0.resources = nil
         }
         super.deallocateRenderResources()
     }
@@ -394,17 +375,9 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
         }
     }
 
-    private func notifyPresetChange() {
-        NotificationCenter.default.post(name: Self.presetDidChange, object: self)
-    }
-
     private func setTail(definition: EqualizerDefinition?, sampleRate: Double) {
         let frames = EqualizerResponse.tailFrames(definition, sampleRate: sampleRate)
         setTail(frames: frames, sampleRate: sampleRate)
-    }
-
-    private static func supports(_ format: AVAudioFormat) -> Bool {
-        supportsPCM(format) && format.channelCount == 2
     }
 }
 
@@ -437,29 +410,27 @@ private nonisolated enum EqualizerResponse {
         guard tail < 65_536 else { return [] }
         let processor = try ParametricEqualizerProcessor.prepare(definition: definition, sampleRate: sampleRate)
         let length = min(65_536, max(4_096, tail + 4_096))
-        var input = [Float](repeating: 0, count: length)
-        input[0] = 1
-        var left = [Float](repeating: 0, count: length)
-        var right = left
+        func render(impulse: Float) -> (left: [Float], right: [Float]) {
+            var input = [Float](repeating: 0, count: length)
+            var left = input
+            var right = input
+            input[0] = impulse
+            processor.process(inputLeft: input, inputRight: input, leftOutput: &left, rightOutput: &right,
+                              frameCount: length)
+            return (left, right)
+        }
         // Copy can add a DC offset, so subtract the response to a silent input.
         let hasCopy = definition.directives.contains {
             if case .stereo(.copy, _) = $0 { return true }
             return false
         }
-        var baselineLeft: [Float] = []
-        var baselineRight: [Float] = []
-        if hasCopy {
-            let silent = [Float](repeating: 0, count: length)
-            baselineLeft = silent
-            baselineRight = silent
-            render(processor, input: silent, left: &baselineLeft, right: &baselineRight)
-            processor.reset()
-        }
-        render(processor, input: input, left: &left, right: &right)
-        if hasCopy {
-            for index in input.indices {
-                left[index] -= baselineLeft[index]
-                right[index] -= baselineRight[index]
+        let baseline = hasCopy ? render(impulse: 0) : nil
+        if hasCopy { processor.reset() }
+        var (left, right) = render(impulse: 1)
+        if let baseline {
+            for index in left.indices {
+                left[index] -= baseline.left[index]
+                right[index] -= baseline.right[index]
             }
         }
         return frequencies.map { frequency in
@@ -479,19 +450,6 @@ private nonisolated enum EqualizerResponse {
             }
             let response = hypot(magnitude(left), magnitude(right)) / sqrt(2)
             return 20 * log10(max(response, 1e-12))
-        }
-    }
-
-    private static func render(_ processor: ParametricEqualizerState, input: [Float],
-                               left: inout [Float], right: inout [Float]) {
-        input.withUnsafeBufferPointer { impulse in
-            left.withUnsafeMutableBufferPointer { left in
-                right.withUnsafeMutableBufferPointer { right in
-                    processor.process(inputLeft: impulse.baseAddress!, inputRight: impulse.baseAddress!,
-                                      leftOutput: left.baseAddress!, rightOutput: right.baseAddress!,
-                                      frameCount: impulse.count)
-                }
-            }
         }
     }
 }

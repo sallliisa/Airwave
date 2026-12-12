@@ -1,5 +1,7 @@
 import AudioToolbox
+import Combine
 import Darwin
+import SwiftUI
 import Foundation
 
 extension AUAudioUnitPreset {
@@ -181,5 +183,49 @@ nonisolated struct NativeUserPresetStore {
         let requested = suggested > 0 ? -suggested : min(suggested, -1)
         if !used.contains(requested) { return requested }
         return (1...used.count + 1).lazy.map { -$0 }.first { !used.contains($0) } ?? requested
+    }
+}
+
+@MainActor
+class PresetEditor<Unit: AUAudioUnit>: ObservableObject {
+    @Published private(set) var unit: Unit?
+    @Published var error: String?
+
+    nonisolated func attach(_ unit: Unit) -> Unit {
+        DispatchQueue.main.async { [weak self] in self?.unit = unit }
+        return unit
+    }
+
+    func refresh() {}
+
+    func apply(_ change: (Unit) throws -> Void) {
+        guard let unit else { return }
+        do {
+            try change(unit)
+            error = nil
+            refresh()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+extension View {
+    func observePresets<Unit>(_ model: PresetEditor<Unit>, event: Notification.Name) -> some View {
+        let changes = NotificationCenter.default.publisher(for: event, object: model.unit)
+        return onChange(of: model.unit, initial: true) { model.refresh() }
+            .onReceive(changes.receive(on: DispatchQueue.main)) { _ in model.refresh() }
+    }
+
+    func renamePreset(_ title: String, preset: Binding<AUAudioUnitPreset?>, name: Binding<String>,
+                      save: @escaping (AUAudioUnitPreset, String) -> Void) -> some View {
+        alert(title, isPresented: Binding(
+            get: { preset.wrappedValue != nil }, set: { if !$0 { preset.wrappedValue = nil } }
+        ), presenting: preset.wrappedValue) { preset in
+            TextField("Preset name", text: name)
+            Button("Rename") { save(preset, name.wrappedValue) }
+                .disabled(name.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {}
+        }
     }
 }

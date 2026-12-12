@@ -3,103 +3,50 @@ import Foundation
 
 nonisolated final class ParametricEqualizerState {
     static let maximumFilterCount = 64
-    private let stages: [EqualizerStereoStage]
+    private let stages: [any EqualizerStereoStage]
 
-    fileprivate init(stages: [EqualizerStereoStage]) {
+    fileprivate init(stages: [any EqualizerStereoStage]) {
         self.stages = stages
     }
 
     func reset() {
-        for stage in stages {
-            switch stage {
-            case .linear(let filter): filter.reset()
-            case .delay(let delay): delay.reset()
-            case .convolution(let filter): filter.reset()
-            case .iir(let filter): filter.reset()
-            case .copy: break
-            }
-        }
+        for stage in stages { stage.reset() }
     }
 
     // BEGIN REALTIME CALLBACK
-    func process(
-        inputLeft: UnsafePointer<Float>,
-        inputRight: UnsafePointer<Float>?,
-        leftOutput: UnsafeMutablePointer<Float>,
-        rightOutput: UnsafeMutablePointer<Float>,
-        frameCount: Int
-    ) {
+    func process(inputLeft: UnsafePointer<Float>, inputRight: UnsafePointer<Float>?,
+                 leftOutput: UnsafeMutablePointer<Float>, rightOutput: UnsafeMutablePointer<Float>, frameCount: Int) {
         guard frameCount > 0 else { return }
-        let firstProcessed: Int
-        if case .linear(let head)? = stages.first {
-            head.process(
-                inputLeft: inputLeft, inputRight: inputRight,
-                leftOutput: leftOutput, rightOutput: rightOutput, frameCount: frameCount
-            )
-            firstProcessed = 1
-        } else {
-            let right = inputRight ?? inputLeft
-            if right != UnsafePointer(rightOutput) {
-                memcpy(rightOutput, right, frameCount * MemoryLayout<Float>.size)
-            }
-            if inputLeft != UnsafePointer(leftOutput) {
-                memcpy(leftOutput, inputLeft, frameCount * MemoryLayout<Float>.size)
-            }
-            firstProcessed = 0
-        }
-
-        for index in firstProcessed..<stages.count {
-            switch stages[index] {
-            case .linear(let filter):
-                filter.process(
-                    inputLeft: leftOutput, inputRight: rightOutput,
-                    leftOutput: leftOutput, rightOutput: rightOutput, frameCount: frameCount
-                )
-            case .copy(let copy):
-                copy.process(left: leftOutput, right: rightOutput, frameCount: frameCount)
-            case .delay(let delay):
-                delay.process(left: leftOutput, right: rightOutput, frameCount: frameCount)
-            case .convolution(let filter):
-                filter.process(left: leftOutput, right: rightOutput, frameCount: frameCount)
-            case .iir(let filter):
-                filter.process(left: leftOutput, right: rightOutput, frameCount: frameCount)
-            }
+        let right = inputRight ?? inputLeft
+        if right != UnsafePointer(rightOutput) { rightOutput.update(from: right, count: frameCount) }
+        if inputLeft != UnsafePointer(leftOutput) { leftOutput.update(from: inputLeft, count: frameCount) }
+        for stage in stages {
+            stage.process(left: leftOutput, right: rightOutput, frameCount: frameCount)
         }
     }
     // END REALTIME CALLBACK
 }
 
-nonisolated private enum EqualizerStereoStage {
-    case linear(EqualizerStereoFilterStage)
-    case copy(EqualizerStereoCopy)
-    case delay(EqualizerStereoDelay)
-    case convolution(EqualizerStereoConvolver)
-    case iir(EqualizerCustomIIRFilter)
+nonisolated private protocol EqualizerStereoStage {
+    func reset()
+    func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frameCount: Int)
 }
 
-nonisolated private final class EqualizerStereoFilterStage {
+extension EqualizerStereoCopy: EqualizerStereoStage {
+    func reset() {}
+}
+extension EqualizerStereoDelay: EqualizerStereoStage {}
+extension EqualizerStereoConvolver: EqualizerStereoStage {}
+extension EqualizerCustomIIRFilter: EqualizerStereoStage {}
+
+nonisolated private final class EqualizerStereoFilterStage: EqualizerStereoStage {
     /// nil when there are no filters; that state only applies the preamp.
     private let setup: vDSP_biquadm_Setup?
     private var leftGain: Float
     private var rightGain: Float
-    private let channels: EqualizerStereoChannels
-    private let inputPointers: UnsafeMutablePointer<UnsafePointer<Float>>
-    private let outputPointers: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
-    private let graphicFilters: [EqualizerStereoConvolver]
-
-    init(
-        channels: EqualizerStereoChannels,
-        preampLinear: Double,
-        coefficients: [BiquadCoefficients],
-        graphicFilters: [EqualizerStereoConvolver] = []
-    ) {
-        self.channels = channels
+    init(channels: EqualizerStereoChannels, preampLinear: Double, coefficients: [BiquadCoefficients]) {
         self.leftGain = channels.contains(.left) ? Float(preampLinear) : 1
         self.rightGain = channels.contains(.right) ? Float(preampLinear) : 1
-        self.graphicFilters = graphicFilters
-        self.inputPointers = UnsafeMutablePointer<UnsafePointer<Float>>.allocate(capacity: 2)
-        self.outputPointers = UnsafeMutablePointer<UnsafeMutablePointer<Float>>.allocate(capacity: 2)
-
         guard !coefficients.isEmpty else {
             self.setup = nil
             return
@@ -127,49 +74,28 @@ nonisolated private final class EqualizerStereoFilterStage {
 
     deinit {
         if let setup { vDSP_biquadm_DestroySetup(setup) }
-        inputPointers.deallocate()
-        outputPointers.deallocate()
     }
 
     func reset() {
         if let setup { vDSP_biquadm_ResetState(setup) }
-        for filter in graphicFilters { filter.reset() }
     }
 
     // BEGIN REALTIME CALLBACK
-    @inline(__always)
-    func process(
-        inputLeft: UnsafePointer<Float>,
-        inputRight: UnsafePointer<Float>?,
-        leftOutput: UnsafeMutablePointer<Float>,
-        rightOutput: UnsafeMutablePointer<Float>,
-        frameCount: Int
-    ) {
-        guard frameCount > 0 else { return }
-
-        // Mono input feeds both channels. Copy it into the right output first so
-        // each channel filters in place and channel 0 can never overwrite the
-        // buffer channel 1 still has to read.
-        let right: UnsafePointer<Float>
-        if let inputRight {
-            right = inputRight
-        } else {
-            memcpy(rightOutput, inputLeft, frameCount * MemoryLayout<Float>.size)
-            right = UnsafePointer(rightOutput)
-        }
-
+    func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frameCount: Int) {
+        let count = vDSP_Length(frameCount)
         if let setup {
-            inputPointers[0] = inputLeft
-            inputPointers[1] = right
-            outputPointers[0] = leftOutput
-            outputPointers[1] = rightOutput
-            vDSP_biquadm(setup, inputPointers, 1, outputPointers, 1, vDSP_Length(frameCount))
+            withUnsafeTemporaryAllocation(of: UnsafePointer<Float>.self, capacity: 2) { inputs in
+                withUnsafeTemporaryAllocation(of: UnsafeMutablePointer<Float>.self, capacity: 2) { outputs in
+                    inputs[0] = UnsafePointer(left)
+                    inputs[1] = UnsafePointer(right)
+                    outputs[0] = left
+                    outputs[1] = right
+                    vDSP_biquadm(setup, inputs.baseAddress!, 1, outputs.baseAddress!, 1, count)
+                }
+            }
         } else {
-            vDSP_vsmul(inputLeft, 1, &leftGain, leftOutput, 1, vDSP_Length(frameCount))
-            vDSP_vsmul(right, 1, &rightGain, rightOutput, 1, vDSP_Length(frameCount))
-        }
-        for filter in graphicFilters {
-            filter.process(left: leftOutput, right: rightOutput, frameCount: frameCount, channels: channels)
+            vDSP_vsmul(left, 1, &leftGain, left, 1, count)
+            vDSP_vsmul(right, 1, &rightGain, right, 1, count)
         }
     }
     // END REALTIME CALLBACK
@@ -186,20 +112,13 @@ nonisolated enum ParametricEqualizerPreparationError: Error, Equatable, Localize
 
     var errorDescription: String? {
         switch self {
-        case .invalidSampleRate:
-            return "Sample rate must be finite and positive."
-        case .nonFinitePreamp:
-            return "Preamp must produce a finite linear gain."
-        case .nonFiniteCoefficients:
-            return "Equalizer coefficients must be finite."
-        case .tooManyFilters(let count):
-            return "Equalizer supports at most \(ParametricEqualizerState.maximumFilterCount) filters; received \(count)."
-        case .invalidFilter(let index, let error):
-            return "Filter \(index + 1) is invalid: \(error.localizedDescription)"
-        case .invalidStereoOperation(_, let reason):
-            return reason
-        case .invalidGraphicCurve:
-            return "GraphicEQ could not produce a finite impulse response."
+        case .invalidSampleRate: "Sample rate must be finite and positive."
+        case .nonFinitePreamp: "Preamp must produce a finite linear gain."
+        case .nonFiniteCoefficients: "Equalizer coefficients must be finite."
+        case .tooManyFilters(let count): "Equalizer supports at most \(ParametricEqualizerState.maximumFilterCount) filters; received \(count)."
+        case .invalidFilter(let index, let error): "Filter \(index + 1) is invalid: \(error.localizedDescription)"
+        case .invalidStereoOperation(_, let reason): reason
+        case .invalidGraphicCurve: "GraphicEQ could not produce a finite impulse response."
         }
     }
 }
@@ -219,12 +138,12 @@ nonisolated final class ParametricEqualizerProcessor {
     }
 
     private let sampleRate: Double
-    private var stages: [EqualizerStereoStage] = []
+    private var stages: [any EqualizerStereoStage] = []
     private var channels = EqualizerStereoChannels.both
     private var scopes: [EqualizerStereoChannels] = []
     private var preamp = 0.0
     private var coefficients: [BiquadCoefficients] = []
-    private var graphicFilters: [EqualizerStereoConvolver] = []
+    private var graphicFilters: [any EqualizerStereoStage] = []
     private var filterCount = 0
     private var delaySamples = 0
     private var impulseFrames = 0
@@ -245,7 +164,8 @@ nonisolated final class ParametricEqualizerProcessor {
                     throw ParametricEqualizerPreparationError.invalidGraphicCurve(line: curve.sourceLine)
                 }
                 try reserveImpulseFrames(response.count, line: curve.sourceLine)
-                guard let filter = EqualizerStereoConvolver(impulseResponse: response) else {
+                guard let filter = EqualizerStereoConvolver(leftResponse: channels.contains(.left) ? response : nil,
+                                                           rightResponse: channels.contains(.right) ? response : nil) else {
                     throw ParametricEqualizerPreparationError.invalidGraphicCurve(line: curve.sourceLine)
                 }
                 graphicFilters.append(filter)
@@ -255,7 +175,7 @@ nonisolated final class ParametricEqualizerProcessor {
                 try add(asset)
             case .iir(let coefficients):
                 try flush()
-                stages.append(.iir(EqualizerCustomIIRFilter(coefficients, channels: channels)))
+                stages.append(EqualizerCustomIIRFilter(coefficients, channels: channels))
             case .enterInclude:
                 scopes.append(channels)
             case .leaveInclude:
@@ -291,7 +211,7 @@ nonisolated final class ParametricEqualizerProcessor {
         case .channel(let next):
             channels = next
         case .copy(let assignments):
-            stages.append(.copy(EqualizerStereoCopy(assignments: assignments)))
+            stages.append(EqualizerStereoCopy(assignments: assignments))
         case .delay(let amount):
             do {
                 let delay = try EqualizerStereoDelay(delay: amount, sampleRate: sampleRate, channels: channels)
@@ -301,7 +221,7 @@ nonisolated final class ParametricEqualizerProcessor {
                         line: line, reason: "Total delay exceeds the preset limit."
                     )
                 }
-                stages.append(.delay(delay))
+                stages.append(delay)
             } catch let error as ParametricEqualizerPreparationError {
                 throw error
             } catch {
@@ -327,7 +247,7 @@ nonisolated final class ParametricEqualizerProcessor {
                 line: asset.sourceLine, reason: "Could not prepare impulse response \(asset.filename)."
             )
         }
-        stages.append(.convolution(filter))
+        stages.append(filter)
     }
 
     private func reserveImpulseFrames(_ count: Int, line: Int) throws {
@@ -357,9 +277,10 @@ nonisolated final class ParametricEqualizerProcessor {
         }) else {
             throw ParametricEqualizerPreparationError.nonFiniteCoefficients
         }
-        stages.append(.linear(EqualizerStereoFilterStage(
-            channels: channels, preampLinear: gain, coefficients: coefficients, graphicFilters: graphicFilters
-        )))
+        if gain != 1 || !coefficients.isEmpty {
+            stages.append(EqualizerStereoFilterStage(channels: channels, preampLinear: gain, coefficients: coefficients))
+        }
+        stages.append(contentsOf: graphicFilters)
         preamp = 0
         coefficients.removeAll(keepingCapacity: true)
         graphicFilters.removeAll(keepingCapacity: true)

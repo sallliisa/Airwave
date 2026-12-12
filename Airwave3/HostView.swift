@@ -4,21 +4,6 @@ import SwiftUI
 enum HostAppearance {
     static let canvas = Color(white: 17.0 / 255)
     static let raised = Color(white: 29.0 / 255)
-    static let hover = Color.white.opacity(0.08)
-    static let cornerRadius: CGFloat = 8
-    static let audioScrollClip = UnevenRoundedRectangle(
-        topLeadingRadius: cornerRadius, topTrailingRadius: cornerRadius
-    )
-    static let audioPageSpacing: CGFloat = 14
-    static let audioSectionHeaderHeight: CGFloat = 28
-    static let audioRowHeight: CGFloat = 52
-    static let volumeSliderHeight: CGFloat = 40
-    static let setupPageAnimation = Animation.smooth(duration: 0.3)
-    static let pageFade = Animation.easeInOut(duration: 0.16)
-
-    static func powerTint(isOn: Bool) -> Color {
-        isOn ? .primary : .secondary
-    }
 }
 
 extension View {
@@ -27,46 +12,43 @@ extension View {
     }
 
     func hostPanel() -> some View {
-        background(HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
+        background(HostAppearance.raised, in: .rect(cornerRadius: 8))
     }
 }
 
-@MainActor
 struct HostWindow: View {
     static let contentSize = CGSize(width: 720, height: 540)
-
     @ObservedObject var host: HostController
     @ObservedObject var shell: ShellModel
     @ObservedObject var updates: HostUpdateManager
     let requestQuit: () -> Void
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmsQuit = false
 
-    private var showsSetup: Bool { shell.page == .setup }
-    private var modeTransition: AnyTransition { reduceMotion ? .opacity : .hostPageReveal }
-    private var selectedTab: ShellPage { showsSetup ? .effects : shell.page }
-
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 24) {
             header
-
-            ZStack(alignment: .top) {
-                if showsSetup {
+            ZStack(alignment: .topLeading) {
+                switch shell.page {
+                case .setup:
                     HostSetupView(host: host, shell: shell, step: $shell.setupCheckpoint)
-                        .transition(modeTransition)
-                } else {
-                    workspace
-                        .transition(modeTransition)
+                case .effects:
+                    EffectsPage(host: host)
+                case .mixer:
+                    HostPage(title: "Mixer", subtitle: "Set volume and output for individual apps.") {
+                        ScrollView { Mixer(host: host, compact: false) }
+                            .accessibilityIdentifier("app-mixer-list")
+                    }
+                case .settings:
+                    settings
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .padding(24)
         .frame(width: Self.contentSize.width, height: Self.contentSize.height)
         .background(HostAppearance.canvas.ignoresSafeArea())
-        .clipped()
-        .animation(reduceMotion ? nil : HostAppearance.setupPageAnimation, value: showsSetup)
-        .environment(\.colorScheme, .dark)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: shell.page)
         .preferredColorScheme(.dark)
         .confirmationDialog("Quit Airwave?", isPresented: $confirmsQuit) {
             Button("Quit Airwave", role: .destructive, action: requestQuit)
@@ -77,191 +59,125 @@ struct HostWindow: View {
     }
 
     private var header: some View {
-        HStack(spacing: 0) {
-            Color.clear.frame(height: 44)
-                .overlay(alignment: .leading) {
-                    HStack(spacing: 4) {
-                        HostBrand()
-                        if !showsSetup, let notice = host.processingNotice {
-                            HostNoticeButton(notice: notice, openTroubleshooting: openTroubleshooting)
-                                .accessibilityIdentifier("route-status")
-                                .transition(modeTransition)
-                        }
+        let setup = shell.page == .setup
+        let state = host.isEnabled ? "On" : "Off"
+        return ZStack {
+            HStack {
+                HostBrand()
+                if !setup, let notice = host.processingNotice {
+                    NoticeButton(notice: notice) {
+                        shell.showSetup()
+                        shell.setupCheckpoint = .capture
                     }
-                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityIdentifier("route-status")
                 }
-
-            ZStack {
-                if showsSetup {
-                    HostSetupProgress(host: host, step: $shell.setupCheckpoint)
-                        .transition(modeTransition)
-                } else {
-                    tabs.transition(modeTransition)
+                Spacer()
+                if !setup {
+                    Button(state, systemImage: "power") { host.setEnabled(!host.isEnabled) }
+                        .frame(width: 62)
+                        .foregroundStyle(host.isEnabled ? Color.primary : .secondary)
+                        .help(host.isEnabled ? "Bypass all effects and app volume adjustments" : "Resume audio processing")
+                        .accessibilityLabel(host.isEnabled ? "Bypass Processing" : "Resume Processing")
+                        .accessibilityValue(state)
+                        .accessibilityIdentifier("global-bypass")
+                }
+                if shell.setupCompleted {
+                    Button("Quit Airwave", systemImage: "rectangle.portrait.and.arrow.right") { confirmsQuit = true }
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.red)
+                        .help("Quit Airwave")
+                        .accessibilityIdentifier("quit-host")
                 }
             }
-            .fixedSize(horizontal: true, vertical: false)
-
-            Color.clear.frame(height: 44)
-                .overlay(alignment: .trailing) {
-                    HStack(spacing: 4) {
-                        if !showsSetup {
-                            processingButton
-                                .transition(modeTransition)
-                        }
-                        if shell.setupCompleted {
-                            quitButton.transition(modeTransition)
-                        }
-                    }
+            if setup {
+                HostSetupProgress(host: host, step: $shell.setupCheckpoint)
+            } else {
+                HStack {
+                    tab(.mixer, "Mixer", "slider.vertical.3", "app-mixer")
+                    tab(.effects, "Effects", "slider.horizontal.3", "effects")
+                    tab(.settings, "Settings", "gearshape", "application-settings")
                 }
+            }
         }
+        .buttonStyle(.borderless)
         .frame(height: 44)
-        .padding(.horizontal, 24)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
     }
 
-    private var workspace: some View {
-        ZStack(alignment: .topLeading) {
-            pageContent
-                .id(selectedTab)
-                .transition(.opacity)
-        }
-        .animation(reduceMotion || showsSetup ? nil : HostAppearance.pageFade, value: selectedTab)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    @ViewBuilder
-    private var pageContent: some View {
-        switch selectedTab {
-        case .effects:
-            HostEffectsPage(host: host).padding([.top, .horizontal], 24)
-        case .mixer:
-            HostMixerPage(host: host).padding([.top, .horizontal], 24)
-        case .settings:
-            HostSettingsPage(shell: shell, updates: updates).padding(24)
-        case .setup:
-            EmptyView()
-        }
-    }
-
-    private func openTroubleshooting() {
-        shell.showSetup()
-        shell.setupCheckpoint = .capture
-    }
-
-    private var tabs: some View {
-        HStack(spacing: 4) {
-            tab(.mixer, "Mixer", "slider.vertical.3", id: "app-mixer")
-            tab(.effects, "Effects", "slider.horizontal.3", id: "effects")
-            tab(.settings, "Settings", "gearshape", id: "application-settings")
-        }
-    }
-
-    private func tab(_ page: ShellPage, _ title: String, _ icon: String, id: String) -> some View {
-        let isSelected = shell.page == page
-        return HostHoverButton {
+    private func tab(_ page: ShellPage, _ title: String, _ icon: String, _ id: String) -> some View {
+        let selected = shell.page == page
+        return Button {
             if page == .effects { shell.showEffects() }
             else { shell.page = page }
-        } label: { hovered in
-            let hover = hovered ? HostAppearance.hover.opacity(0.45) : .clear
+        } label: {
             Label(title, systemImage: icon)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(isSelected ? Color.primary : .secondary)
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .background(isSelected ? HostAppearance.raised : hover, in: .rect(cornerRadius: HostAppearance.cornerRadius))
+                .padding(10)
+                .background(selected ? HostAppearance.raised : .clear, in: .rect(cornerRadius: 8))
                 .contentShape(.rect)
         }
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(id)
     }
 
-    private var processingButton: some View {
-        let state = host.isEnabled ? "On" : "Off"
-        return HostHeaderIconButton(symbol: "power", tint: HostAppearance.powerTint(isOn: host.isEnabled), title: state) {
-            host.setEnabled(!host.isEnabled)
-        }
-        .help(host.isEnabled ? "Bypass all effects and app volume adjustments" : "Resume audio processing")
-        .accessibilityLabel(host.isEnabled ? "Bypass Processing" : "Resume Processing")
-        .accessibilityValue(state)
-        .accessibilityIdentifier("global-bypass")
-    }
-
-    private var quitButton: some View {
-        HostHeaderIconButton(symbol: "rectangle.portrait.and.arrow.right", tint: .red) { confirmsQuit = true }
-            .controlTitle("Quit Airwave")
-            .accessibilityIdentifier("quit-host")
-    }
-}
-
-private struct HostHoverButton<Label: View>: View {
-    let action: () -> Void
-    @ViewBuilder let label: (Bool) -> Label
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: action) { label(hovered) }
-            .buttonStyle(.plain)
-            .onHover { hovered = $0 }
-    }
-}
-
-private struct HostHeaderIconButton: View {
-    let symbol: String
-    let tint: Color
-    var title: String? = nil
-    let action: () -> Void
-
-    var body: some View {
-        HostHoverButton(action: action) { hovered in
-            HStack(spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.system(size: 14, weight: .medium))
-                if let title {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 22, alignment: .leading)
-                }
-            }
-            .foregroundStyle(tint)
-            .frame(width: title == nil ? 34 : 62, height: 34)
-            .background(hovered ? Color.white.opacity(0.16) : .clear, in: .rect(cornerRadius: HostAppearance.cornerRadius))
-            .padding(5)
-            .contentShape(.rect)
-        }
-    }
-}
-
-private struct HostNoticeButton: View {
-    let notice: HostProcessingNotice
-    var openTroubleshooting: (() -> Void)?
-    @State private var showsDetails = false
-
-    var body: some View {
-        Button { showsDetails.toggle() } label: {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.orange)
-                .frame(width: 26, height: 28)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.borderless)
-        .help(notice.message)
-        .accessibilityLabel("Audio Issue")
-        .popover(isPresented: $showsDetails, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(notice.message).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("notice-details")
-                if case .captureFailure = notice, let openTroubleshooting {
-                    Button("Troubleshoot…") {
-                        showsDetails = false
-                        openTroubleshooting()
+    private var settings: some View {
+        HostPage(title: "Settings", subtitle: "Manage startup, menu bar access, and updates.") {
+            Form {
+                HostPreferenceRows(shell: shell)
+                Section {
+                    Button("Setup & Troubleshooting", systemImage: "wrench.and.screwdriver", action: shell.showSetup)
+                        .accessibilityIdentifier("setup-troubleshooting")
+                    LabeledContent {
+                        if !updates.isAvailable {
+                            Text("Unavailable in this build")
+                        } else if updates.isChecking {
+                            ProgressView().controlSize(.small).accessibilityLabel("Checking for updates")
+                        } else {
+                            Button(updates.actionTitle, action: updates.checkForUpdates)
+                                .disabled(!updates.canCheck)
+                                .accessibilityIdentifier("check-for-updates")
+                        }
+                    } label: {
+                        Label("Software Update", systemImage: "arrow.trianglehead.clockwise.rotate.90")
+                        if let status = updates.statusLabel { Text(status) }
                     }
-                    .accessibilityIdentifier("troubleshoot-capture")
+                    LabeledContent("Version", value: updates.installedVersion)
                 }
             }
-            .padding(14)
-            .frame(width: 260, alignment: .leading)
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+        }
+    }
+}
+
+struct HostPreferenceRows: View {
+    @ObservedObject var shell: ShellModel
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Toggle("Launch at Login", systemImage: "play.circle.fill",
+                   isOn: Binding(get: { shell.launchesAtLogin }, set: shell.setLaunchAtLogin))
+                .accessibilityIdentifier("launch-at-login")
+            if let error = shell.loginItemError { Text(error).foregroundStyle(.orange) }
+            Divider()
+            Toggle("Show in Menu Bar", systemImage: "menubar.rectangle",
+                   isOn: Binding(get: { shell.showsMenuBar }, set: shell.setMenuBarVisible))
+                .accessibilityIdentifier("show-in-menu-bar")
+        }
+        .toggleStyle(.switch)
+        .padding(12)
+        .hostPanel()
+    }
+}
+
+private struct HostBrand: View {
+    var size: CGFloat = 24
+
+    var body: some View {
+        HStack {
+            Image("AirwaveMark").renderingMode(.template).resizable()
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+            Text("Airwave").font(.headline)
         }
     }
 }
@@ -269,53 +185,44 @@ private struct HostNoticeButton: View {
 struct HostPage<Content: View>: View {
     let title: String
     let subtitle: String
-    var spacing = HostAppearance.audioPageSpacing
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Text(subtitle).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+            Text(subtitle).foregroundStyle(.secondary)
             content()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-private struct HostEmptyState: View {
-    let icon: String
-    let title: LocalizedStringKey
-    let detail: LocalizedStringKey
-    var action: Button<Text>?
+private struct NoticeButton: View {
+    let notice: HostProcessingNotice
+    var troubleshoot: (() -> Void)?
+    @State private var showing = false
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 30, weight: .regular))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-
-            VStack(spacing: 5) {
-                Text(title)
-                    .font(.title3.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Text(detail)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        Button("Audio Issue", systemImage: "exclamationmark.triangle") { showing.toggle() }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .foregroundStyle(.orange)
+            .help(notice.message)
+            .popover(isPresented: $showing) {
+                VStack(alignment: .leading) {
+                    Text(notice.message).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("notice-details")
+                    if case .captureFailure = notice, let troubleshoot {
+                        Button("Troubleshoot…") {
+                            showing = false
+                            troubleshoot()
+                        }
+                        .accessibilityIdentifier("troubleshoot-capture")
+                    }
+                }
+                .padding()
+                .frame(width: 260)
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 290)
-
-            if let action {
-                action.buttonStyle(.bordered)
-                    .padding(.top, 2)
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -323,224 +230,109 @@ private extension HostDeviceTarget {
     var resetTitle: String { isConnected ? "Reset Effects" : "Remove Saved Profile" }
 }
 
-@MainActor
-private struct HostEffectsPage: View {
+private struct EffectsPage: View {
     @ObservedObject var host: HostController
-
     @State private var showingEffects = false
-    @State private var configuringOutput: HostDeviceTarget?
-    @State private var pendingReset: HostDeviceTarget?
-    @State private var deviceActionsHovered = false
-    @FocusState private var deviceActionsFocused: Bool
-
-    private var devices: [HostDeviceTarget] { host.outputDevices }
-    private var liveDevice: HostDeviceTarget? { devices.first(where: \.isCurrent) }
-
-    private var editingDevice: HostDeviceTarget? {
-        devices.first { $0.id == host.editingDeviceUID }
-    }
+    @State private var configuring: HostDeviceTarget?
+    @State private var pending: HostDeviceTarget?
 
     var body: some View {
+        let devices = host.outputDevices
+        let editing = devices.first { $0.id == host.editingDeviceUID }
+        let live = devices.first(where: \.isCurrent)
         HostPage(title: "Effects", subtitle: "Build an effect chain for each audio output.") {
-            if host.editingSlots.isEmpty {
-                emptyChain.overlay(alignment: .topLeading) {
-                    if !devices.isEmpty { deviceBar }
-                }
-            } else {
-                VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
-                    if !devices.isEmpty { deviceBar }
-                    EffectChain(host: host)
-                        .id(host.editingDeviceUID)
-                        .contentMargins(.bottom, 24, for: .scrollContent)
-                        .clipShape(HostAppearance.audioScrollClip)
+            if !devices.isEmpty {
+                HStack {
+                    deviceMenu(devices, editing, live)
+                    if let editing {
+                        deviceActions(editing)
+                        if !editing.isCurrent, let live {
+                            Button("Live Output", systemImage: "arrow.uturn.backward", action: host.selectCurrentOutputForEditing)
+                                .buttonStyle(.borderless)
+                                .help("Edit the chain for \(live.name)")
+                                .accessibilityLabel("Edit Live Output")
+                                .accessibilityHint(live.name)
+                                .accessibilityIdentifier("live-output")
+                        }
+                        Spacer()
+                        Button("Add Effect…", systemImage: "plus") {
+                            host.rescan()
+                            showingEffects = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityLabel("Add Effect")
+                        .accessibilityIdentifier("add-effect")
+                    }
                 }
             }
+            if !host.editingSlots.isEmpty {
+                EffectChain(host: host).id(host.editingDeviceUID)
+            } else if editing != nil {
+                ContentUnavailableView("No effects yet", systemImage: "slider.horizontal.3",
+                                       description: Text("Add an Audio Unit to process audio for this output."))
+            } else if devices.isEmpty {
+                ContentUnavailableView("No audio output", systemImage: "speaker.slash",
+                                       description: Text("Connect a supported output to add effects."))
+            } else {
+                ContentUnavailableView("Choose a device", systemImage: "speaker.wave.2",
+                                       description: Text("Pick an output to edit its effect chain."))
+            }
         }
-        .sheet(isPresented: $showingEffects) {
-            EffectPicker(host: host, add: host.addEditing)
-        }
-        .sheet(item: $configuringOutput) { target in
-            HostOutputConfigurationView(host: host, target: target)
-        }
-        .confirmationDialog(pendingReset?.resetTitle ?? "", isPresented: Binding(
-            get: { pendingReset != nil }, set: { if !$0 { pendingReset = nil } }
-        ), titleVisibility: .visible, presenting: pendingReset) { device in
+        .sheet(isPresented: $showingEffects) { EffectPicker(host: host, add: host.addEditing) }
+        .sheet(item: $configuring) { OutputConfiguration(host: host, target: $0) }
+        .onChange(of: host.editingDeviceUID) { showingEffects = false }
+        .confirmationDialog(pending?.resetTitle ?? "", isPresented: Binding(
+            get: { pending != nil }, set: { if !$0 { pending = nil } }
+        ), titleVisibility: .visible, presenting: pending) { device in
             Button(device.resetTitle, role: .destructive) {
                 if device.isConnected { host.resetEffects(for: device.id) }
                 else { host.removeSavedProfile(for: device.id) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { device in
-            if device.isConnected {
-                Text("This clears the effect chain for \(device.name).")
-            } else {
-                Text("This removes \(device.name) from Airwave, along with its saved effects and channel settings.")
-            }
+            Text(device.isConnected ? "This clears the effect chain for \(device.name)." :
+                "This removes \(device.name) from Airwave, along with its saved effects and channel settings.")
         }
-        .onChange(of: host.editingDeviceUID) { showingEffects = false }
     }
 
-    private var deviceBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                deviceMenu(editingDevice)
-                if let editingDevice { deviceActions(for: editingDevice) }
-            }
-            if let editingDevice, !editingDevice.isCurrent, let live = liveDevice {
-                HostHoverButton(action: host.selectCurrentOutputForEditing) { hovered in
-                    Label("Live Output", systemImage: "arrow.uturn.backward")
-                        .font(.callout)
-                        .foregroundStyle(hovered ? Color.primary : .secondary)
-                        .contentShape(.rect)
-                }
-                .id(editingDevice.id)
-                .help("Edit the chain for \(live.name)")
-                .accessibilityLabel("Edit Live Output")
-                .accessibilityHint(live.name)
-                .accessibilityIdentifier("live-output")
-            }
-
-            Spacer(minLength: 12)
-
-            if editingDevice != nil {
-                Button {
-                    host.rescan()
-                    showingEffects = true
-                } label: {
-                    Label("Add Effect…", systemImage: "plus")
-                }
-                .buttonStyle(.borderedProminent)
-                .fixedSize()
-                .accessibilityLabel("Add Effect")
-                .accessibilityIdentifier("add-effect")
-            }
-        }
-        .frame(minHeight: HostAppearance.audioSectionHeaderHeight)
-    }
-
-    private func deviceMenu(_ editingDevice: HostDeviceTarget?) -> some View {
-        Menu {
+    private func deviceMenu(_ devices: [HostDeviceTarget], _ editing: HostDeviceTarget?, _ live: HostDeviceTarget?) -> some View {
+        let name = editing?.name ?? "Choose Device"
+        let current = editing?.isCurrent == true
+        return Menu {
             ForEach(devices) { device in
-                Button {
-                    host.selectEditingDevice(device.id)
-                } label: {
-                    if device.id == editingDevice?.id {
-                        Label(device.name, systemImage: "checkmark")
-                    } else if device.isCurrent {
-                        Label(device.name, systemImage: "speaker.wave.2")
-                    } else {
-                        Text(device.name)
-                    }
+                Button { host.selectEditingDevice(device.id) } label: {
+                    if device.id == editing?.id { Label(device.name, systemImage: "checkmark") }
+                    else if device.isCurrent { Label(device.name, systemImage: "speaker.wave.2") }
+                    else { Text(device.name) }
                 }
                 .accessibilityIdentifier("edit-device.\(device.id)")
             }
         } label: {
-            HStack(spacing: 6) {
-                if editingDevice?.isCurrent == true {
-                    Image(systemName: "speaker.wave.2").accessibilityHidden(true)
-                }
-                Text(editingDevice?.name ?? "Choose Device")
-                    .font(.callout.weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 190)
+            HStack {
+                if current { Image(systemName: "speaker.wave.2") }
+                Text(name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 190)
             }
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .help(devicePickerHelp(for: editingDevice))
+        .fixedSize()
+        .help(current ? name : live.map { "Editing \(name). \($0.name) is the live output." } ?? name)
         .accessibilityLabel("Editing audio device")
-        .accessibilityValue(editingDevice.map { $0.isCurrent ? "\($0.name), live output" : $0.name } ?? "")
+        .accessibilityValue(current ? "\(name), live output" : editing?.name ?? "")
         .accessibilityIdentifier("current-output")
     }
 
-    private func devicePickerHelp(for device: HostDeviceTarget?) -> String {
-        guard let device else { return "Choose Device" }
-        if !device.isCurrent, let liveDevice {
-            return "Editing \(device.name). \(liveDevice.name) is the live output."
+    private func deviceActions(_ device: HostDeviceTarget) -> some View {
+        Actions(name: device.name) {
+            Button("Configure Output…") { configuring = device }
+                .disabled(!(2...16).contains(device.outputChannelCount) && device.outputChannels == nil)
+            Divider()
+            Button("\(device.resetTitle)…", role: .destructive) { pending = device }
+                .disabled(device.isConnected ? host.editingSlots.isEmpty : !device.hasProfile)
         }
-        return device.name
-    }
-
-    private func deviceActions(for device: HostDeviceTarget) -> some View {
-        HostActionMenuButton(title: "More actions for \(device.name)", groups: [
-            [.init(title: "Configure Output…",
-                   isEnabled: (2...16).contains(device.outputChannelCount) || device.outputChannels != nil) {
-                configuringOutput = device
-            }],
-            [.init(title: "\(device.resetTitle)…", isEnabled: device.isConnected ? !host.editingSlots.isEmpty : device.hasProfile,
-                   isDestructive: true) {
-                pendingReset = device
-            }]
-        ], hovered: deviceActionsHovered, focused: deviceActionsFocused, compact: true)
-        .onHover { deviceActionsHovered = $0 }
-        .focused($deviceActionsFocused)
         .accessibilityIdentifier("device-actions")
     }
-
-    @ViewBuilder
-    private var emptyChain: some View {
-        if editingDevice != nil {
-            HostEmptyState(icon: "slider.horizontal.3", title: "No effects yet",
-                           detail: "Add an Audio Unit to process audio for this output.")
-        } else if !devices.isEmpty {
-            HostEmptyState(icon: "speaker.wave.2", title: "Choose a device",
-                           detail: "Pick an output to edit its effect chain.")
-        } else {
-            HostEmptyState(icon: "speaker.slash", title: "No audio output",
-                           detail: "Connect a supported output to add effects.")
-        }
-    }
 }
 
-struct HostBrand: View {
-    var markSize: CGFloat = 24
-    var titleFont: Font = .headline
-
-    var body: some View {
-        HStack(spacing: markSize > 16 ? 12 : 8) {
-            Image("AirwaveMark")
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(width: markSize, height: markSize)
-                .accessibilityHidden(true)
-            Text("Airwave").font(titleFont)
-        }
-    }
-}
-
-struct HostSettingsRow<Trailing: View>: View {
-    let icon: String
-    let title: String
-    var subtitle: String?
-    var iconColor: Color = .secondary
-    @ViewBuilder let trailing: () -> Trailing
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 13))
-                .foregroundStyle(iconColor)
-                .frame(width: 20)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 12))
-                if let subtitle {
-                    Text(subtitle).font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 8)
-            trailing()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(minHeight: 44)
-    }
-}
-
-private struct HostOutputConfigurationView: View {
+private struct OutputConfiguration: View {
     @ObservedObject var host: HostController
     let target: HostDeviceTarget
     @Environment(\.dismiss) private var dismiss
@@ -625,367 +417,6 @@ private struct HostOutputConfigurationView: View {
     }
 }
 
-@MainActor
-private struct HostMixerPage: View {
-    @ObservedObject var host: HostController
-
-    var body: some View {
-        let recent = host.recentMixerRows
-        let saved = host.mixerRows.filter { $0.isAdjusted && !$0.isRecent }
-        let connectedDevices = host.connectedOutputDevices
-        let routableDevices = connectedDevices.filter(\.canRouteApps)
-        HostPage(title: "Mixer", subtitle: "Set volume and output for individual apps.") {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
-                        sectionHeading("Applications")
-                        if recent.isEmpty {
-                            Text("Play audio to see apps here.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            appRows(recent, routableDevices: routableDevices)
-                        }
-                        if !saved.isEmpty {
-                            HostMixerDisclosure(title: "Saved Adjustments", identifier: "saved-adjustments") {
-                                appRows(saved, routableDevices: routableDevices)
-                            }
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: HostAppearance.audioPageSpacing) {
-                        sectionHeading("Output Devices")
-                        HostOutputVolumeRows(host: host, devices: connectedDevices)
-                    }
-                }
-            }
-            .contentMargins(.bottom, 24, for: .scrollContent)
-            .clipShape(HostAppearance.audioScrollClip)
-            .accessibilityIdentifier("app-mixer-list")
-        }
-    }
-
-    private func sectionHeading(_ title: String) -> some View {
-        HStack(spacing: 12) {
-            Text(title)
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-            Rectangle()
-                .fill(Color(nsColor: .separatorColor))
-                .frame(height: 1)
-                .accessibilityHidden(true)
-        }
-        .frame(minHeight: HostAppearance.audioSectionHeaderHeight)
-    }
-
-    private func appRows(_ rows: [AppMixerRow], routableDevices: [HostDeviceTarget]) -> some View {
-        LazyVStack(spacing: 0) {
-            ForEach(rows) { row in
-                HostMixerRow(host: host, row: row, routableDevices: routableDevices,
-                             fallbackOutputName: host.appOutputFallback(for: row))
-                if rows.last?.id != row.id { Divider().padding(.leading, 42) }
-            }
-        }
-        .hostPanel()
-    }
-}
-
-private struct HostMixerDisclosure<Content: View>: View {
-    let title: String
-    let identifier: String
-    var font: Font = .callout.weight(.medium)
-    var trailingChevron = false
-    @ViewBuilder let content: () -> Content
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isExpanded = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    isExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if !trailingChevron { chevron }
-                    Text(title).font(font)
-                    Spacer(minLength: 0)
-                    if trailingChevron { chevron }
-                }
-                .frame(minHeight: 20)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier(identifier)
-
-            if isExpanded {
-                content().transition(.opacity)
-            }
-        }
-    }
-
-    private var chevron: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 9, weight: .semibold))
-            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-            .frame(width: 10)
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-    }
-}
-
-@MainActor
-private struct HostOutputVolumeRows: View {
-    @ObservedObject var host: HostController
-    let devices: [HostDeviceTarget]
-    var compact = false
-
-    var body: some View {
-        if devices.isEmpty {
-            Text("No connected outputs.")
-                .font(compact ? .caption : .callout)
-                .foregroundStyle(.secondary)
-        } else {
-            VStack(spacing: 0) {
-                ForEach(devices) { device in
-                    HStack(spacing: 8) {
-                        Text(device.name)
-                            .font(.system(size: 12))
-                            .lineLimit(1)
-                            .frame(width: compact ? 134 : 184, alignment: .leading)
-                            .help(device.name)
-                        if let volume = host.outputVolumes[device.id] {
-                            let level = Binding(get: { host.outputVolumes[device.id] ?? volume },
-                                                set: { host.setOutputVolume($0, for: device.id) })
-                            HostVolumeSlider(value: level, maximum: 1, label: "\(device.name) volume",
-                                             identifier: "output-volume.\(device.id)")
-                                .frame(height: HostAppearance.volumeSliderHeight)
-                            Color.clear.frame(width: 30)
-                                .overlay {
-                                    if device.isCurrent {
-                                        Image(systemName: "keyboard")
-                                            .foregroundStyle(.secondary)
-                                            .help("Your Mac’s volume keys control this output.")
-                                            .accessibilityLabel("Controlled by volume keys")
-                                    }
-                                }
-                        } else {
-                            Spacer()
-                            Text("Volume unavailable")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, compact ? 0 : 12)
-                    .frame(height: compact ? HostAppearance.volumeSliderHeight : HostAppearance.audioRowHeight)
-                    .overlay(alignment: .bottom) {
-                        if !compact, devices.last?.id != device.id { Divider().padding(.leading, 12) }
-                    }
-                }
-            }
-            .background(compact ? Color.clear : HostAppearance.raised, in: .rect(cornerRadius: HostAppearance.cornerRadius))
-        }
-    }
-}
-
-@MainActor
-private struct HostMixerRow: View {
-    let host: HostController
-    let row: AppMixerRow
-    var compact = false
-    var routableDevices: [HostDeviceTarget] = []
-    var fallbackOutputName: String?
-
-    private var muteAction: String { row.isMuted ? "Unmute \(row.name)" : "Mute \(row.name)" }
-
-    private var outputMenu: some View {
-        let pinnedDevice = routableDevices.first { $0.id == row.output?.uid }
-        let selected = pinnedDevice?.name ?? row.output?.name
-        let title = fallbackOutputName.map { "Using \($0)" } ?? selected ?? "Follow System Output"
-        return Menu {
-            outputOption("Follow System Output", uid: nil)
-            if let pin = row.output, pinnedDevice == nil {
-                Label("\(pin.name) (Unavailable)", systemImage: "checkmark")
-            }
-            if !routableDevices.isEmpty {
-                Divider()
-                ForEach(routableDevices) { device in
-                    outputOption(device.name, uid: device.id)
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(title)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .accessibilityHidden(true)
-            }
-            .foregroundStyle(.secondary)
-            .contentShape(.rect)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize(horizontal: false, vertical: true)
-        .help(fallbackOutputName.map { "Pinned to \(selected ?? "output"). Using \($0)." } ?? title)
-        .accessibilityLabel("\(row.name) output")
-        .accessibilityValue(title)
-        .accessibilityIdentifier("app-mixer-output.\(row.id)")
-    }
-
-    private func outputOption(_ name: String, uid: String?) -> some View {
-        Button {
-            host.setAppOutput(uid, for: row.id)
-        } label: {
-            if row.output?.uid == uid {
-                Label(name, systemImage: "checkmark")
-            } else {
-                Text(name)
-            }
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Group {
-                if let icon = row.icon {
-                    Image(nsImage: icon).resizable().scaledToFit()
-                } else {
-                    Image(systemName: "app").foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 20, height: 20)
-            .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.name)
-                    .font(.system(size: 12))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(row.name)
-                    .accessibilityIdentifier("app-mixer-name.\(row.id)")
-                if !compact { outputMenu }
-            }
-            .frame(width: compact ? 106 : 156, alignment: .leading)
-
-            let level = Binding(get: { host.mixerRows.first(where: { $0.id == row.id })?.volume ?? row.volume },
-                                set: { host.setAppVolume($0, for: row.id) })
-            HostVolumeSlider(value: level, maximum: 100, label: "\(row.name) volume",
-                             identifier: "app-mixer-volume.\(row.id)", isMuted: row.isMuted)
-                .frame(height: HostAppearance.volumeSliderHeight)
-
-            Button {
-                host.setAppMuted(!row.isMuted, for: row.id)
-            } label: {
-                Image(systemName: row.isMuted ? "speaker.slash" : "speaker.wave.2")
-                    .foregroundStyle(row.isMuted ? Color.accentColor : .primary)
-                    .frame(width: 30, height: 28)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .controlTitle(muteAction)
-            .accessibilityIdentifier("app-mixer-mute.\(row.id)")
-
-        }
-        .padding(.horizontal, 12)
-        .frame(height: compact ? HostAppearance.volumeSliderHeight : HostAppearance.audioRowHeight)
-        .contentShape(.rect)
-        .contextMenu {
-            if !compact, row.isAdjusted, !row.isRecent {
-                Button("Clear Saved Adjustment") { host.resetAppAdjustment(for: row.id) }
-            }
-        }
-    }
-}
-
-private struct HostSettingsPage: View {
-    @ObservedObject var shell: ShellModel
-    @ObservedObject var updates: HostUpdateManager
-
-    var body: some View {
-        HostPage(title: "Settings", subtitle: "Manage startup, menu bar access, and updates.") {
-            ScrollView {
-                VStack(spacing: 16) {
-                    HostPreferenceRows(shell: shell)
-                    utilityRows
-                }
-                .frame(maxWidth: 520)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 4)
-            }
-        }
-    }
-
-    private var utilityRows: some View {
-        VStack(spacing: 0) {
-            Button(action: shell.showSetup) {
-                HostSettingsRow(icon: "wrench.and.screwdriver", title: "Setup & Troubleshooting") {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Setup & Troubleshooting")
-            .accessibilityIdentifier("setup-troubleshooting")
-
-            Divider().padding(.leading, 42)
-            HostSettingsRow(icon: "arrow.trianglehead.clockwise.rotate.90",
-                            title: "Software Update", subtitle: updates.statusLabel) {
-                if !updates.isAvailable {
-                    Text("Unavailable in this build")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                } else if updates.isChecking {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel("Checking for updates")
-                } else {
-                    Button(updates.actionTitle, action: updates.checkForUpdates)
-                        .controlSize(.small)
-                        .disabled(!updates.canCheck)
-                        .accessibilityIdentifier("check-for-updates")
-                }
-            }
-            Divider().padding(.leading, 42)
-            HostSettingsRow(icon: "info", title: "Version") {
-                Text(updates.installedVersion)
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .hostPanel()
-    }
-}
-
-struct HostPreferenceRows: View {
-    @ObservedObject var shell: ShellModel
-
-    var body: some View {
-        VStack(spacing: 0) {
-            preference("Launch at Login", icon: "play.circle.fill", id: "launch-at-login",
-                       isOn: { shell.launchesAtLogin }, set: shell.setLaunchAtLogin, error: shell.loginItemError)
-            Divider().padding(.leading, 42)
-            preference("Show in Menu Bar", icon: "menubar.rectangle", id: "show-in-menu-bar",
-                       isOn: { shell.showsMenuBar }, set: shell.setMenuBarVisible)
-        }
-        .hostPanel()
-    }
-
-    private func preference(_ title: String, icon: String, id: String, isOn: @escaping () -> Bool,
-                            set: @escaping (Bool) -> Void, error: String? = nil) -> some View {
-        HostSettingsRow(icon: icon, title: title, subtitle: error, iconColor: error == nil ? .secondary : .orange) {
-            Toggle(title, isOn: Binding(get: isOn, set: set))
-                .labelsHidden().toggleStyle(.switch).accessibilityIdentifier(id)
-        }
-    }
-}
-
-@MainActor
 struct HostMenuPopover: View {
     @ObservedObject var host: HostController
     @ObservedObject var shell: ShellModel
@@ -994,670 +425,402 @@ struct HostMenuPopover: View {
     let quit: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                HostBrand(markSize: 16, titleFont: .system(size: 13, weight: .semibold))
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            divider
-            processingStatus
-            if shell.setupCompleted {
-                appVolume
-                outputVolume
-                divider
-            }
-            VStack(spacing: 2) {
-                if !shell.setupCompleted {
-                    menuAction("Complete Set Up…", action: openSetup)
+        VStack(alignment: .leading, spacing: 10) {
+            HostBrand(size: 16)
+            Divider()
+            if shell.setupCompleted && !host.isEnabled {
+                HStack {
+                    Text("Processing off").foregroundStyle(.orange)
+                    Spacer()
+                    Button("Resume") { host.setEnabled(true) }
+                        .accessibilityLabel("Resume Processing")
+                        .accessibilityIdentifier("menu-resume-processing")
                 }
-                menuAction("Settings…", action: openWindow)
             }
-            .padding(.vertical, 4)
-            divider
-            menuAction("Quit Airwave", action: quit)
-                .padding(.vertical, 4)
+            if let notice = host.processingNotice {
+                DisclosureGroup {
+                    Text(notice.message).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("menu-warning-details")
+                    if case .captureFailure = notice { Button("Troubleshoot…", action: openSetup) }
+                } label: {
+                    Label("Audio Issue", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+                .accessibilityIdentifier("menu-audio-issue")
+            }
+            if shell.setupCompleted {
+                Mixer(host: host, compact: true)
+                Divider()
+            } else {
+                action("Complete Set Up…", openSetup)
+            }
+            action("Settings…", openWindow)
+            Divider()
+            action("Quit Airwave", quit)
         }
-        .frame(width: shell.setupCompleted ? 340 : 280)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .padding(14)
+        .frame(width: shell.setupCompleted ? 352 : 292)
         .environment(\.colorScheme, .dark)
         .background(HostAppearance.canvas)
     }
 
-    @ViewBuilder
-    private var processingStatus: some View {
-        let notice = host.processingNotice
-        let canResume = shell.setupCompleted && !host.isEnabled
-        if canResume || notice != nil {
-            VStack(alignment: .leading, spacing: 8) {
-                if canResume {
-                    HStack {
-                        Text("Processing off")
-                            .font(.callout)
-                            .foregroundStyle(.orange)
-                        Spacer()
-                        Button("Resume") { host.setEnabled(true) }
-                            .controlSize(.small)
-                            .accessibilityLabel("Resume Processing")
-                            .accessibilityIdentifier("menu-resume-processing")
-                    }
-                }
-                if let notice {
-                    DisclosureGroup {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(notice.message)
-                                .font(.callout)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("menu-warning-details")
-                            if case .captureFailure = notice {
-                                Button("Troubleshoot…", action: openSetup)
-                                    .controlSize(.small)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 6)
-                    } label: {
-                        Label("Audio Issue", systemImage: "exclamationmark.triangle")
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.orange)
-                    }
-                    .accessibilityIdentifier("menu-audio-issue")
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            divider
+    private func action(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
         }
+        .buttonStyle(.borderless)
     }
+}
 
-    private var appVolume: some View {
-        let mixerRows = host.recentMixerRows
-        return VStack(alignment: .leading, spacing: 0) {
-            Text("Applications")
-                .font(.system(size: 12, weight: .semibold))
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
-                .padding(.bottom, 4)
-                .accessibilityAddTraits(.isHeader)
-            if mixerRows.isEmpty {
-                Text("Play audio to see apps here.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(mixerRows) { row in
-                            HostMixerRow(host: host, row: row, compact: true)
-                        }
-                    }
-                }
-                .frame(height: CGFloat(min(mixerRows.count, 6)) * HostAppearance.volumeSliderHeight)
-                .accessibilityIdentifier("menu-app-mixer-list")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
+private struct Mixer: View {
+    @ObservedObject var host: HostController
+    let compact: Bool
+    @State private var expanded = false
 
-    private var outputVolume: some View {
+    var body: some View {
+        let recent = host.recentMixerRows
+        let saved = host.mixerRows.filter { $0.isAdjusted && !$0.isRecent }
         let devices = host.connectedOutputDevices
-        let rows = HostOutputVolumeRows(host: host, devices: devices, compact: true)
-        return HostMixerDisclosure(title: "Output Devices", identifier: "menu-output-volume",
-                                   font: .system(size: 12, weight: .semibold), trailingChevron: true) {
-            if devices.isEmpty {
-                rows
+        VStack(alignment: .leading, spacing: compact ? 8 : 14) {
+            Text("Applications").font(.headline).accessibilityAddTraits(.isHeader)
+            if recent.isEmpty {
+                Text("Play audio to see apps here.").foregroundStyle(.secondary)
+            } else if compact {
+                ScrollView { rows(recent, content: app) }
+                    .frame(height: CGFloat(min(6, recent.count)) * 40)
+                    .accessibilityIdentifier("menu-app-mixer-list")
             } else {
-                ScrollView { rows }
-                    .frame(height: CGFloat(min(devices.count, 5)) * HostAppearance.volumeSliderHeight)
+                rows(recent, content: app)
+            }
+            if compact || !saved.isEmpty {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack {
+                        Text(compact ? "Output Devices" : "Saved Adjustments")
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+                    }
+                    .font(.headline)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier(compact ? "menu-output-volume" : "saved-adjustments")
+                if !compact, expanded { rows(saved, content: app) }
+            }
+            if !compact { Text("Output Devices").font(.headline).accessibilityAddTraits(.isHeader) }
+            if !compact || expanded {
+                if devices.isEmpty {
+                    Text("No connected outputs.").foregroundStyle(.secondary)
+                } else if compact {
+                    ScrollView { rows(devices, content: output) }
+                        .frame(height: CGFloat(min(5, devices.count)) * 40)
+                } else {
+                    rows(devices, content: output)
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .font(.callout)
     }
 
-    private var divider: some View { Divider().padding(.horizontal, 10) }
+    private func rows<Item: Identifiable, Row: View>(_ items: [Item], content: @escaping (Item) -> Row) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(items) { item in
+                content(item).frame(height: compact ? 40 : 52)
+                if !compact, item.id != items.last?.id { Divider() }
+            }
+        }
+        .padding(.horizontal, compact ? 0 : 12)
+        .background(compact ? .clear : HostAppearance.raised, in: .rect(cornerRadius: 8))
+    }
 
-    private func menuAction(_ title: String, action: @escaping () -> Void) -> some View {
-        HostHoverButton(action: action) { hovered in
-            Text(title)
-                .font(.system(size: 12))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(hovered ? HostAppearance.hover : .clear, in: .rect(cornerRadius: 12))
-                .contentShape(.rect)
+    private func output(_ device: HostDeviceTarget) -> some View {
+        HStack {
+            Text(device.name).lineLimit(1).help(device.name)
+                .frame(width: compact ? 134 : 184, alignment: .leading)
+            if let volume = host.outputVolumes[device.id] {
+                let level = Binding(get: { host.outputVolumes[device.id] ?? volume },
+                                    set: { host.setOutputVolume($0, for: device.id) })
+                HostVolumeSlider(value: level, maximum: 1, label: "\(device.name) volume",
+                                 identifier: "output-volume.\(device.id)")
+                Image(systemName: "keyboard")
+                    .frame(width: 30)
+                    .help("Your Mac’s volume keys control this output.")
+                    .accessibilityLabel("Controlled by volume keys")
+                    .opacity(device.isCurrent ? 1 : 0)
+            } else {
+                Spacer()
+                Text("Volume unavailable").font(.caption)
+            }
         }
     }
-}
 
-extension AnyTransition {
-    static var hostPageReveal: Self {
-        .modifier(active: HostPageReveal(revealed: false), identity: HostPageReveal(revealed: true))
+    private func app(_ row: AppMixerRow) -> some View {
+        HStack {
+            (row.icon.map { Image(nsImage: $0) } ?? Image(systemName: "app"))
+                .resizable().scaledToFit().frame(width: 20, height: 20).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.name).lineLimit(1).help(row.name)
+                    .accessibilityIdentifier("app-mixer-name.\(row.id)")
+                if !compact { outputMenu(row) }
+            }
+            .frame(width: compact ? 106 : 156, alignment: .leading)
+            let level = Binding(get: { host.mixerRows.first(where: { $0.id == row.id })?.volume ?? row.volume },
+                                set: { host.setAppVolume($0, for: row.id) })
+            HostVolumeSlider(value: level, maximum: 100, label: "\(row.name) volume",
+                             identifier: "app-mixer-volume.\(row.id)", isMuted: row.isMuted)
+            Button { host.setAppMuted(!row.isMuted, for: row.id) } label: {
+                Image(systemName: row.isMuted ? "speaker.slash" : "speaker.wave.2")
+                    .foregroundStyle(row.isMuted ? Color.accentColor : .primary)
+                    .frame(width: 30, height: 28).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .controlTitle(row.isMuted ? "Unmute \(row.name)" : "Mute \(row.name)")
+            .accessibilityIdentifier("app-mixer-mute.\(row.id)")
+        }
+        .contentShape(.rect)
+        .contextMenu {
+            if !compact, row.isAdjusted, !row.isRecent {
+                Button("Clear Saved Adjustment") { host.resetAppAdjustment(for: row.id) }
+            }
+        }
+    }
+
+    private func outputMenu(_ row: AppMixerRow) -> some View {
+        let devices = host.connectedOutputDevices.filter(\.canRouteApps)
+        let pinned = devices.first { $0.id == row.output?.uid }
+        let fallback = host.appOutputFallback(for: row)
+        let selected = pinned?.name ?? row.output?.name ?? "Follow System Output"
+        let title = fallback.map { "Using \($0)" } ?? selected
+        let selection = Binding(get: { row.output?.uid }, set: { host.setAppOutput($0, for: row.id) })
+        return Menu(title) {
+            Picker("Output", selection: selection) {
+                Text("Follow System Output").tag(nil as String?)
+                if let pin = row.output, pinned == nil {
+                    Text("\(pin.name) (Unavailable)").tag(Optional(pin.uid)).disabled(true)
+                }
+                ForEach(devices) { Text($0.name).tag(Optional($0.id)) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .font(.caption)
+        .lineLimit(1)
+        .help(fallback.map { "Pinned to \(selected). Using \($0)." } ?? title)
+        .accessibilityLabel("\(row.name) output")
+        .accessibilityValue(title)
+        .accessibilityIdentifier("app-mixer-output.\(row.id)")
     }
 }
 
-private struct HostPageReveal: ViewModifier {
-    let revealed: Bool
-
-    func body(content: Content) -> some View {
-        content.scaleEffect(revealed ? 1 : 0.97)
-            .blur(radius: revealed ? 0 : 8)
-            .opacity(revealed ? 1 : 0)
-    }
-}
-
-@MainActor
 struct HostEditorHeader: View {
     static let height: CGFloat = 44
-
     @ObservedObject var host: HostController
     let slot: EffectSlot
     let deviceUID: String
 
     var body: some View {
         let current = host.effectSlot(slot.id, for: deviceUID)
-        let bypassed = current?.isBypassed ?? true
-        let state = bypassed ? "Off" : "On"
-        let actionTitle = bypassed ? "Enable \(slot.name)" : "Bypass \(slot.name)"
-
-        HStack(spacing: 8) {
-            Text(slot.name)
-                .font(.system(size: 15, weight: .semibold))
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
+        HStack {
+            Text(slot.name).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("editor-effect-title")
-
-            Spacer(minLength: 0)
-
-            HostHeaderIconButton(symbol: "power", tint: HostAppearance.powerTint(isOn: !bypassed)) {
-                host.setBypass(slot.id, !bypassed, for: deviceUID)
-            }
-            .disabled(current == nil || current?.migrationIssue != nil)
-            .controlTitle(actionTitle)
-            .accessibilityValue(state)
-            .accessibilityIdentifier("editor-bypass-effect")
+            Spacer()
+            BypassButton(slot: current ?? slot) { host.setBypass(slot.id, $0, for: deviceUID) }
+                .disabled(current == nil || current?.migrationIssue != nil)
+                .accessibilityIdentifier("editor-bypass-effect")
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 9)
+        .padding(.horizontal, 14)
         .frame(height: Self.height)
         .background(HostAppearance.canvas)
     }
 }
 
-@MainActor
-struct EffectChain: View {
-    private struct Drag {
-        let id: UUID
-        let startY: CGFloat
-        let startScrollY: CGFloat
-        var location: CGPoint
-
-        func displacement(at scrollY: CGFloat) -> CGFloat {
-            location.y - startY + scrollY - startScrollY
-        }
-    }
-
-    @ObservedObject var host: HostController
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var drag: Drag?
-    @State private var liftedID: UUID?
-    @State private var escapeMonitor: Any?
-    @State private var viewport = CGRect.zero
-    @State private var scrollY: CGFloat = 0
-    @State private var scrollPosition = ScrollPosition()
-    @State private var hover: EffectRow.Hover?
-
-    private let rowHeight = HostAppearance.audioRowHeight
-    private var slots: [EffectSlot] { host.editingSlots }
-    private var chainHeight: CGFloat { CGFloat(slots.count) * rowHeight }
-    private var spring: Animation? { reduceMotion ? nil : .interactiveSpring(duration: 0.24, extraBounce: 0) }
+private struct BypassButton: View {
+    let slot: EffectSlot
+    let set: (Bool) -> Void
 
     var body: some View {
-        let issues = host.editingSlotIssues
-        let movePreview = drag.flatMap(reorder)
-        ScrollView {
-            ZStack(alignment: .top) {
-                ForEach(Array(slots.enumerated()), id: \.element.id) { index, slot in
-                    let isDragged = drag?.id == slot.id
-                    EffectRow(
-                        host: host, slot: slot, issue: issues[slot.id],
-                        isLifted: isDragged && !reduceMotion, index: index, count: slots.count,
-                        move: { distance in withAnimation(spring) { move(from: index, to: index + distance) } },
-                        startDrag: { start, location in startDrag(slot.id, from: start, at: location) },
-                        updateDrag: { drag?.location = $0 },
-                        endDrag: { finishDrag(at: $0) }, hover: $hover
-                    )
-                    .offset(y: rowPosition(index, move: movePreview))
-                    .zIndex(liftedID == slot.id ? 1 : 0)
-                    .animation(isDragged ? nil : spring, value: movePreview?.target)
-                }
-                if reduceMotion, let (source, target) = movePreview, target != source {
-                    let boundary = target > source ? target + 1 : target
-                    Capsule()
-                        .fill(Color.accentColor)
-                        .frame(height: 2)
-                        .padding(.horizontal, 6)
-                        .offset(y: min(chainHeight - 2, max(0, CGFloat(boundary) * rowHeight - 1)))
-                        .zIndex(2)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(height: chainHeight, alignment: .top)
-            .hostPanel()
+        Button { set(!slot.isBypassed) } label: {
+            Image(systemName: "power")
+                .foregroundStyle(slot.isBypassed ? Color.secondary : .primary)
+                .frame(width: 32, height: 32).contentShape(.rect)
         }
-        .defaultScrollAnchor(.top)
-        .scrollPosition($scrollPosition)
-        .onScrollGeometryChange(for: CGFloat.self, of: { $0.visibleRect.minY }) { _, y in
-            scrollY = y
-            hover = nil
-        }
-        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { viewport = $0 }
-        .task(id: scrollStep) { await scrollWhileDragging(step: scrollStep) }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            hover = nil
-            finishDrag()
-        }
-        .onDisappear { removeEscapeMonitor() }
-        .accessibilityIdentifier("effect-chain")
+        .buttonStyle(.borderless)
+        .controlTitle(slot.isBypassed ? "Enable \(slot.name)" : "Bypass \(slot.name)")
+        .accessibilityValue(slot.isBypassed ? "Off" : "On")
     }
+}
 
-    private typealias Reorder = (source: Int, target: Int)
+struct EffectChain: View {
+    @ObservedObject var host: HostController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dragging: UUID?
+    @State private var startY: CGFloat = 0
+    @State private var pointer = CGPoint.zero
+    @State private var viewport = CGRect.zero
+    @State private var scrollY: CGFloat = 0
+    @State private var position = ScrollPosition()
+    @State private var monitor: Any?
 
-    private func rowPosition(_ index: Int, move: Reorder?) -> CGFloat {
-        let initial = CGFloat(index) * rowHeight
-        guard !reduceMotion, let drag, let (source, target) = move else { return initial }
-        if index == source { return initial + drag.displacement(at: scrollY) }
-        if source < index, index <= target { return initial - rowHeight }
-        if target <= index, index < source { return initial + rowHeight }
-        return initial
-    }
+    private let height: CGFloat = 52
+    private var slots: [EffectSlot] { host.editingSlots }
+    private var offset: CGFloat { pointer.y + scrollY - startY }
+    private var spring: Animation? { reduceMotion ? nil : .interactiveSpring(duration: 0.24) }
+    private var limit: CGFloat { max(0, CGFloat(slots.count) * height - viewport.height) }
 
-    private func reorder(_ drag: Drag) -> Reorder? {
-        guard let source = slots.firstIndex(where: { $0.id == drag.id }) else { return nil }
-        let rowsMoved = Int((drag.displacement(at: scrollY) / rowHeight).rounded())
-        return (source, min(slots.count - 1, max(0, source + rowsMoved)))
+    private var move: (source: Int, target: Int)? {
+        guard let dragging, let source = slots.firstIndex(where: { $0.id == dragging }) else { return nil }
+        return (source, min(slots.count - 1, max(0, source + Int((offset / height).rounded()))))
     }
 
     private var scrollStep: CGFloat {
-        guard let drag, viewport.contains(drag.location) else { return 0 }
-        if drag.location.y < viewport.minY + 28, scrollY > 0 { return -6 }
-        if drag.location.y > viewport.maxY - 28, scrollY < chainHeight - viewport.height { return 6 }
+        guard dragging != nil, viewport.contains(pointer) else { return 0 }
+        if pointer.y < viewport.minY + 28, scrollY > 0 { return -6 }
+        if pointer.y > viewport.maxY - 28, scrollY < limit { return 6 }
         return 0
     }
 
-    private func scrollWhileDragging(step: CGFloat) async {
-        guard step != 0 else { return }
-        while !Task.isCancelled, drag != nil {
-            scrollPosition.scrollTo(y: min(max(0, scrollY + step), max(0, chainHeight - viewport.height)))
-            try? await Task.sleep(for: .milliseconds(16))
-        }
-    }
-
-    private func startDrag(_ id: UUID, from start: CGPoint, at location: CGPoint) {
-        drag = Drag(id: id, startY: start.y, startScrollY: scrollY, location: location)
-        liftedID = reduceMotion ? nil : id
-        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.keyCode == 53 else { return event }
-            finishDrag()
-            return nil
-        }
-    }
-
-    private func finishDrag(at location: CGPoint? = nil) {
-        guard var active = drag else { return }
-        let id = active.id
-        removeEscapeMonitor()
-        withAnimation(spring) {
-            drag = nil
-            if let location, viewport.contains(location) {
-                active.location = location
-                if let (source, target) = reorder(active) { move(from: source, to: target) }
-            }
-        } completion: {
-            if drag == nil, liftedID == id { liftedID = nil }
-        }
-    }
-
-    private func removeEscapeMonitor() {
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
-        escapeMonitor = nil
-    }
-
-    private func move(from source: Int, to destination: Int) {
-        guard source != destination, slots.indices.contains(destination) else { return }
-        host.moveEditing(from: IndexSet(integer: source), to: destination > source ? destination + 1 : destination)
-    }
-}
-
-private struct HostActionAppearance: ViewModifier {
-    static let size: CGFloat = 32
-
-    let hovered: Bool
-    let focused: Bool
-    var compact = false
-
-    func body(content: Content) -> some View {
-        content
-            .frame(width: compact ? 22 : Self.size, height: compact ? 24 : Self.size)
-            .background(hovered && !compact ? HostAppearance.hover : .clear, in: .rect(cornerRadius: 6))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(focused ? Color.accentColor : .clear, lineWidth: 2)
-                    .allowsHitTesting(false)
-            }
-            .contentShape(.rect)
-    }
-}
-
-@MainActor
-private struct EffectRow: View {
-    enum Target: Hashable { case card, power, actions, issue }
-
-    struct Hover: Equatable {
-        let slotID: UUID
-        let target: Target
-    }
-
-    let host: HostController
-    let slot: EffectSlot
-    let issue: String?
-    let isLifted: Bool
-    let index: Int
-    let count: Int
-    let move: (Int) -> Void
-    let startDrag: (CGPoint, CGPoint) -> Void
-    let updateDrag: (CGPoint) -> Void
-    let endDrag: (CGPoint) -> Void
-    @Binding var hover: Hover?
-    @FocusState private var focus: Target?
-
-    private let actionSpacing: CGFloat = 2
-    private let actionInset: CGFloat = 8
-    private var isLast: Bool { index + 1 == count }
-    private func openEditor() { host.openEditingEditor(slot.id) }
-
-    private var hovered: Target? { hover?.slotID == slot.id ? hover?.target : nil }
-    private var hoverShape: UnevenRoundedRectangle {
-        let top = index == 0 ? HostAppearance.cornerRadius : 0
-        let bottom = isLast ? HostAppearance.cornerRadius : 0
-        return UnevenRoundedRectangle(
-            topLeadingRadius: top, bottomLeadingRadius: bottom,
-            bottomTrailingRadius: bottom, topTrailingRadius: top
-        )
-    }
-    private var showsPower: Bool { slot.migrationIssue == nil }
-    private var actions: [Target] {
-        [.actions] + (showsPower ? [.power] : []) + (issue == nil ? [] : [.issue])
-    }
-    private var actionsWidth: CGFloat {
-        let count = CGFloat(actions.count)
-        return count * HostActionAppearance.size + (count - 1) * actionSpacing + actionInset
-    }
-
     var body: some View {
-        ZStack(alignment: .trailing) {
-            Button(action: openEditor) {
-                HStack(spacing: 10) {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 25, height: 32)
-                        .accessibilityHidden(true)
-                    labels
+        let issues = host.editingSlotIssues
+        let preview = move
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(Array(slots.enumerated()), id: \.element.id) { index, slot in
+                    let lifted = dragging == slot.id && !reduceMotion
+                    card(slot, index, issues[slot.id])
+                        .frame(height: height)
+                        .background(lifted ? Color(white: 0.2) : .clear, in: .rect(cornerRadius: 8))
+                        .overlay(alignment: .bottom) {
+                            if !lifted, index + 1 < slots.count { Divider().padding(.leading, 46) }
+                        }
+                        .offset(y: displacement(index, preview))
+                        .zIndex(lifted ? 1 : 0)
+                        .animation(lifted ? nil : spring, value: preview?.target)
                 }
+            }
+            .hostPanel()
+            .overlay(alignment: .top) {
+                if reduceMotion, let (source, target) = preview, source != target {
+                    Capsule().fill(Color.accentColor).frame(height: 2)
+                        .offset(y: CGFloat(target > source ? target + 1 : target) * height - 1)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: CGFloat.self, of: { $0.visibleRect.minY }) { _, y in scrollY = y }
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { viewport = $0 }
+        .task(id: scrollStep) {
+            while !Task.isCancelled, scrollStep != 0 {
+                position.scrollTo(y: min(limit, max(0, scrollY + scrollStep)))
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in cancel() }
+        .onDisappear(perform: cancel)
+        .accessibilityIdentifier("effect-chain")
+    }
+
+    private func displacement(_ index: Int, _ preview: (Int, Int)?) -> CGFloat {
+        guard !reduceMotion, let (source, target) = preview else { return 0 }
+        if index == source { return offset }
+        if source < index, index <= target { return -height }
+        if target <= index, index < source { return height }
+        return 0
+    }
+
+    private func card(_ slot: EffectSlot, _ index: Int, _ issue: String?) -> some View {
+        ZStack(alignment: .trailing) {
+            Button { host.openEditingEditor(slot.id) } label: {
+                HStack {
+                    Image(systemName: "line.3.horizontal").frame(width: 25)
+                    VStack(alignment: .leading) {
+                        Text(slot.name).fontWeight(.semibold)
+                        if !slot.manufacturer.isEmpty { Text(slot.manufacturer).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    if slot.isBypassed { Image(systemName: "slash.circle") }
+                }
+                .foregroundStyle(slot.isBypassed ? Color.secondary : .primary)
+                .lineLimit(1)
                 .padding(.leading, 12)
-                .padding(.trailing, actionsWidth + 12)
-                .frame(maxWidth: .infinity, minHeight: HostAppearance.audioRowHeight, alignment: .leading)
+                .padding(.trailing, issue == nil ? 84 : 116)
+                .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .focused($focus, equals: .card)
-            .focusEffectDisabled()
             .controlTitle("Open \(slot.name) controls")
             .accessibilityValue(slot.isBypassed ? "Bypassed" : "Enabled")
             .accessibilityIdentifier("open-editor")
             .overlay {
-                EffectCardPointer(
-                    click: openEditor, start: startDrag, move: updateDrag, end: endDrag,
-                    canDrag: count > 1, hover: updateHover
-                )
-                .accessibilityHidden(true)
+                CardPointer(click: { host.openEditingEditor(slot.id) },
+                            start: { start(slot.id, $0) }, move: { pointer = $0 }, end: finish)
+                    .accessibilityHidden(true)
             }
-
-            HStack(spacing: actionSpacing) {
+            HStack(spacing: 2) {
                 if let issue {
-                    HostNoticeButton(notice: .warning(issue))
+                    NoticeButton(notice: .warning(issue))
                         .accessibilityLabel("Issue with \(slot.name)")
                         .accessibilityIdentifier("effect-issue")
-                        .frame(width: HostActionAppearance.size)
                 }
-                if showsPower { power }
-                moreActions
+                if slot.migrationIssue == nil {
+                    BypassButton(slot: slot) { host.setEditingBypass(slot.id, $0) }
+                        .accessibilityIdentifier("bypass-effect")
+                }
+                Actions(name: slot.name) {
+                    Button("Move Up") { host.moveEditing(from: [index], to: index - 1) }.disabled(index == 0)
+                    Button("Move Down") { host.moveEditing(from: [index], to: index + 2) }.disabled(index + 1 == slots.count)
+                    Divider()
+                    Button("Remove Effect", role: .destructive) { host.removeEditing(slot.id) }
+                }
+                .accessibilityIdentifier("effect-actions")
             }
-            .padding(.trailing, actionInset)
-        }
-        .frame(height: HostAppearance.audioRowHeight)
-        .background {
-            if isLifted {
-                HostAppearance.raised
-                HostAppearance.hover
-            } else if hovered == .card {
-                hoverShape.fill(HostAppearance.hover.opacity(0.55))
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if !isLast, !isLifted { Divider().padding(.leading, 46).allowsHitTesting(false) }
-        }
-        .clipShape(.rect(cornerRadius: isLifted ? HostAppearance.cornerRadius : 0))
-        .shadow(color: isLifted ? .black.opacity(0.35) : .clear, radius: 9, y: 4)
-        .overlay {
-            RoundedRectangle(cornerRadius: HostAppearance.cornerRadius)
-                .strokeBorder(focus == .card ? Color.accentColor : .clear, lineWidth: 2)
-                .allowsHitTesting(false)
+            .padding(.trailing, 8)
         }
     }
 
-    private var power: some View {
-        let title = slot.isBypassed ? "Enable \(slot.name)" : "Bypass \(slot.name)"
-        return Button { host.setEditingBypass(slot.id, !slot.isBypassed) } label: {
-            Image(systemName: "power")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(HostAppearance.powerTint(isOn: !slot.isBypassed))
-                .modifier(HostActionAppearance(hovered: hovered == .power, focused: focus == .power))
+    private func start(_ id: UUID, _ y: CGFloat) {
+        guard slots.count > 1 else { return }
+        dragging = id
+        startY = y + scrollY
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53 else { return event }
+            cancel()
+            return nil
         }
-        .buttonStyle(.plain)
-        .focused($focus, equals: .power)
-        .focusEffectDisabled()
-        .controlTitle(title)
-        .accessibilityValue(slot.isBypassed ? "Off" : "On")
-        .accessibilityIdentifier("bypass-effect")
     }
 
-    private var moreActions: some View {
-        HostActionMenuButton(title: "More actions for \(slot.name)", groups: [
-            [
-                .init(title: "Move Up", isEnabled: index > 0) { move(-1) },
-                .init(title: "Move Down", isEnabled: !isLast) { move(1) },
-            ],
-            [.init(title: "Remove Effect", isDestructive: true) { host.removeEditing(slot.id) }],
-        ], hovered: hovered == .actions, focused: focus == .actions)
-        .focused($focus, equals: .actions)
-        .accessibilityIdentifier("effect-actions")
+    private func cancel() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        dragging = nil
     }
 
-    private func updateHover(_ point: CGPoint?, width: CGFloat) {
-        guard let point else {
-            if hover?.slotID == slot.id { hover = nil }
-            return
+    private func finish(_ point: CGPoint) {
+        pointer = point
+        withAnimation(spring) {
+            defer { cancel() }
+            guard viewport.contains(point), let (source, target) = move, source != target else { return }
+            host.moveEditing(from: [source], to: target > source ? target + 1 : target)
         }
-        let size = HostActionAppearance.size
-        let step = size + actionSpacing
-        let x = width - actionInset - point.x
-        let control = abs(point.y - HostAppearance.audioRowHeight / 2) <= size / 2
-            ? actions.enumerated().first { (step * CGFloat($0.offset)..<(step * CGFloat($0.offset) + size)).contains(x) }?.element
-            : nil
-        hover = Hover(slotID: slot.id, target: control ?? .card)
-    }
-
-    private var labels: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(slot.name)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(slot.isBypassed ? Color.secondary : Color.primary)
-                    .lineLimit(1)
-                if slot.isBypassed { EffectBypassIcon() }
-            }
-            if !slot.manufacturer.isEmpty {
-                Text(slot.manufacturer)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-private struct EffectBypassIcon: View {
-    private let slash = Path { path in
-        path.move(to: CGPoint(x: 2, y: 1))
-        path.addLine(to: CGPoint(x: 13, y: 13))
-    }
-
-    var body: some View {
-        Image(systemName: "slider.horizontal.3")
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary)
-            .frame(width: 15, height: 14)
-            .overlay {
-                slash.stroke(.black, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    .blendMode(.destinationOut)
-            }
-            .compositingGroup()
-            .overlay {
-                slash.stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
-            }
-            .accessibilityHidden(true)
-    }
-}
-
-@MainActor
-private struct HostActionMenuButton: View {
-    struct Item {
-        let title: String
-        var isEnabled = true
-        var isDestructive = false
-        let action: () -> Void
-    }
-
-    let title: String
-    let groups: [[Item]]
-    let hovered: Bool
-    let focused: Bool
-    var compact = false
-
-    @State private var anchor = NSView(frame: .zero)
-
-    var body: some View {
-        Button(action: showMenu) {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(compact && !hovered ? Color.secondary : .primary)
-                .modifier(HostActionAppearance(hovered: hovered, focused: focused, compact: compact))
-        }
-        .buttonStyle(.plain)
-        .background {
-            MenuAnchor(view: anchor)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .focusEffectDisabled()
-        .controlTitle(title)
-    }
-
-    private func showMenu() {
-        guard anchor.window != nil else { return }
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        for (index, group) in groups.enumerated() {
-            if index > 0 { menu.addItem(.separator()) }
-            for item in group { menu.addItem(ActionItem(item)) }
-        }
-        let bottom = anchor.isFlipped ? anchor.bounds.maxY : anchor.bounds.minY
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bottom), in: anchor)
-    }
-
-    private struct MenuAnchor: NSViewRepresentable {
-        let view: NSView
-
-        func makeNSView(context: Context) -> NSView { view }
-        func updateNSView(_ view: NSView, context: Context) {}
-    }
-
-    private final class ActionItem: NSMenuItem {
-        private var handler: (() -> Void)?
-
-        convenience init(_ item: Item) {
-            self.init(title: item.title, action: #selector(invoke), keyEquivalent: "")
-            handler = item.action
-            target = self
-            isEnabled = item.isEnabled
-            if item.isDestructive {
-                attributedTitle = NSAttributedString(string: item.title, attributes: [.foregroundColor: NSColor.systemRed])
-            }
-        }
-
-        @objc private func invoke() { handler?() }
-    }
-}
-
-private struct EffectCardPointer: NSViewRepresentable {
+private struct CardPointer: NSViewRepresentable {
     let click: () -> Void
-    let start: (CGPoint, CGPoint) -> Void
+    let start: (CGFloat) -> Void
     let move: (CGPoint) -> Void
     let end: (CGPoint) -> Void
-    let canDrag: Bool
-    let hover: (CGPoint?, CGFloat) -> Void
 
     func makeNSView(context: Context) -> PointerView { PointerView() }
+    func updateNSView(_ view: PointerView, context: Context) { view.input = self }
 
-    func updateNSView(_ view: PointerView, context: Context) {
-        view.input = self
-    }
-
-    // Keep pointer tracking separate from the SwiftUI button so AppKit can deliver Escape during a drag.
+    // AppKit keeps delivering Escape while the pointer is down.
     final class PointerView: NSView {
-        var input: EffectCardPointer?
-        private var press: CGPoint?
+        var input: CardPointer?
+        private var press = CGPoint.zero
         private var dragging = false
-        private var pointerTracking: NSTrackingArea?
-
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let pointerTracking { removeTrackingArea(pointerTracking) }
-            let tracking = NSTrackingArea(
-                rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited, .mouseMoved],
-                owner: self, userInfo: nil
-            )
-            addTrackingArea(tracking)
-            pointerTracking = tracking
-        }
-
-        override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
-
-        override func mouseExited(with event: NSEvent) {
-            input?.hover(nil, bounds.width)
-        }
-
-        override func mouseMoved(with event: NSEvent) {
-            let point = convert(event.locationInWindow, from: nil)
-            input?.hover(visibleRect.contains(point) ? point : nil, bounds.width)
-        }
-
         override var mouseDownCanMoveWindow: Bool { false }
 
         override func mouseDown(with event: NSEvent) {
@@ -1666,27 +829,19 @@ private struct EffectCardPointer: NSViewRepresentable {
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard let input, let press else { return }
-            let current = location(event)
-            if dragging {
-                input.move(current)
-            } else if input.canDrag, hypot(current.x - press.x, current.y - press.y) >= 5 {
+            let point = location(event)
+            if !dragging, hypot(point.x - press.x, point.y - press.y) >= 5 {
                 dragging = true
-                input.start(press, current)
+                input?.start(press.y)
             }
+            if dragging { input?.move(point) }
         }
 
         override func mouseUp(with event: NSEvent) {
-            guard let press else { return }
-            let current = location(event)
-            self.press = nil
-            if dragging {
-                dragging = false
-                input?.end(current)
-            } else if hypot(current.x - press.x, current.y - press.y) < 5,
-                      bounds.contains(convert(event.locationInWindow, from: nil)) {
-                input?.click()
-            }
+            let point = location(event)
+            if dragging { input?.end(point) }
+            else if hypot(point.x - press.x, point.y - press.y) < 5,
+                    bounds.contains(convert(event.locationInWindow, from: nil)) { input?.click() }
         }
 
         private func location(_ event: NSEvent) -> CGPoint {
@@ -1697,150 +852,120 @@ private struct EffectCardPointer: NSViewRepresentable {
     }
 }
 
+private struct Actions<Items: View>: View {
+    let name: String
+    @ViewBuilder let items: () -> Items
+
+    @State private var anchor = NSView()
+
+    var body: some View {
+        Button {
+            let menu = NSHostingMenu(rootView: items())
+            menu.popUp(positioning: nil, at: .init(x: 0, y: anchor.isFlipped ? anchor.bounds.height : 0), in: anchor)
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 32, height: 32).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .background(Anchor(view: anchor).allowsHitTesting(false).accessibilityHidden(true))
+        .controlTitle("More actions for \(name)")
+    }
+
+    private struct Anchor: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ view: NSView, context: Context) {}
+    }
+}
+
 struct EffectPicker: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var host: HostController
     var allowsMultiple = false
     @State private var search = ""
-    @State private var selectedPublisher: String?
-    @State private var addedCount = 0
-    @FocusState private var searchFocused: Bool
+    @State private var publisher = ""
+    @State private var added = 0
+    @FocusState private var focused: Bool
     let add: (EffectComponent) -> Bool
 
-    private var publishers: [String] {
-        Set(host.components.map(\.manufacturer))
-            .filter { !$0.isEmpty }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
-
-    private var filteredComponents: [EffectComponent] {
+    private var matches: [EffectComponent] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = host.components.filter { component in
-            (selectedPublisher == nil || component.manufacturer == selectedPublisher)
-                && (query.isEmpty || "\(component.manufacturer) \(component.name)".localizedStandardContains(query))
+        let results = host.components.filter {
+            (publisher.isEmpty || publisher == $0.manufacturer) &&
+                (query.isEmpty || "\($0.manufacturer) \($0.name)".localizedStandardContains(query))
         }
-        guard selectedPublisher == nil else { return matches }
-        return matches.filter { $0.manufacturer == "Airwave" } + matches.filter { $0.manufacturer != "Airwave" }
+        return results.filter { $0.manufacturer == "Airwave" } + results.filter { $0.manufacturer != "Airwave" }
     }
 
     var body: some View {
-        let matches = filteredComponents
+        let results = matches
+        let publishers = Set(host.components.map(\.manufacturer)).subtracting([""])
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         VStack(alignment: .leading, spacing: 14) {
-            Text(allowsMultiple ? "Add Effects" : "Add Effect")
-                .font(.title2.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    TextField("Search Audio Units", text: $search)
-                        .textFieldStyle(.plain)
-                        .focused($searchFocused)
-                        .accessibilityIdentifier("effect-search")
-                        .onSubmit {
-                            if matches.count == 1, let component = matches.first {
-                                addEffect(component)
-                            }
-                        }
+            Text(allowsMultiple ? "Add Effects" : "Add Effect").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            HStack {
+                TextField("Search Audio Units", text: $search)
+                    .focused($focused)
+                    .accessibilityIdentifier("effect-search")
+                    .onSubmit { if results.count == 1 { choose(results[0]) } }
+                Picker("Publisher", selection: $publisher) {
+                    Text("All Publishers").tag("")
+                    ForEach(publishers, id: \.self) { Text($0) }
                 }
-                .padding(8)
-                .background(HostAppearance.raised, in: .rect(cornerRadius: 6))
-                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12)) }
-
-                Picker("Publisher", selection: $selectedPublisher) {
-                    Text("All Publishers").tag(nil as String?)
-                    ForEach(publishers, id: \.self) { publisher in
-                        Text(publisher).tag(Optional(publisher))
-                    }
-                }
-                .pickerStyle(.menu)
                 .labelsHidden()
                 .frame(width: 136)
                 .accessibilityIdentifier("effect-publisher")
             }
-
-            results(matches)
-
+            if host.components.isEmpty {
+                ContentUnavailableView("No compatible Audio Units", systemImage: "puzzlepiece",
+                                       description: Text("Install an Audio Unit effect, then rescan."))
+            } else if results.isEmpty {
+                ContentUnavailableView {
+                    Label("No matches", systemImage: "magnifyingglass")
+                } description: {
+                    Text("Try a different search or publisher.")
+                } actions: {
+                    Button(publisher.isEmpty ? "Clear Search" : "Clear Filters") {
+                        search = ""
+                        publisher = ""
+                        focused = true
+                    }
+                }
+            } else {
+                List(results) { effect in
+                    Button { choose(effect) } label: {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(effect.name).fontWeight(.medium)
+                                if !effect.manufacturer.isEmpty { Text(effect.manufacturer).font(.caption).foregroundStyle(.secondary) }
+                            }
+                            Spacer()
+                            Image(systemName: "plus").foregroundStyle(Color.accentColor)
+                        }
+                        .padding(6)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Add \(effect.name)")
+                }
+                .id(publisher)
+            }
             HStack {
                 Button("Rescan", action: host.rescan)
                 Spacer()
-                if allowsMultiple && addedCount > 0 {
-                    Text("\(addedCount) added")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                Button(allowsMultiple ? "Done" : "Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                if added > 0 { Text("\(added) added").foregroundStyle(.secondary) }
+                Button(allowsMultiple ? "Done" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
         .padding(20)
         .frame(width: 450, height: 380)
         .background(HostAppearance.canvas)
-        .onAppear { searchFocused = true }
-        .onChange(of: publishers) { _, publishers in
-            if let selectedPublisher, !publishers.contains(selectedPublisher) {
-                self.selectedPublisher = nil
-            }
-        }
+        .onAppear { focused = true }
+        .onChange(of: publishers) { if !publishers.contains(publisher) { publisher = "" } }
     }
 
-    private func addEffect(_ component: EffectComponent) {
-        guard add(component) else { return }
-        if allowsMultiple {
-            addedCount += 1
-        } else {
-            dismiss()
-        }
-    }
-
-    private func results(_ components: [EffectComponent]) -> some View {
-        Group {
-            if components.isEmpty {
-                if host.components.isEmpty {
-                    HostEmptyState(icon: "puzzlepiece", title: "No compatible Audio Units",
-                                   detail: "Install an Audio Unit effect, then rescan.")
-                } else {
-                    HostEmptyState(icon: "magnifyingglass", title: "No matches",
-                                   detail: "Try a different search or publisher.",
-                                   action: Button(selectedPublisher == nil ? "Clear Search" : "Clear Filters") {
-                                       search = ""
-                                       selectedPublisher = nil
-                                       searchFocused = true
-                                   })
-                }
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(components) { component in
-                            Button {
-                                addEffect(component)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(component.name)
-                                            .font(.body.weight(.medium))
-                                        if !component.manufacturer.isEmpty {
-                                            Text(component.manufacturer)
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    Image(systemName: "plus")
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                                .padding(8)
-                                .contentShape(.rect)
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Add \(component.name)")
-                            Divider()
-                        }
-                    }
-                }
-                .id(selectedPublisher)
-            }
-        }
+    private func choose(_ effect: EffectComponent) {
+        guard add(effect) else { return }
+        if allowsMultiple { added += 1 }
+        else { dismiss() }
     }
 }

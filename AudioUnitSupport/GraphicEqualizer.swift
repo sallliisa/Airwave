@@ -94,10 +94,6 @@ nonisolated final class EqualizerStereoConvolver {
     private let left: Channel?
     private let right: Channel?
 
-    convenience init?(impulseResponse: [Float]) {
-        self.init(leftResponse: impulseResponse, rightResponse: impulseResponse)
-    }
-
     init?(leftResponse: [Float]?, rightResponse: [Float]?) {
         left = leftResponse.flatMap(Channel.init(impulseResponse:))
         right = rightResponse.flatMap(Channel.init(impulseResponse:))
@@ -106,12 +102,9 @@ nonisolated final class EqualizerStereoConvolver {
         }
     }
 
-    func process(
-        left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frameCount: Int,
-        channels: EqualizerStereoChannels = .both
-    ) {
-        if channels.contains(.left) { self.left?.process(left, frameCount: frameCount) }
-        if channels.contains(.right) { self.right?.process(right, frameCount: frameCount) }
+    func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frameCount: Int) {
+        self.left?.process(left, frameCount: frameCount)
+        self.right?.process(right, frameCount: frameCount)
     }
 
     func reset() {
@@ -171,7 +164,7 @@ nonisolated final class EqualizerStereoConvolver {
                     vDSP_vadd(output, 1, tailOutput + blockOffset, 1, output, 1, vDSP_Length(count))
                     if blockOffset + count == blockSize {
                         // The tail starts one block later than the direct head.
-                        tail.process(input: blockInput, outputLeft: tailOutput, outputRight: nil)
+                        tail.process(input: blockInput, outputLeft: tailOutput, outputRight: nil, frames: Self.blockSize)
                     }
                 }
                 blockOffset += count

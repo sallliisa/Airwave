@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-unset SYSTEM_AUDIO_HOST_LIVE SYSTEM_AUDIO_HOST_DUAL_OUTPUT
-export TEST_RUNNER_SYSTEM_AUDIO_HOST_LIVE=0 TEST_RUNNER_SYSTEM_AUDIO_HOST_DUAL_OUTPUT=0
+unset SYSTEM_AUDIO_HOST_LIVE
+export TEST_RUNNER_SYSTEM_AUDIO_HOST_LIVE=0
 
 if (( $# == 0 )); then set -- Airwave3 Airwave3UI; fi
 for scheme in "$@"; do

@@ -2,30 +2,10 @@ import Combine
 import Foundation
 import Sparkle
 
-struct HostUpdateConfiguration {
-    let feed: URL
-
-    init?(bundle: Bundle = .main) {
-        self.init(
-            feed: bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String,
-            publicKey: bundle.object(forInfoDictionaryKey: "SUPublicEDKey") as? String
-        )
-    }
-
-    init?(feed: String?, publicKey: String?) {
-        guard let feed, let url = URL(string: feed), url.scheme?.lowercased() == "https",
-              let host = url.host, !host.isEmpty,
-              let publicKey, let key = Data(base64Encoded: publicKey), key.count == 32 else { return nil }
-        self.feed = url
-    }
-}
-
 @MainActor
 final class HostUpdateManager: NSObject, ObservableObject, SPUUpdaterDelegate {
-    private enum Status {
-        case idle
-        case checking
-        case current
+    private enum Status: Equatable {
+        case idle, checking, current
         case available(String)
         case failed(String)
     }
@@ -61,14 +41,14 @@ final class HostUpdateManager: NSObject, ObservableObject, SPUUpdaterDelegate {
         return "Check for Updates…"
     }
 
-    var isChecking: Bool {
-        if case .checking = status { return true }
-        return false
-    }
+    var isChecking: Bool { status == .checking }
 
     func start() {
         guard controller == nil, !AudioCapturePolicy.current.isTestHost,
-              HostUpdateConfiguration(bundle: bundle) != nil else { return }
+              let feed = bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String,
+              let url = URL(string: feed), url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
+              let publicKey = bundle.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+              Data(base64Encoded: publicKey)?.count == 32 else { return }
 
         let updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
         controller = updater
@@ -102,19 +82,12 @@ final class HostUpdateManager: NSObject, ObservableObject, SPUUpdaterDelegate {
         status = .current
     }
 
-    func updater(
-        _ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,
-        error: (any Error)?
-    ) {
-        if let error {
-            let failure = error as NSError
-            if failure.domain == SUSparkleErrorDomain, failure.code == 1001 {
-                status = .current
-            } else {
-                status = .failed(error.localizedDescription)
-            }
-        } else if case .checking = status {
-            status = .idle
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor check: SPUUpdateCheck, error: (any Error)?) {
+        guard let failure = error as NSError? else {
+            if isChecking { status = .idle }
+            return
         }
+        status = failure.domain == SUSparkleErrorDomain && failure.code == 1001
+            ? .current : .failed(failure.localizedDescription)
     }
 }

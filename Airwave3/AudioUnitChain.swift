@@ -55,7 +55,6 @@ struct EffectCatalog {
 }
 
 final class LiveEffect {
-    let slotID: UUID
     let unit: AUAudioUnit
     let stage: EffectRenderStage
     let headroomSampleRate: Double?
@@ -131,7 +130,6 @@ final class LiveEffect {
         unit.inputBusses[0].isEnabled = true
         if slot.component == .airwaveEqualizer, let state { unit.fullStateForDocument = state }
         try unit.allocateRenderResources()
-        slotID = slot.id
         self.unit = unit
         headroomSampleRate = slot.component == .airwaveSpatial || slot.component == .airwaveEqualizer ? sampleRate : nil
         stage = EffectRenderStage(render: unit.renderBlock, maximumFrames: maximumFrames,
@@ -281,7 +279,6 @@ final class RenderChain {
     private let readers = Atomic<Int>(0)
     private var retired: [Snapshot] = []
     private var outputHeadroom = ProcessedOutputHeadroom()
-    private var headroomSampleRate: Double?
     let callbacks = Atomic<UInt64>(0)
 
     func replace(with effects: [LiveEffect]) {
@@ -298,14 +295,6 @@ final class RenderChain {
     }
 
     func render(
-        _ time: UnsafePointer<AudioTimeStamp>, _ inputLeft: UnsafePointer<Float>,
-        _ inputRight: UnsafePointer<Float>, _ outputLeft: UnsafeMutablePointer<Float>,
-        _ outputRight: UnsafeMutablePointer<Float>, _ frames: UInt32
-    ) {
-        renderCaptured(time, nil, inputLeft, inputRight, outputLeft, outputRight, frames)
-    }
-
-    func renderCaptured(
         _ time: UnsafePointer<AudioTimeStamp>, _ captured: UnsafeBufferPointer<UnsafePointer<Float>?>?,
         _ inputLeft: UnsafePointer<Float>, _ inputRight: UnsafePointer<Float>,
         _ outputLeft: UnsafeMutablePointer<Float>, _ outputRight: UnsafeMutablePointer<Float>, _ frames: UInt32
@@ -338,18 +327,7 @@ final class RenderChain {
         }
         memmove(outputLeft, left, bytes)
         memmove(outputRight, right, bytes)
-        if let processedRate {
-            if headroomSampleRate != processedRate {
-                outputHeadroom.prepare(sampleRate: processedRate)
-                headroomSampleRate = processedRate
-            }
-            if frames > 0 {
-                outputHeadroom.apply(left: outputLeft, right: outputRight, frameCount: Int(frames))
-            }
-        } else {
-            outputHeadroom.reset()
-            headroomSampleRate = nil
-        }
+        outputHeadroom.apply(left: outputLeft, right: outputRight, frames: Int(frames), sampleRate: processedRate)
     }
 
     deinit {
@@ -373,33 +351,10 @@ private extension InputLayout {
         layout.pointee.mNumberChannelDescriptions = UInt32(channels.count)
         let descriptions = storage.advanced(by: header).bindMemory(to: AudioChannelDescription.self, capacity: channels.count)
         for (index, speaker) in channels.enumerated() {
-            descriptions[index] = AudioChannelDescription(mChannelLabel: speaker.coreAudioLabel, mChannelFlags: [],
+            descriptions[index] = AudioChannelDescription(mChannelLabel: speaker.rawValue, mChannelFlags: [],
                                                            mCoordinates: (0, 0, 0))
         }
         return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, interleaved: false,
                              channelLayout: AVAudioChannelLayout(layout: layout))
-    }
-}
-
-private extension VirtualSpeaker {
-    var coreAudioLabel: AudioChannelLabel {
-        switch self {
-        case .FL: kAudioChannelLabel_Left
-        case .FR: kAudioChannelLabel_Right
-        case .FC: kAudioChannelLabel_Center
-        case .LFE: kAudioChannelLabel_LFEScreen
-        case .BL: kAudioChannelLabel_LeftSurroundDirect
-        case .BR: kAudioChannelLabel_RightSurroundDirect
-        case .SL: kAudioChannelLabel_LeftSurround
-        case .SR: kAudioChannelLabel_RightSurround
-        case .TFL: kAudioChannelLabel_VerticalHeightLeft
-        case .TFR: kAudioChannelLabel_VerticalHeightRight
-        case .TBL: kAudioChannelLabel_TopBackLeft
-        case .TBR: kAudioChannelLabel_TopBackRight
-        case .FLC: kAudioChannelLabel_LeftCenter
-        case .FRC: kAudioChannelLabel_RightCenter
-        case .BC: kAudioChannelLabel_CenterSurround
-        case .custom: kAudioChannelLabel_Unknown
-        }
     }
 }

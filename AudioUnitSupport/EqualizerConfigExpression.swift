@@ -43,109 +43,80 @@ nonisolated struct EqualizerConfigExpression {
         }
 
         fileprivate func number() throws -> Double {
-            guard case let .number(value) = self else { throw Problem("expected a number") }
+            guard case let .number(value) = self else { throw EqualizerProblem("expected a number") }
             return value
         }
 
         fileprivate func string() throws -> String {
-            guard case let .string(value) = self else { throw Problem("expected a string") }
+            guard case let .string(value) = self else { throw EqualizerProblem("expected a string") }
             return value
         }
 
         fileprivate func integer() throws -> Int64 {
             let value = try number()
-            guard let integer = Int64(exactly: value) else { throw Problem("expected an integer") }
+            guard let integer = Int64(exactly: value) else { throw EqualizerProblem("expected an integer") }
             return integer
         }
-    }
-
-    struct Problem: LocalizedError {
-        let reason: String
-
-        init(_ reason: String) {
-            self.reason = reason
-        }
-
-        var errorDescription: String? { reason }
     }
 
     private static let maximumSize = 8_192
     private let constants: [String: Value]
     private var variables: [String: Value] = [:]
 
-    init(
-        sampleRate: Double,
-        inputChannelCount: Int,
-        outputChannelCount: Int,
-        deviceName: String,
-        deviceUID: String,
-        stage: String
-    ) {
+    init(_ context: EqualizerConfigContext) {
         constants = [
             "e": .number(exp(1)),
             "pi": .number(.pi),
-            "sampleRate": .number(sampleRate),
-            "inputChannelCount": .number(Double(inputChannelCount)),
-            "outputChannelCount": .number(Double(outputChannelCount)),
-            "deviceName": .string(deviceName),
-            "connectionName": .string(deviceName),
-            "deviceGuid": .string(deviceUID),
-            "deviceUID": .string(deviceUID),
-            "stage": .string(stage)
+            "sampleRate": .number(context.sampleRate),
+            "inputChannelCount": .number(Double(context.inputChannelCount)),
+            "outputChannelCount": .number(2),
+            "deviceName": .string(context.deviceName),
+            "connectionName": .string(context.deviceName),
+            "deviceGuid": .string(context.deviceUID),
+            "deviceUID": .string(context.deviceUID),
+            "stage": .string("post-mix")
         ]
     }
 
     mutating func evaluate(_ source: String) throws -> Value {
-        var parser = try Parser(source)
-        var result = try run(parser.parse())
-        while parser.consume(";") {
-            if parser.current == .end { return result }
-            result = try run(parser.parse())
-        }
-        guard parser.current == .end else { throw Problem("unexpected token in expression") }
-        return result
+        try Self.parse(source) { try run($0) }
     }
 
     static func validateSyntax(_ source: String) throws {
+        try parse(source) { _ in }
+    }
+
+    private static func parse<T>(_ source: String, perform: (Expression) throws -> T) throws -> T {
         var parser = try Parser(source)
-        _ = try parser.parse()
-        while parser.consume(";"), parser.current != .end { _ = try parser.parse() }
-        guard parser.current == .end else { throw Problem("unexpected token in expression") }
+        var result = try perform(parser.parse())
+        while parser.consume(";"), parser.current != .end { result = try perform(parser.parse()) }
+        guard parser.current == .end else { throw EqualizerProblem("unexpected token in expression") }
+        return result
     }
 
     mutating func expandInline(_ argument: String) throws -> String {
         guard argument.contains("`") else { return argument }
+        var text = argument[...]
         var output = ""
-        var pendingExpression: String?
-        var characters = argument.makeIterator()
-        var next = characters.next()
-        while let char = next {
-            next = characters.next()
-            if char == "\\" && next == "`" {
-                if pendingExpression != nil {
-                    pendingExpression?.append("`")
+        var expression: String?
+        while let char = text.popFirst() {
+            if char == "`" {
+                if let source = expression {
+                    output += try evaluate(source).rendered
+                    expression = nil
                 } else {
-                    output.append("`")
+                    expression = ""
                 }
-                next = characters.next()
-            } else if char == "`" {
-                if let expression = pendingExpression {
-                    output += try evaluate(expression).rendered
-                    pendingExpression = nil
-                } else {
-                    pendingExpression = ""
-                }
-            } else if pendingExpression != nil {
-                pendingExpression?.append(char)
             } else {
-                output.append(char)
+                let literal = char == "\\" && text.first == "`" ? text.removeFirst() : char
+                if expression == nil { output.append(literal) }
+                else { expression?.append(literal) }
             }
-            guard output.utf8.count <= Self.maximumSize,
-                  (pendingExpression?.utf8.count ?? 0) <= Self.maximumSize else {
-                throw Problem("expanded expression exceeds the size limit")
+            guard output.utf8.count <= Self.maximumSize, (expression?.utf8.count ?? 0) <= Self.maximumSize else {
+                throw EqualizerProblem("expanded expression exceeds the size limit")
             }
         }
-        guard pendingExpression == nil else { throw Problem("unterminated inline expression") }
+        guard expression == nil else { throw EqualizerProblem("unterminated inline expression") }
         return output
     }
 
@@ -169,9 +140,9 @@ nonisolated struct EqualizerConfigExpression {
             if op == "or" && left.boolValue { return .bool(true) }
             return try Self.apply(op, left, run(rhs))
         case let .assignment(op, name, expression):
-            guard constants[name] == nil else { throw Problem("cannot assign to \(name)") }
+            guard constants[name] == nil else { throw EqualizerProblem("cannot assign to \(name)") }
             guard variables[name] != nil || variables.count < 128 else {
-                throw Problem("expression has too many variables")
+                throw EqualizerProblem("expression has too many variables")
             }
             let assigned = try run(expression)
             let result = op == "=" ? assigned : try Self.apply(String(op.dropLast()), value(for: name), assigned)
@@ -181,7 +152,7 @@ nonisolated struct EqualizerConfigExpression {
             return try run(run(predicate).boolValue ? yes : no)
         case let .call(name, arguments):
             if name == "readRegString" || name == "readRegDWORD" {
-                throw Problem("\(name) requires the Windows registry")
+                throw EqualizerProblem("\(name) requires the Windows registry")
             }
             let values = try arguments.map { try run($0) }
             return try Self.call(name, values)
@@ -192,7 +163,7 @@ nonisolated struct EqualizerConfigExpression {
                 let value = try run(item)
                 size += value.size
                 guard size <= Self.maximumSize, value.depth < 32 else {
-                    throw Problem("expression array exceeds the size limit")
+                    throw EqualizerProblem("expression array exceeds the size limit")
                 }
                 values.append(value)
             }
@@ -200,14 +171,14 @@ nonisolated struct EqualizerConfigExpression {
         case let .element(array, index):
             let value = try run(array)
             let position = try run(index).integer()
-            guard case let .array(items) = value else { throw Problem("expected an array") }
-            guard position >= 0 && position < items.count else { throw Problem("array index is out of range") }
+            guard case let .array(items) = value else { throw EqualizerProblem("expected an array") }
+            guard position >= 0 && position < items.count else { throw EqualizerProblem("array index is out of range") }
             return items[Int(position)]
         }
     }
 
     private func value(for name: String) throws -> Value {
-        guard let value = variables[name] ?? constants[name] else { throw Problem("unknown variable \(name)") }
+        guard let value = variables[name] ?? constants[name] else { throw EqualizerProblem("unknown variable \(name)") }
         return value
     }
 
@@ -224,9 +195,10 @@ nonisolated struct EqualizerConfigExpression {
             }
             return try .bool(compare(op, lhs.number(), rhs.number()))
         case "+":
-            if case .string = lhs { return try concatenate(lhs, rhs) }
-            if case .string = rhs { return try concatenate(lhs, rhs) }
-            return try finite(lhs.number() + rhs.number())
+            switch (lhs, rhs) {
+            case (.string, _), (_, .string): return try checkedString(lhs.rendered + rhs.rendered)
+            default: return try finite(lhs.number() + rhs.number())
+            }
         case "-": return try finite(lhs.number() - rhs.number())
         case "*": return try finite(lhs.number() * rhs.number())
         case "/": return try finite(lhs.number() / rhs.number())
@@ -236,10 +208,10 @@ nonisolated struct EqualizerConfigExpression {
         case "<<", ">>":
             let left = try lhs.integer()
             let right = try rhs.integer()
-            guard (0..<64).contains(right) else { throw Problem("shift count is out of range") }
+            guard (0..<64).contains(right) else { throw EqualizerProblem("shift count is out of range") }
             return .number(Double(op == "<<" ? left << right : left >> right))
         default:
-            throw Problem("unsupported operator \(op)")
+            throw EqualizerProblem("unsupported operator \(op)")
         }
     }
 
@@ -252,12 +224,8 @@ nonisolated struct EqualizerConfigExpression {
         }
     }
 
-    private static func concatenate(_ lhs: Value, _ rhs: Value) throws -> Value {
-        try checkedString(lhs.rendered + rhs.rendered)
-    }
-
     private static func checkedString(_ text: String) throws -> Value {
-        guard text.utf8.count <= maximumSize else { throw Problem("expression string exceeds the size limit") }
+        guard text.utf8.count <= maximumSize else { throw EqualizerProblem("expression string exceeds the size limit") }
         return .string(text)
     }
 
@@ -270,31 +238,31 @@ nonisolated struct EqualizerConfigExpression {
 
     private static func call(_ name: String, _ arguments: [Value]) throws -> Value {
         if let function = math[name] {
-            guard arguments.count == 1 else { throw Problem("\(name) expects one argument") }
+            guard arguments.count == 1 else { throw EqualizerProblem("\(name) expects one argument") }
             return try finite(function(arguments[0].number()))
         }
         switch name {
         case "min", "max", "sum":
-            guard let first = arguments.first else { throw Problem("\(name) expects at least one argument") }
+            guard let first = arguments.first else { throw EqualizerProblem("\(name) expects at least one argument") }
             let numbers: [Double]
             if arguments.count == 1, case let .array(items) = first {
                 numbers = try items.map { try $0.number() }
             } else {
                 numbers = try arguments.map { try $0.number() }
             }
-            guard let first = numbers.first else { throw Problem("\(name) expects at least one number") }
+            guard let first = numbers.first else { throw EqualizerProblem("\(name) expects at least one number") }
             switch name {
             case "min": return .number(numbers.min() ?? first)
             case "max": return .number(numbers.max() ?? first)
             default: return try finite(numbers.reduce(0, +))
             }
         case "str2dbl", "strlen", "tolower", "toupper":
-            guard arguments.count == 1 else { throw Problem("\(name) expects one string") }
+            guard arguments.count == 1 else { throw EqualizerProblem("\(name) expects one string") }
             let value = try arguments[0].string()
             switch name {
             case "str2dbl":
                 guard let result = Double(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                    throw Problem("str2dbl could not read a number")
+                    throw EqualizerProblem("str2dbl could not read a number")
                 }
                 return try finite(result)
             case "strlen": return .number(Double(value.utf16.count))
@@ -304,34 +272,29 @@ nonisolated struct EqualizerConfigExpression {
             }
         case "sizeof":
             guard arguments.count == 1, case let .array(items) = arguments[0] else {
-                throw Problem("sizeof expects one array")
+                throw EqualizerProblem("sizeof expects one array")
             }
             return .number(Double(items.count))
         case "regexSearch", "regexReplace":
             return try regex(name, arguments)
         default:
-            throw Problem("unsupported expression function \(name)")
+            throw EqualizerProblem("unsupported expression function \(name)")
         }
     }
 
     private static func regex(_ name: String, _ arguments: [Value]) throws -> Value {
         let searching = name == "regexSearch"
         guard arguments.count == (searching ? 2 : 3) else {
-            throw Problem("\(name) expects \(searching ? 2 : 3) strings")
+            throw EqualizerProblem("\(name) expects \(searching ? 2 : 3) strings")
         }
         let pattern = try arguments[0].string()
         let input = try arguments[1].string()
         let template = searching ? "" : try arguments[2].string()
         guard pattern.utf8.count <= 512, template.utf8.count <= 512, input.utf8.count <= maximumSize else {
-            throw Problem("regular expression exceeds the size limit")
+            throw EqualizerProblem("regular expression exceeds the size limit")
         }
 
-        let regex: NSRegularExpression
-        do {
-            regex = try NSRegularExpression(pattern: pattern)
-        } catch {
-            throw Problem("invalid regular expression")
-        }
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { throw EqualizerProblem("invalid regular expression") }
         let source = input as NSString
         var matches: [NSTextCheckingResult] = []
         var progress = 0
@@ -347,7 +310,7 @@ nonisolated struct EqualizerConfigExpression {
                 if searching { stop.pointee = true }
             }
         }
-        guard !stopped else { throw Problem("regular expression exceeded its work limit") }
+        guard !stopped else { throw EqualizerProblem("regular expression exceeded its work limit") }
 
         if searching {
             guard let match = matches.first else { return .array([]) }
@@ -357,7 +320,7 @@ nonisolated struct EqualizerConfigExpression {
                 let range = match.range(at: index)
                 let capture = range.location == NSNotFound ? "" : source.substring(with: range)
                 size += capture.utf8.count + 1
-                guard size <= maximumSize else { throw Problem("regular expression result exceeds the size limit") }
+                guard size <= maximumSize else { throw EqualizerProblem("regular expression result exceeds the size limit") }
                 values.append(.string(capture))
             }
             return .array(values)
@@ -369,14 +332,14 @@ nonisolated struct EqualizerConfigExpression {
             result += source.substring(with: NSRange(location: previousEnd, length: match.range.location - previousEnd))
             result += regex.replacementString(for: match, in: input, offset: 0, template: template)
             previousEnd = NSMaxRange(match.range)
-            guard result.utf8.count <= maximumSize else { throw Problem("regular expression result exceeds the size limit") }
+            guard result.utf8.count <= maximumSize else { throw EqualizerProblem("regular expression result exceeds the size limit") }
         }
         result += source.substring(from: previousEnd)
         return try checkedString(result)
     }
 
     private static func finite(_ value: Double) throws -> Value {
-        guard value.isFinite else { throw Problem("expression result is not finite") }
+        guard value.isFinite else { throw EqualizerProblem("expression result is not finite") }
         return .number(value)
     }
 
@@ -407,32 +370,82 @@ nonisolated struct EqualizerConfigExpression {
             "<<": 10, ">>": 10, "+": 11, "-": 11, "*": 12, "/": 12, "^": 13
         ]
 
-        private let tokens: [Token]
-        private var offset = 0
-        var current: Token { tokens[offset] }
+        private var tokens: ArraySlice<Token>
+        var current: Token { tokens.first ?? .end }
 
         init(_ source: String) throws {
             guard source.utf8.count <= EqualizerConfigExpression.maximumSize else {
-                throw Problem("expression exceeds the size limit")
+                throw EqualizerProblem("expression exceeds the size limit")
             }
-            var lexer = Lexer(source)
-            tokens = try lexer.readAll()
+            var text = source[...]
+            var result: [Token] = []
+            while let char = text.first {
+                if char.isWhitespace {
+                    text.removeFirst()
+                    continue
+                }
+                guard result.count < 512 else { throw EqualizerProblem("expression has too many tokens") }
+                result.append(try Self.read(&text, startingWith: char))
+            }
+            tokens = result[...]
+        }
+
+        private static func read(_ text: inout Substring, startingWith char: Character) throws -> Token {
+            if char == "\"" {
+                text.removeFirst()
+                var value = ""
+                while let next = text.popFirst() {
+                    if next == "\"" { return .literal(.string(value)) }
+                    if next == "\\", text.first == "\"" || text.first == "\\" {
+                        value.append(text.removeFirst())
+                    } else {
+                        value.append(next)
+                    }
+                }
+                throw EqualizerProblem("unterminated string")
+            }
+            if let match = text.prefixMatch(of: #/(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]*)(?:[eE][+-]?[0-9]*)?/#) {
+                guard let value = Double(match.output), value.isFinite else {
+                    throw EqualizerProblem("invalid or non-finite number")
+                }
+                text = text[match.range.upperBound...]
+                return .literal(.number(value))
+            }
+            if char == "_" || char.isLetter {
+                let word = text.prefix { $0 == "_" || $0.isLetter || $0.isNumber }
+                text = text[word.endIndex...]
+                switch word {
+                case "true": return .literal(.bool(true))
+                case "false": return .literal(.bool(false))
+                case "and", "or", "xor", "not": return .symbol(String(word))
+                default: return .identifier(String(word))
+                }
+            }
+            guard "+-*/^&|=!<>?:;,(){}[]".contains(char) else {
+                throw EqualizerProblem("unexpected character \(char) in expression")
+            }
+            let pair = String(text.prefix(2))
+            if pair.count == 2, precedence[pair] != nil {
+                text.removeFirst(2)
+                return .symbol(pair)
+            }
+            return .symbol(String(text.removeFirst()))
         }
 
         mutating func parse(minimum: Int = 1) throws -> Expression {
             var lhs = try primary()
             while case let .symbol(op) = current {
                 if op == "?", minimum <= 2 {
-                    offset += 1
+                    tokens.removeFirst()
                     let yes = try parse()
                     try expect(":")
                     lhs = try .conditional(lhs, yes, parse(minimum: 2))
                     continue
                 }
                 guard let priority = Self.precedence[op], priority >= minimum else { break }
-                offset += 1
+                tokens.removeFirst()
                 if priority == 1 {
-                    guard case let .variable(name) = lhs else { throw Problem("expected an assignment variable") }
+                    guard case let .variable(name) = lhs else { throw EqualizerProblem("expected an assignment variable") }
                     lhs = try .assignment(op, name, parse(minimum: priority))
                 } else {
                     lhs = try .binary(op, lhs, parse(minimum: op == "^" ? priority : priority + 1))
@@ -443,31 +456,26 @@ nonisolated struct EqualizerConfigExpression {
 
         private mutating func primary() throws -> Expression {
             let atom: Expression
-            switch current {
+            switch tokens.popFirst() ?? .end {
             case let .literal(value):
-                offset += 1
                 atom = .literal(value)
             case let .identifier(name):
-                offset += 1
                 atom = try consume("(") ? .call(name, list(ending: ")")) : .variable(name)
             case .symbol("("):
-                offset += 1
-                if offset + 1 < tokens.count,
+                if tokens.count >= 2,
                    case let .identifier(type) = current, type == "int" || type == "float",
-                   tokens[offset + 1] == .symbol(")") {
-                    offset += 2
+                   tokens.dropFirst().first == .symbol(")") {
+                    tokens.removeFirst(2)
                     return try .unary(type, parse(minimum: 13))
                 }
                 atom = try parse()
                 try expect(")")
             case .symbol("{"):
-                offset += 1
                 atom = try .array(list(ending: "}"))
             case let .symbol(op) where ["+", "-", "not"].contains(op):
-                offset += 1
                 return try .unary(op, parse(minimum: 13))
             default:
-                throw Problem("expected an expression")
+                throw EqualizerProblem("expected an expression")
             }
 
             var result = atom
@@ -488,110 +496,12 @@ nonisolated struct EqualizerConfigExpression {
 
         mutating func consume(_ symbol: String) -> Bool {
             guard current == .symbol(symbol) else { return false }
-            offset += 1
+            tokens.removeFirst()
             return true
         }
 
         private mutating func expect(_ symbol: String) throws {
-            guard consume(symbol) else { throw Problem("expected \(symbol)") }
-        }
-    }
-
-    private struct Lexer {
-        private let source: String
-        private var index: String.Index
-        private var current: Character? { index < source.endIndex ? source[index] : nil }
-
-        init(_ source: String) {
-            self.source = source
-            index = source.startIndex
-        }
-
-        mutating func readAll() throws -> [Token] {
-            var tokens: [Token] = []
-            while let char = current {
-                if char.isWhitespace {
-                    advance()
-                    continue
-                }
-                guard tokens.count < 512 else { throw Problem("expression has too many tokens") }
-                tokens.append(try read(char))
-            }
-            tokens.append(.end)
-            return tokens
-        }
-
-        private mutating func read(_ char: Character) throws -> Token {
-            if char == "\"" { return try .literal(.string(readString())) }
-            if char.isASCII && (char.isNumber || char == ".") {
-                return try .literal(.number(readNumber()))
-            }
-            if char == "_" || char.isLetter {
-                let text = take { $0 == "_" || $0.isLetter || $0.isNumber }
-                switch text {
-                case "true": return .literal(.bool(true))
-                case "false": return .literal(.bool(false))
-                case "and", "or", "xor", "not": return .symbol(String(text))
-                default: return .identifier(String(text))
-                }
-            }
-
-            guard "+-*/^&|=!<>?:;,(){}[]".contains(char) else {
-                throw Problem("unexpected character \(char) in expression")
-            }
-            advance()
-            if let next = current {
-                let pair = String(char) + String(next)
-                if ["+=", "-=", "*=", "/=", "==", "!=", "<=", ">=", "<<", ">>"].contains(pair) {
-                    advance()
-                    return .symbol(pair)
-                }
-            }
-            return .symbol(String(char))
-        }
-
-        private mutating func readNumber() throws -> Double {
-            let start = index
-            _ = take { $0.isASCII && $0.isNumber }
-            if current == "." {
-                advance()
-                _ = take { $0.isASCII && $0.isNumber }
-            }
-            if current == "e" || current == "E" {
-                advance()
-                if current == "+" || current == "-" { advance() }
-                _ = take { $0.isASCII && $0.isNumber }
-            }
-            guard let value = Double(source[start..<index]), value.isFinite else {
-                throw Problem("invalid or non-finite number")
-            }
-            return value
-        }
-
-        private mutating func readString() throws -> String {
-            advance()
-            var text = ""
-            while let char = current {
-                advance()
-                if char == "\"" { return text }
-                if char == "\\", let escaped = current, escaped == "\"" || escaped == "\\" {
-                    text.append(escaped)
-                    advance()
-                } else {
-                    text.append(char)
-                }
-            }
-            throw Problem("unterminated string")
-        }
-
-        private mutating func take(while predicate: (Character) -> Bool) -> Substring {
-            let start = index
-            while let current, predicate(current) { advance() }
-            return source[start..<index]
-        }
-
-        private mutating func advance() {
-            source.formIndex(after: &index)
+            guard consume(symbol) else { throw EqualizerProblem("expected \(symbol)") }
         }
     }
 }

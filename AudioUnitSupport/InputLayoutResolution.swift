@@ -50,31 +50,37 @@ nonisolated enum InputLayoutResolver {
         guard channelLabels.count == channelCount else {
             return .unsupported(reason: "Airwave could not read this output layout. Change output in macOS Settings.")
         }
-        let speakers = channelLabels.compactMap { labels[$0] }
+        let speakers = channelLabels.compactMap(speaker)
         guard speakers.count == channelCount, speakers.filter({ $0 == .FL }).count <= 1,
               speakers.filter({ $0 == .FR }).count <= 1 else {
             return .unsupported(reason: "Airwave could not map this output layout. Change output in macOS Settings.")
         }
-        return .supported(InputLayout(channels: speakers, name: "Device layout"))
+        return .supported(InputLayout(channels: speakers))
     }
 
     static func fallbackLayout(channelCount: Int) -> InputLayout {
-        channelCount == 4 ? InputLayout(channels: [.FL, .FR, .BL, .BR], name: "Quad fallback") : .detect(channelCount: channelCount)
+        channelCount == 4 ? InputLayout(channels: [.FL, .FR, .BL, .BR]) : .detect(channelCount: channelCount)
     }
 
     static func hasTwoStereoPairs(_ channelLabels: [UInt32]?) -> Bool {
         guard let channelLabels, channelLabels.count == 4 else { return false }
-        let speakers = channelLabels.compactMap { labels[$0] }
+        let speakers = channelLabels.compactMap(speaker)
         return speakers.filter { $0 == .FL }.count == 2 && speakers.filter { $0 == .FR }.count == 2
     }
 
-    // Core Audio channel labels, including matrix, binaural and headphone stereo aliases.
-    private static let labels: [UInt32: VirtualSpeaker] = [
-        1: .FL, 38: .FL, 208: .FL, 301: .FL, 2: .FR, 39: .FR, 209: .FR, 302: .FR,
-        3: .FC, 14: .FC, 42: .FC, 4: .LFE, 37: .LFE, 5: .SL, 6: .SR, 7: .FLC, 8: .FRC,
-        9: .BC, 12: .BC, 17: .BC, 10: .BL, 33: .BL, 11: .BR, 34: .BR,
-        13: .TFL, 15: .TFR, 16: .TBL, 18: .TBR
-    ]
+    private static func speaker(_ label: UInt32) -> VirtualSpeaker? {
+        switch label {
+        case 38, 208, 301: .FL
+        case 39, 209, 302: .FR
+        case 14, 42: .FC
+        case 37: .LFE
+        case 12, 17: .BC
+        case 33: .BL
+        case 34: .BR
+        case kAudioChannelLabel_Unknown: nil
+        default: VirtualSpeaker(rawValue: label)
+        }
+    }
 }
 
 nonisolated enum StereoDownmixGains {

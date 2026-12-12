@@ -30,11 +30,6 @@ nonisolated final class RenderAccess<Processor: RenderProcessor> {
 }
 
 nonisolated final class RenderResources<Processor: RenderProcessor> {
-    enum Transition {
-        case immediateFade(frames: Int)
-        case warmup(frames: Int, fade: Int)
-    }
-
     typealias Downmix = (_ input: UnsafePointer<Float>, _ output: UnsafeMutablePointer<Float>,
                          _ channelStride: Int, _ frames: Int) -> Void
 
@@ -56,7 +51,7 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
     private let downmix: Downmix?
     private let fadeFrames: Int
     private let presetWarmupFrames: Int
-    private let immediateFade: Bool
+    private var immediateFade: Bool { presetWarmupFrames == 0 }
     private let update = OSAllocatedUnfairLock(uncheckedState: PresetUpdate())
     private let hasPendingPreset = Atomic<Bool>(false)
 
@@ -74,18 +69,10 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
     private let outputStorage: UnsafeMutablePointer<Float>
 
     init(processor: Processor?, layout: Processor.Layout, sampleRate: Double, maxFrames: Int,
-         inputInterleaved: Bool, outputInterleaved: Bool, channels: Int, transition: Transition,
+         inputInterleaved: Bool, outputInterleaved: Bool, channels: Int, fadeFrames: Int, warmupFrames: Int = 0,
          downmix: Downmix? = nil) {
-        switch transition {
-        case .immediateFade(let frames):
-            immediateFade = true
-            presetWarmupFrames = 0
-            fadeFrames = frames
-        case .warmup(let frames, let fade):
-            immediateFade = false
-            presetWarmupFrames = frames
-            fadeFrames = fade
-        }
+        self.fadeFrames = fadeFrames
+        self.presetWarmupFrames = warmupFrames
         self.channels = channels
         self.downmix = downmix
         self.processor = processor
@@ -309,13 +296,21 @@ nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
     let inputBus: AUAudioUnitBus
     let outputBus: AUAudioUnitBus
     let presetStore: NativeUserPresetStore
-    let renderAccess = RenderAccess<Processor>()
+    private let presetEvent: Notification.Name
+    private let formatError: EffectError
+    private let inputLayout: (AVAudioFormat) -> Processor.Layout?
+    private let renderAccess = RenderAccess<Processor>()
     private let tail = Atomic<UInt64>(0)
     private var inputs: AUAudioUnitBusArray!
     private var outputs: AUAudioUnitBusArray!
 
     init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions,
-         store: NativeUserPresetStore, formatError: EffectError, maximumInputChannels: Int? = nil) throws {
+         store: NativeUserPresetStore, event: Notification.Name,
+         formatError: EffectError, maximumInputChannels: Int? = nil,
+         inputLayout: @escaping (AVAudioFormat) -> Processor.Layout?) throws {
+        presetEvent = event
+        self.formatError = formatError
+        self.inputLayout = inputLayout
         presetStore = store
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2) else {
             throw formatError
@@ -347,6 +342,11 @@ nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
         willChangeValue(forKey: "userPresets")
         defer { didChangeValue(forKey: "userPresets") }
         try update()
+        notifyPresetChange()
+    }
+
+    final func notifyPresetChange() {
+        NotificationCenter.default.post(name: presetEvent, object: self)
     }
 
     @objc dynamic override var shouldBypassEffect: Bool {
@@ -361,7 +361,35 @@ nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
 
     override var internalRenderBlock: AUInternalRenderBlock { renderAccess.renderBlock }
 
-    static func supportsPCM(_ format: AVAudioFormat) -> Bool {
+    override func shouldChange(to format: AVAudioFormat, for bus: AUAudioUnitBus) -> Bool {
+        Self.supportsPCM(format)
+            && (bus === inputBus ? inputLayout(format) != nil : format.channelCount == 2)
+            && super.shouldChange(to: format, for: bus)
+    }
+
+    final func allocateResources(_ prepare: (Processor.Layout, Double, Int) throws -> Void) throws {
+        let input = inputBus.format
+        let output = outputBus.format
+        guard Self.supportsPCM(input), Self.supportsPCM(output), output.channelCount == 2,
+              input.sampleRate == output.sampleRate, let layout = inputLayout(input) else { throw formatError }
+        let frames = Int(maximumFramesToRender)
+        guard (1...65_536).contains(frames) else { throw EffectError.unsupportedFrameCount }
+        try super.allocateRenderResources()
+        do {
+            try prepare(layout, output.sampleRate, frames)
+        } catch {
+            super.deallocateRenderResources()
+            throw error
+        }
+    }
+
+    // Called under the effect's state lock. The host stops rendering before deallocation.
+    final func install(_ resources: RenderResources<Processor>?) {
+        let address = resources.map { Unmanaged.passUnretained($0).toOpaque() }
+        renderAccess.resources.store(address, ordering: .releasing)
+    }
+
+    private static func supportsPCM(_ format: AVAudioFormat) -> Bool {
         format.commonFormat == .pcmFormatFloat32
             && format.sampleRate.isFinite && format.sampleRate > 0
     }

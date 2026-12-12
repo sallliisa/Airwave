@@ -71,59 +71,50 @@ nonisolated struct EqualizerAUState {
         } else {
             context = nil
         }
-        if let bypass = state[Key.bypass] {
-            guard let value = bypass as? Bool else { throw InvalidDocument() }
-            self.bypass = value
-        } else {
-            bypass = false
-        }
+        guard let bypass = (state[Key.bypass] ?? false) as? Bool else { throw InvalidDocument() }
+        self.bypass = bypass
 
         let version = state[Key.version] as? Int
         let hasPreset = [Key.name, Key.text, Key.filename, Key.data, Key.factoryPresetNumber, Key.userPresetNumber]
             .contains { state[$0] != nil }
-        switch (version, hasPreset) {
-        case (nil, false) where state[Key.version] == nil && state[Key.bypass] == nil:
-            preset = nil
-        case (1, false), (2, false):
-            preset = nil
-        case (1, true):
-            guard let name = state[Key.name] as? String, let text = state[Key.text] as? String else {
+        if !hasPreset {
+            guard version == 1 || version == 2 || (state[Key.version] == nil && state[Key.bypass] == nil) else {
                 throw InvalidDocument()
             }
-            var selection = Preset(name: name, legacyText: text)
-            selection.userPresetNumber = (state[Key.userPresetNumber] as? Int).flatMap { $0 < 0 ? $0 : nil }
-            preset = selection
-        case (2, true):
-            guard let name = state[Key.name] as? String, let filename = state[Key.filename] as? String,
+            preset = nil
+            return
+        }
+        guard let name = state[Key.name] as? String else { throw InvalidDocument() }
+        var selection: Preset
+        switch version {
+        case 1:
+            guard let text = state[Key.text] as? String else { throw InvalidDocument() }
+            selection = Preset(name: name, legacyText: text)
+        case 2:
+            guard let filename = state[Key.filename] as? String,
                   let bytes = state[Key.data] as? Data else { throw InvalidDocument() }
-            var selection = Preset(name: name, filename: filename, data: bytes,
-                                   factoryPresetNumber: state[Key.factoryPresetNumber] as? Int)
-            selection.userPresetNumber = (state[Key.userPresetNumber] as? Int).flatMap { $0 < 0 ? $0 : nil }
-            preset = selection
+            selection = Preset(name: name, filename: filename, data: bytes,
+                               factoryPresetNumber: state[Key.factoryPresetNumber] as? Int)
         default:
             throw InvalidDocument()
         }
+        if let number = state[Key.userPresetNumber] as? Int, number < 0 { selection.userPresetNumber = number }
+        preset = selection
     }
 
     static func document(preset: Preset?, context: OutputContext?, bypass: Bool = false,
                          including base: [String: Any] = [:]) -> [String: Any] {
         var state = base
-        state[Key.version] = 2
+        let legacy = preset?.legacyText
+        state[Key.version] = legacy == nil ? 2 : 1
         state[Key.bypass] = bypass
         state[Key.context] = context?.dictionary
         state[Key.name] = preset?.name
-        state[Key.text] = nil
-        state[Key.filename] = nil
-        state[Key.data] = nil
+        state[Key.text] = legacy
+        state[Key.filename] = legacy == nil ? preset?.filename : nil
+        state[Key.data] = legacy == nil ? preset?.data : nil
         state[Key.factoryPresetNumber] = preset?.factoryPresetNumber
         state[Key.userPresetNumber] = preset?.userPresetNumber
-        if let text = preset?.legacyText {
-            state[Key.version] = 1
-            state[Key.text] = text
-        } else if let preset {
-            state[Key.filename] = preset.filename
-            state[Key.data] = preset.data
-        }
         return state
     }
 

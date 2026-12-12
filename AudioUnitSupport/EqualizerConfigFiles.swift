@@ -14,54 +14,10 @@ nonisolated enum EqualizerConfigFiles {
         let lineNumber: Int
     }
 
-    nonisolated enum ScopeBoundary: Equatable {
-        case enter(beforeLine: Int)
-        case leave(beforeLine: Int)
-
-        var line: Int {
-            switch self {
-            case .enter(let line), .leave(let line): line
-            }
-        }
-
-        var directive: EqualizerDirective {
-            switch self {
-            case .enter: .enterInclude
-            case .leave: .leaveInclude
-            }
-        }
-    }
-
-    nonisolated struct Expanded {
-        let data: Data
-        let rootFilename: String
-        let locations: [SourceLocation]
-        let scopeBoundaries: [ScopeBoundary]
-        let assets: [Int: EqualizerConvolutionAsset]
-
-        func parse() throws -> EqualizerDefinition {
-            do {
-                let definition = try EqualizerAPOParser.parse(
-                    data: data, filename: rootFilename, fileBoundaries: scopeBoundaries, assets: assets
-                )
-                return EqualizerDefinition(directives: definition.directives, sourceLocations: locations, program: definition.program)
-            } catch let error as EqualizerParseError {
-                let issues = error.issues.map { issue in
-                    guard let line = issue.lineNumber, locations.indices.contains(line - 1) else {
-                        return issue
-                    }
-                    let location = locations[line - 1]
-                    if location.filename == rootFilename {
-                        return EqualizerParseIssue(lineNumber: location.lineNumber, reason: issue.reason)
-                    }
-                    return EqualizerParseIssue(
-                        lineNumber: nil,
-                        reason: "\(location.filename), line \(location.lineNumber): \(issue.reason)"
-                    )
-                }
-                throw EqualizerParseError(filename: error.filename, issues: issues)
-            }
-        }
+    nonisolated struct ScopeBoundary: Equatable {
+        let line: Int
+        let entering: Bool
+        var directive: EqualizerDirective { entering ? .enterInclude : .leaveInclude }
     }
 
     nonisolated struct Import {
@@ -73,17 +29,6 @@ nonisolated enum EqualizerConfigFiles {
     nonisolated private struct Snapshot: Codable {
         let rootFilename: String
         let files: [String: Data]
-
-        var expanded: Expanded {
-            get throws {
-                let expander = Expander(rootFilename: rootFilename) { path, limit in
-                    guard let data = files[path] else { throw FileError(reason: "\(path) is missing from the managed config") }
-                    guard data.count <= limit else { throw FileError(reason: "\(path) exceeds the file size limit") }
-                    return data
-                }
-                return try expander.run()
-            }
-        }
     }
 
     nonisolated private struct FileError: LocalizedError {
@@ -112,12 +57,7 @@ nonisolated enum EqualizerConfigFiles {
         let location: SourceLocation
         let reason: String
 
-        var errorDescription: String? { description(relativeTo: nil) }
-
-        func description(relativeTo filename: String?) -> String {
-            let file = location.filename == filename ? "" : "\(location.filename), "
-            return "\(file)line \(location.lineNumber): \(reason)"
-        }
+        var errorDescription: String? { "\(location.filename), line \(location.lineNumber): \(reason)" }
     }
 
     static func prepareImport(_ source: URL) throws -> Import {
@@ -132,7 +72,7 @@ nonisolated enum EqualizerConfigFiles {
             throw FileError(reason: "choose a .txt preset or a folder containing config.txt")
         }
 
-        let expander = Expander(rootFilename: rootFilename) { path, limit in
+        let expander = try Expander(rootFilename: rootFilename) { path, limit in
             if !isFolder && path == rootFilename {
                 return try readFile(at: source, limit: limit)
             }
@@ -142,8 +82,7 @@ nonisolated enum EqualizerConfigFiles {
                 throw FolderAccessRequired(config: source)
             }
         }
-        let expanded = try expander.run()
-        if !isFolder && !expander.hasIncludes && expanded.assets.isEmpty {
+        if !isFolder && expander.standalone {
             guard let original = expander.files[rootFilename] else {
                 throw FileError(reason: "the preset could not be read")
             }
@@ -162,7 +101,7 @@ nonisolated enum EqualizerConfigFiles {
         return Import(
             filename: "\(title).\(archiveExtension)",
             data: data,
-            definition: try expanded.parse()
+            definition: try expander.parse()
         )
     }
 
@@ -172,7 +111,12 @@ nonisolated enum EqualizerConfigFiles {
                 throw FileError(reason: "the managed config exceeds the archive size limit")
             }
             let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
-            return try snapshot.expanded.parse()
+            let expander = try Expander(rootFilename: snapshot.rootFilename) { path, limit in
+                guard let data = snapshot.files[path] else { throw FileError(reason: "\(path) is missing from the managed config") }
+                guard data.count <= limit else { throw FileError(reason: "\(path) exceeds the file size limit") }
+                return data
+            }
+            return try expander.parse()
         }
         return try EqualizerAPOParser.parse(data: data, filename: filename)
     }
@@ -270,26 +214,41 @@ nonisolated enum EqualizerConfigFiles {
         private var assets: [Int: EqualizerConvolutionAsset] = [:]
 
         private(set) var files = [String: Data]()
-        private(set) var hasIncludes = false
+        var standalone: Bool { scopeBoundaries.isEmpty && assets.isEmpty }
 
-        init(rootFilename: String, load: @escaping (String, Int) throws -> Data) {
+        init(rootFilename: String, load: @escaping (String, Int) throws -> Data) throws {
             self.rootFilename = rootFilename
             self.load = load
-        }
-
-        func run() throws -> Expanded {
             guard !rootFilename.isEmpty, !rootFilename.contains("/"), !rootFilename.utf8.contains(0),
                   rootFilename != ".", rootFilename != ".." else {
                 throw FileError(reason: "invalid config root filename")
             }
             try expand(rootFilename)
-            return Expanded(
-                data: Data(output.joined(separator: "\n").utf8),
-                rootFilename: rootFilename,
-                locations: locations,
-                scopeBoundaries: scopeBoundaries,
-                assets: assets
-            )
+        }
+
+        func parse() throws -> EqualizerDefinition {
+            let data = Data(output.joined(separator: "\n").utf8)
+            do {
+                let definition = try EqualizerAPOParser.parse(
+                    data: data, filename: rootFilename, fileBoundaries: scopeBoundaries, assets: assets
+                )
+                return EqualizerDefinition(directives: definition.directives, sourceLocations: locations, program: definition.program)
+            } catch let error as EqualizerParseError {
+                let issues = error.issues.map { issue in
+                    guard let line = issue.lineNumber, locations.indices.contains(line - 1) else {
+                        return issue
+                    }
+                    let location = locations[line - 1]
+                    if location.filename == rootFilename {
+                        return EqualizerParseIssue(lineNumber: location.lineNumber, reason: issue.reason)
+                    }
+                    return EqualizerParseIssue(
+                        lineNumber: nil,
+                        reason: "\(location.filename), line \(location.lineNumber): \(issue.reason)"
+                    )
+                }
+                throw EqualizerParseError(filename: error.filename, issues: issues)
+            }
         }
 
         private func contents(of path: String, limit: Int) throws -> Data {
@@ -343,26 +302,23 @@ nonisolated enum EqualizerConfigFiles {
                 let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !line.isEmpty, !line.hasPrefix("#") else { continue }
                 let location = SourceLocation(filename: path, lineNumber: index + 1)
-                let fields = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-                let command = fields[0].trimmingCharacters(in: .whitespaces).lowercased()
-                guard fields.count == 2, command == "include" || command == "convolution" else {
+                guard let command = EqualizerConfigProgram.CommandLine(line),
+                      command.key == "include" || command.key == "convolution" else {
                     output.append(line)
                     locations.append(location)
                     continue
                 }
-
-                var argument = fields[1].trimmingCharacters(in: .whitespaces)
+                var argument = command.parameters
                 if argument.count >= 2, argument.first == "\"",
                    argument.last == "\"" {
                     argument = String(argument.dropFirst().dropLast())
                 }
                 do {
                     let relativePath = try resolve(argument, relativeTo: path)
-                    if command == "include" {
-                        hasIncludes = true
-                        scopeBoundaries.append(.enter(beforeLine: output.count + 1))
+                    if command.key == "include" {
+                        scopeBoundaries.append(.init(line: output.count + 1, entering: true))
                         try expand(relativePath)
-                        scopeBoundaries.append(.leave(beforeLine: output.count + 1))
+                        scopeBoundaries.append(.init(line: output.count + 1, entering: false))
                     } else {
                         try addAsset(relativePath)
                         output.append(line)

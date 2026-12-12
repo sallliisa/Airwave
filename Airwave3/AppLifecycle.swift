@@ -62,7 +62,7 @@ final class ShellModel: ObservableObject {
         defaults.set(showsMenuBar, forKey: Self.menuBarKey)
         setupCompleted = true
         defaults.set(true, forKey: Self.setupCompletedKey)
-        showEffects()
+        page = .effects
     }
 
     func showEffects() {
@@ -88,9 +88,7 @@ final class ShellModel: ObservableObject {
     func applyInitialLoginPreference() {
         guard !defaults.bool(forKey: Self.initialLoginPreferenceKey) else { return }
         setLaunchAtLogin(true)
-        if launchesAtLogin {
-            defaults.set(true, forKey: Self.initialLoginPreferenceKey)
-        }
+        if launchesAtLogin { defaults.set(true, forKey: Self.initialLoginPreferenceKey) }
     }
 
     func setLaunchAtLogin(_ enable: Bool) {
@@ -130,27 +128,20 @@ enum HostOpenIntent: Equatable {
 }
 
 struct HostLaunchRouting {
-    private enum Phase {
-        case starting(pendingOpen: Bool)
-        case running
-    }
-
-    private var phase = Phase.starting(pendingOpen: false)
+    private enum Phase { case starting, requested, running }
+    private var phase = Phase.starting
 
     mutating func receive(_ intent: HostOpenIntent, setupComplete: Bool) -> ShellPage? {
         guard intent == .manual else { return nil }
-        if case .starting = phase {
-            phase = .starting(pendingOpen: true)
-            return nil
-        }
-        return setupComplete ? .effects : .setup
+        if phase == .running { return setupComplete ? .effects : .setup }
+        phase = .requested
+        return nil
     }
 
     mutating func finishLaunching(setupComplete: Bool) -> ShellPage? {
-        guard case .starting(let pendingOpen) = phase else { return nil }
-        phase = .running
-        guard pendingOpen else { return nil }
-        return receive(.manual, setupComplete: setupComplete)
+        defer { phase = .running }
+        guard phase == .requested else { return nil }
+        return setupComplete ? .effects : .setup
     }
 }
 

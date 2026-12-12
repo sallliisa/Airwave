@@ -96,10 +96,11 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
     init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = [],
          presetStore: NativeUserPresetStore) throws {
         try super.init(componentDescription: componentDescription, options: options,
-                       store: presetStore, formatError: .spatialFormat,
-                       maximumInputChannels: SpatialInputLayout.maximumChannelCount)
-        if let url = BundledPreset.neutral.url, let header = try? WAVLoader.headerInfo(from: url) {
-            setTail(frames: max(0, header.frameCount - 1), sampleRate: header.sampleRate)
+                       store: presetStore, event: Self.presetDidChange, formatError: .spatialFormat,
+                       maximumInputChannels: SpatialInputLayout.maximumChannelCount,
+                       inputLayout: SpatialInputLayout.init(format:))
+        if let url = BundledPreset.neutral.url, let file = try? WAVLoader.open(url) {
+            setTail(frames: max(0, Int(file.length) - 1), sampleRate: file.processingFormat.sampleRate)
         }
     }
 
@@ -140,7 +141,6 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
             state.withLockUnchecked { current in
                 if current.userPreset?.name == userPreset.name { current.userPreset = nil }
             }
-            NotificationCenter.default.post(name: Self.presetDidChange, object: self)
         }
     }
 
@@ -155,7 +155,6 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
                     current.userPreset = preset
                 }
             }
-            NotificationCenter.default.post(name: Self.presetDidChange, object: self)
         }
     }
 
@@ -267,51 +266,29 @@ nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcesso
             current.resources?.publish(processor)
             setTail(frames: processor?.tailFrames ?? 0, sampleRate: sampleRate)
         }
-        NotificationCenter.default.post(name: Self.presetDidChange, object: self)
-    }
-
-    override func shouldChange(to format: AVAudioFormat, for bus: AUAudioUnitBus) -> Bool {
-        Self.supportsPCM(format)
-            && (bus === inputBus ? SpatialInputLayout(format: format) != nil : format.channelCount == 2)
-            && super.shouldChange(to: format, for: bus)
+        if !remember { notifyPresetChange() }
     }
 
     override func allocateRenderResources() throws {
-        let input = inputBus.format
-        let output = outputBus.format
-        guard Self.supportsPCM(input), Self.supportsPCM(output), output.channelCount == 2,
-              input.sampleRate == output.sampleRate, let layout = SpatialInputLayout(format: input) else {
-            throw EffectError.spatialFormat
-        }
-
-        let maxFrames = Int(maximumFramesToRender)
-        guard (1...65_536).contains(maxFrames) else {
-            throw EffectError.unsupportedFrameCount
-        }
-        try super.allocateRenderResources()
-        do {
+        try allocateResources { layout, sampleRate, maxFrames in
             try state.withLockUnchecked { current in
-                let processor = try current.preset.prepare(sampleRate: output.sampleRate, layout: layout)
+                let processor = try current.preset.prepare(sampleRate: sampleRate, layout: layout)
                 let resources = RenderResources<SpatialProcessor>(
-                    processor: processor, layout: layout, sampleRate: output.sampleRate, maxFrames: maxFrames,
-                    inputInterleaved: input.isInterleaved, outputInterleaved: output.isInterleaved,
-                    channels: layout.channelCount, transition: .warmup(frames: 512, fade: 128), downmix: layout.downmix
+                    processor: processor, layout: layout, sampleRate: sampleRate, maxFrames: maxFrames,
+                    inputInterleaved: inputBus.format.isInterleaved, outputInterleaved: outputBus.format.isInterleaved,
+                    channels: layout.channelCount, fadeFrames: 128, warmupFrames: 512, downmix: layout.downmix
                 )
                 current.resources = resources
-                setTail(frames: processor?.tailFrames ?? 0, sampleRate: output.sampleRate)
-                renderAccess.resources.store(Unmanaged.passUnretained(resources).toOpaque(), ordering: .releasing)
+                setTail(frames: processor?.tailFrames ?? 0, sampleRate: sampleRate)
+                install(resources)
             }
-        } catch {
-            setRenderResourcesAllocated(false)
-            throw error
         }
     }
 
     override func deallocateRenderResources() {
-        state.withLockUnchecked { current in
-            // The host stops rendering before deallocation.
-            renderAccess.resources.store(nil, ordering: .releasing)
-            current.resources = nil
+        state.withLockUnchecked {
+            install(nil)
+            $0.resources = nil
         }
         super.deallocateRenderResources()
     }

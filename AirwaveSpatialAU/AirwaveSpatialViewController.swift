@@ -4,154 +4,50 @@ import Combine
 import CoreAudioKit
 import SwiftUI
 import UniformTypeIdentifiers
-import os
 
 final class AirwaveSpatialViewController: AUViewController, AUAudioUnitFactory {
-    private nonisolated let unit = OSAllocatedUnfairLock<AirwaveSpatialAudioUnit?>(uncheckedState: nil)
-    private let picker = SpatialPresetPickerModel()
-    private var presetsObservation: NSKeyValueObservation?
+    private let editor = SpatialPresetPickerModel()
 
     nonisolated func createAudioUnit(with componentDescription: AudioComponentDescription) throws -> AUAudioUnit {
-        let audioUnit = try AirwaveSpatialAudioUnit(componentDescription: componentDescription)
-        unit.withLockUnchecked { $0 = audioUnit }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.isViewLoaded else { return }
-            self.connectEditor()
-        }
-        return audioUnit
+        try editor.attach(AirwaveSpatialAudioUnit(componentDescription: componentDescription))
     }
 
     override func loadView() {
         preferredContentSize = NSSize(width: 360, height: 270)
-        let content = NSHostingView(rootView: SpatialPresetPicker(model: picker) { [weak self] action in
-            self?.perform(action)
-        })
-        content.frame.size = preferredContentSize
-        view = content
-        connectEditor()
-    }
-
-    override func viewDidAppear() {
-        super.viewDidAppear()
-        refreshPicker()
-    }
-
-    private func connectEditor() {
-        NotificationCenter.default.removeObserver(self, name: AirwaveSpatialAudioUnit.presetDidChange, object: nil)
-        presetsObservation = nil
-        if let audioUnit = unit.withLockUnchecked({ $0 }) {
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(presetDidChange), name: AirwaveSpatialAudioUnit.presetDidChange,
-                object: audioUnit
-            )
-            presetsObservation = audioUnit.observe(\.userPresets) { [weak self] _, _ in
-                DispatchQueue.main.async { [weak self] in self?.refreshPicker() }
-            }
-        }
-        refreshPicker()
-    }
-
-    private func refreshPicker() {
-        guard let audioUnit = unit.withLockUnchecked({ $0 }) else { return }
-        let presets = audioUnit.userPresets
-        let selected = audioUnit.selectedUserPreset(in: presets)
-        picker.library = .init(presets: presets, selection: selected,
-                               detachedName: selected == nil ? audioUnit.presetName : nil)
-    }
-
-    @objc private nonisolated func presetDidChange(_ notification: Notification) {
-        DispatchQueue.main.async { [weak self] in self?.refreshPicker() }
-    }
-
-    private func perform(_ action: SpatialPresetPicker.Action) {
-        guard let audioUnit = unit.withLockUnchecked({ $0 }) else { return }
-        switch action {
-        case .select(let preset):
-            updatePreset { try audioUnit.useUserPreset(preset) }
-        case .importWAV:
-            importPreset(in: audioUnit)
-        case .rename(let preset):
-            renamePreset(preset, in: audioUnit)
-        case .delete(let preset):
-            deletePreset(preset, from: audioUnit)
-        }
-    }
-
-    private func renamePreset(_ preset: AUAudioUnitPreset, in audioUnit: AirwaveSpatialAudioUnit) {
-        guard let window = view.window else { return }
-        let name = NSTextField(string: preset.name)
-        name.frame.size.width = 220
-        name.setAccessibilityLabel("Preset name")
-        let alert = NSAlert()
-        alert.messageText = "Rename Preset"
-        alert.accessoryView = name
-        alert.addButton(withTitle: "Rename")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = name
-        alert.beginSheetModal(for: window) { [weak self, weak audioUnit] response in
-            guard response == .alertFirstButtonReturn, let audioUnit else { return }
-            self?.updatePreset { try audioUnit.renameUserPreset(preset, to: name.stringValue) }
-        }
-    }
-
-    private func deletePreset(_ preset: AUAudioUnitPreset, from audioUnit: AirwaveSpatialAudioUnit) {
-        guard let window = view.window else { return }
-        let alert = NSAlert()
-        alert.messageText = "Delete “\(preset.name)”?"
-        alert.informativeText = "Effects using this preset will keep their current settings."
-        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { [weak self, weak audioUnit] response in
-            guard response == .alertFirstButtonReturn, let audioUnit else { return }
-            self?.updatePreset { try audioUnit.deleteUserPreset(preset) }
-        }
-    }
-
-    private func importPreset(in audioUnit: AirwaveSpatialAudioUnit) {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.wav]
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Import"
-        panel.begin { [weak self, weak audioUnit] result in
-            guard result == .OK, let url = panel.url, let audioUnit else { return }
-            self?.updatePreset { try audioUnit.importPreset(from: url) }
-        }
-    }
-
-    private func updatePreset(_ apply: () throws -> Void) {
-        do {
-            try apply()
-            picker.error = nil
-            refreshPicker()
-        } catch {
-            picker.error = error.localizedDescription
-        }
+        view = NSHostingView(rootView: SpatialPresetPicker(model: editor))
+        view.frame.size = preferredContentSize
     }
 }
 
 @MainActor
-private final class SpatialPresetPickerModel: ObservableObject {
-    struct Library {
-        let presets: [AUAudioUnitPreset]
-        let selection: AUAudioUnitPreset?
-        let detachedName: String?
+private final class SpatialPresetPickerModel: PresetEditor<AirwaveSpatialAudioUnit> {
+    @Published var presets: [AUAudioUnitPreset] = []
+    @Published var selection: AUAudioUnitPreset?
+    @Published var detachedName: String?
+
+    override func refresh() {
+        guard let unit else { return }
+        presets = unit.userPresets
+        selection = unit.selectedUserPreset(in: presets)
+        detachedName = selection == nil ? unit.presetName : nil
     }
 
-    @Published var library: Library?
-    @Published var error: String?
+    func importPreset() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.wav]
+        panel.prompt = "Import"
+        panel.begin { [weak self] result in
+            guard result == .OK, let url = panel.url else { return }
+            self?.apply { try $0.importPreset(from: url) }
+        }
+    }
 }
 
 private struct SpatialPresetPicker: View {
-    enum Action {
-        case select(AUAudioUnitPreset)
-        case importWAV
-        case rename(AUAudioUnitPreset)
-        case delete(AUAudioUnitPreset)
-    }
-
     @ObservedObject var model: SpatialPresetPickerModel
-    let perform: (Action) -> Void
+    @State private var presetToRename: AUAudioUnitPreset?
+    @State private var presetName = ""
+    @State private var presetToDelete: AUAudioUnitPreset?
     @State private var hoveringPresetActions = false
 
     var body: some View {
@@ -167,7 +63,7 @@ private struct SpatialPresetPicker: View {
             }
             .background(.primary.opacity(0.045), in: .rect(cornerRadius: 8))
 
-            if let name = model.library?.detachedName {
+            if let name = model.detachedName {
                 Text("Current preset · \(name)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -182,11 +78,23 @@ private struct SpatialPresetPicker: View {
         }
         .padding(14)
         .frame(minWidth: 320, minHeight: 220)
-        .disabled(model.library == nil)
+        .disabled(model.unit == nil)
+        .observePresets(model, event: AirwaveSpatialAudioUnit.presetDidChange)
+        .renamePreset("Rename Preset", preset: $presetToRename, name: $presetName) { preset, name in
+            model.apply { try $0.renameUserPreset(preset, to: name) }
+        }
+        .alert("Delete “\(presetToDelete?.name ?? "")”?", isPresented: Binding(
+            get: { presetToDelete != nil }, set: { if !$0 { presetToDelete = nil } }
+        ), presenting: presetToDelete) { preset in
+            Button("Delete", role: .destructive) { model.apply { try $0.deleteUserPreset(preset) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Effects using this preset will keep their current settings.")
+        }
     }
 
     private var rows: some View {
-        let presets = model.library?.presets ?? []
+        let presets = model.presets
         return Group {
             if presets.isEmpty {
                 Text("No presets")
@@ -197,8 +105,8 @@ private struct SpatialPresetPicker: View {
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(presets, id: \.number) { preset in
-                            let selected = preset.number == model.library?.selection?.number
-                            Button { perform(.select(preset)) } label: {
+                            let selected = preset.number == model.selection?.number
+                            Button { model.apply { try $0.useUserPreset(preset) } } label: {
                                 HStack {
                                     Text(preset.name).font(.callout).lineLimit(1)
                                     Spacer()
@@ -228,15 +136,18 @@ private struct SpatialPresetPicker: View {
     }
 
     private var footer: some View {
-        let selected = model.library?.selection
+        let selected = model.selection
         return HStack(spacing: 8) {
-            Button("Import…") { perform(.importWAV) }
+            Button("Import…", action: model.importPreset)
                 .buttonStyle(.borderedProminent)
             Spacer()
             Menu {
                 if let selected {
-                    Button("Rename…") { perform(.rename(selected)) }
-                    Button("Delete…") { perform(.delete(selected)) }
+                    Button("Rename…") {
+                        presetName = selected.name
+                        presetToRename = selected
+                    }
+                    Button("Delete…") { presetToDelete = selected }
                 }
             } label: {
                 Image(systemName: "ellipsis")
