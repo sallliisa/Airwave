@@ -55,7 +55,7 @@ nonisolated enum EqualizerDirective: Equatable {
 nonisolated struct EqualizerDefinition: Equatable {
     let directives: [EqualizerDirective]
     var sourceLocations: [EqualizerConfigFiles.SourceLocation] = []
-    var program: EqualizerConfigProgram?
+    var program: EqualizerAPOParser?
     var preampDB: Double {
         var total: Double = 0
         for case let .preamp(gainDB) in directives { total += gainDB }

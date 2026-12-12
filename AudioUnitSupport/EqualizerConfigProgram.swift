@@ -5,22 +5,51 @@ nonisolated struct EqualizerConfigContext {
     let deviceName, deviceUID: String
 }
 
-nonisolated struct EqualizerConfigProgram: Equatable {
+nonisolated struct EqualizerAPOParser: Equatable {
     enum Line: Equatable {
-        case command(Int, String)
+        case command(Int, CommandLine)
         case scope(Int, entering: Bool)
     }
-    let lines: [Line], filename: String
-    let assets: [Int: EqualizerConvolutionAsset]
-    let lineCount: Int
-    static func needsEvaluation(_ item: Line) -> Bool {
-        guard case .command(_, let line) = item, let command = CommandLine(line) else { return false }
-        return command.kind != nil || command.parameters.contains("`")
+    let filename: String
+    var lines: [Line] = [], locations: [EqualizerConfigFiles.SourceLocation] = []
+    var assets: [Int: EqualizerConvolutionAsset] = [:]
+    var lineCount = 0
+
+    func issue(_ number: Int, _ reason: String) -> EqualizerParseIssue {
+        guard locations.indices.contains(number - 1) else { return .init(lineNumber: number, reason: reason) }
+        let source = locations[number - 1]
+        if source.filename == filename { return .init(lineNumber: source.lineNumber, reason: reason) }
+        return .init(lineNumber: nil, reason: "\(source.filename), line \(source.lineNumber): \(reason)")
     }
-    func validate() throws { _ = try process(context: nil) }
+
+    static func read(_ source: String, filename: String) -> Self {
+        let text = source.first == "\u{FEFF}" ? source.dropFirst() : source[...]
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let commands = lines.enumerated().compactMap { index, raw -> Line? in
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !line.hasPrefix("#") else { return nil }
+            let parts = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            let name = parts[0].trimmingCharacters(in: .whitespaces)
+            let value = parts.count == 2 ? parts[1].trimmingCharacters(in: .whitespaces) : nil
+            return .command(index + 1, CommandLine(name: name, parameters: value))
+        }
+        return Self(filename: filename, lines: commands, lineCount: lines.count)
+    }
+
+    func parse(allowDeferred: Bool = true) throws -> EqualizerDefinition {
+        if allowDeferred {
+            for case let .command(_, command) in lines where command.kind != nil || command.parameters?.contains("`") == true {
+                _ = try process(context: nil)
+                return EqualizerDefinition(directives: [], sourceLocations: locations, program: self)
+            }
+        }
+        return try decode(lines, requireEffective: allowDeferred)
+    }
+
     func resolve(context: EqualizerConfigContext) throws -> EqualizerDefinition {
-        try EqualizerAPOParser.parse(lines: process(context: context), filename: filename,
-                                     assets: assets, allowDeferred: false, lineCount: lineCount)
+        var resolved = self
+        resolved.locations = []
+        return try resolved.decode(resolved.process(context: context), requireEffective: false)
     }
 
     private func process(context: EqualizerConfigContext?) throws -> [Line] {
@@ -28,9 +57,9 @@ nonisolated struct EqualizerConfigProgram: Equatable {
         var scopes: [Scope] = [], branches: [Branch] = []
         var deviceMatches = true, stageMatches = true
         var output = [Line]()
-        var commandCount = 0
+        var commandCount = 0, bytes = lineCount - 1
         func fail(_ line: Int, _ reason: String) -> EqualizerParseError {
-            EqualizerParseError(filename: filename, issues: [.init(lineNumber: line, reason: reason)])
+            EqualizerParseError(filename: filename, issues: [issue(line, reason)])
         }
         func condition(_ argument: String, when enabled: Bool) throws -> Bool {
             if context == nil { try EqualizerConfigExpression.validateSyntax(argument) }
@@ -39,9 +68,9 @@ nonisolated struct EqualizerConfigProgram: Equatable {
         for item in lines {
             let scopeEnabled = scopes.last?.enabled ?? true
             let branchActive = scopeEnabled && deviceMatches && (branches.last?.active ?? true)
-            let lineNumber: Int, line: String
+            let lineNumber: Int, command: CommandLine
             switch item {
-            case .command(let number, let text): (lineNumber, line) = (number, text)
+            case .command(let number, let value): (lineNumber, command) = (number, value)
             case .scope(let lineNumber, let entering):
                 if entering {
                     scopes.append(Scope(branchCount: branches.count, deviceMatches: deviceMatches,
@@ -58,12 +87,11 @@ nonisolated struct EqualizerConfigProgram: Equatable {
             }
             commandCount += 1
             guard commandCount <= 1_024 else { throw fail(lineNumber, "Config has more than 1,024 commands.") }
-            let command = CommandLine(line)
-            let argument = command?.parameters ?? "", minimumDepth = scopes.last?.branchCount ?? 0
+            let argument = command.parameters ?? "", minimumDepth = scopes.last?.branchCount ?? 0
             let last = branches.count - 1
             let canContinue = last >= minimumDepth && !branches[last].hasElse
             do {
-                switch command?.kind {
+                switch command.kind {
                 case .if:
                     try requireEQ(!argument.isEmpty && branches.count < 32,
                                   "If requires an expression and supports at most 32 nesting levels.")
@@ -105,31 +133,29 @@ nonisolated struct EqualizerConfigProgram: Equatable {
                     }
                 case nil:
                     guard branchActive, stageMatches, context != nil else { continue }
-                    guard let command, let expanded = try expression?.expandInline(argument) else {
-                        output.append(item)
-                        continue
-                    }
-                    try requireEQ(!expanded.contains(where: \.isNewline), "Inline expressions must expand to a single line.")
-                    output.append(.command(lineNumber, "\(command.originalKey): \(expanded)"))
+                    bytes += command.name.utf8.count
+                    if command.parameters != nil, let expanded = try expression?.expandInline(argument) {
+                        try requireEQ(!expanded.contains(where: \.isNewline), "Inline expressions must expand to a single line.")
+                        bytes += 2 + expanded.utf8.count
+                        let value = expanded.trimmingCharacters(in: .whitespaces)
+                        output.append(.command(lineNumber, CommandLine(name: command.name, parameters: value)))
+                    } else { output.append(item) }
                 }
             } catch { throw fail(lineNumber, error.localizedDescription) }
         }
         if let opening = branches.last { throw fail(opening.openingLine, "If must end with EndIf.") }
+        try Self.checkSize(bytes, filename: filename)
         return output
     }
 
     fileprivate enum Command: String {
         case `if`, elseIf = "elseif", `else`, endIf = "endif", eval, device, stage
     }
-    struct CommandLine {
-        let originalKey, key, parameters: String
-        fileprivate var kind: Command? { Command(rawValue: key) }
-        init?(_ line: String) {
-            guard let colon = line.firstIndex(of: ":") else { return nil }
-            originalKey = line[..<colon].trimmingCharacters(in: .whitespaces)
-            key = originalKey.lowercased()
-            parameters = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        }
+    struct CommandLine: Equatable {
+        let name: String, parameters: String?
+        var key: String { name.lowercased() }
+        var dependency: String? { ["include", "convolution"].contains(key) ? parameters : nil }
+        fileprivate var kind: Command? { parameters == nil ? nil : Command(rawValue: key) }
     }
 
     private struct Scope {

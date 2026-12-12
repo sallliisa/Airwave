@@ -23,57 +23,49 @@ nonisolated func requireEQ(_ valid: Bool, _ message: @autoclosure () -> String) 
     guard valid else { throw EqualizerProblem(message()) }
 }
 
-nonisolated enum EqualizerAPOParser {
+extension EqualizerAPOParser {
     static let maximumDataSize = 1_048_576, maximumFilterCount = 64
     static let maximumGraphicCurveCount = 4, maximumGraphicPointCount = 1_024
     private static let filterPattern = try! NSRegularExpression(
         pattern: #"^([a-z]+)(?:\s+(\S+?)\s*dB)?\s+Fc\s*((?:\S|\u00A0)+?)\s*H\s*z(?:\s+Gain\s*(\S+?)\s*dB)?(?:\s+(?:(Q)|(BW\s+Oct))\s*(\S+))?(?:\s+T60\s+target\s+(\S+)\s*ms)?$"#,
         options: .caseInsensitive)
     static func parse(data: Data, filename: String, allowDeferred: Bool = true) throws -> EqualizerDefinition {
-        guard data.count <= maximumDataSize else { throw failure(filename, "file exceeds the 1 MiB limit") }
-        guard var source = String(data: data, encoding: .utf8) else { throw failure(filename, "file is not valid UTF-8") }
-        if source.first == "\u{FEFF}" { source.removeFirst() }
-        let raw = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        let lines = raw.enumerated().compactMap { index, text -> EqualizerConfigProgram.Line? in
-            let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return line.isEmpty || line.hasPrefix("#") ? nil : .command(index + 1, line)
-        }
-        return try parse(lines: lines, filename: filename, allowDeferred: allowDeferred, lineCount: raw.count)
+        try checkSize(data.count, filename: filename)
+        guard let source = String(data: data, encoding: .utf8) else { throw failure(filename, "file is not valid UTF-8") }
+        return try read(source, filename: filename).parse(allowDeferred: allowDeferred)
+    }
+
+    static func checkSize(_ bytes: Int, filename: String) throws {
+        guard bytes <= maximumDataSize else { throw failure(filename, "file exceeds the 1 MiB limit") }
     }
 
     private static func failure(_ filename: String, _ reason: String) -> EqualizerParseError {
         EqualizerParseError(filename: filename, issues: [.init(lineNumber: nil, reason: reason)])
     }
 
-    static func parse(lines: [EqualizerConfigProgram.Line], filename: String, assets: [Int: EqualizerConvolutionAsset] = [:],
-                      allowDeferred: Bool = true, lineCount: Int) throws -> EqualizerDefinition {
-        if allowDeferred && lines.contains(where: EqualizerConfigProgram.needsEvaluation) {
-            let program = EqualizerConfigProgram(lines: lines, filename: filename, assets: assets,
-                                                  lineCount: lineCount)
-            try program.validate()
-            return EqualizerDefinition(directives: [], program: program)
-        }
+    func decode(_ lines: [Line], requireEffective: Bool) throws -> EqualizerDefinition {
         var filters = 0, iirOrder = 0, curves = 0, stereoCommands = 0
         var directives: [EqualizerDirective] = [], issues: [EqualizerParseIssue] = []
-        func parseLine(_ line: String, at number: Int) throws -> EqualizerDirective? {
-            if let match = line.wholeMatch(of: #/(?i)Preamp\s*:\s*(\S+)\s+dB/#) {
-                guard let gain = filterNumber(String(match.1)) else { throw EqualizerProblem("Preamp must be a finite number") }
+        func parseLine(_ command: CommandLine, at number: Int) throws -> EqualizerDirective? {
+            let key = command.key
+            if key == "preamp", let match = command.parameters?.wholeMatch(of: #/(?i)(\S+)\s+dB/#) {
+                guard let gain = Self.filterNumber(String(match.1)) else { throw EqualizerProblem("Preamp must be a finite number") }
                 return .preamp(gain)
             }
-            let key = line.lowercased()
             if key.hasPrefix("graphiceq") {
                 curves += 1
-                try requireEQ(curves <= maximumGraphicCurveCount,
-                              "more than \(maximumGraphicCurveCount) GraphicEQ declarations are not allowed")
-                guard let match = line.wholeMatch(of: #/(?i)GraphicEQ\s*:\s*(.*)/#) else {
+                try requireEQ(curves <= Self.maximumGraphicCurveCount,
+                              "more than \(Self.maximumGraphicCurveCount) GraphicEQ declarations are not allowed")
+                guard key == "graphiceq", let argument = command.parameters else {
                     throw EqualizerProblem("malformed GraphicEQ directive")
                 }
-                return try .graphic(.init(sourceLine: number, points: parseGraphicPoints(String(match.1))))
+                return try .graphic(.init(sourceLine: number, points: Self.parseGraphicPoints(argument)))
             }
             if key.hasPrefix("filter") {
                 filters += 1
-                try requireEQ(filters <= maximumFilterCount, "more than 64 filter declarations are not allowed")
-                guard let match = line.wholeMatch(of: #/(?i)Filter(?:\s+[0-9]+)?\s*:\s*(ON|OFF)(?:\s+(.*))?/#) else {
+                try requireEQ(filters <= Self.maximumFilterCount, "more than 64 filter declarations are not allowed")
+                guard key.wholeMatch(of: #/filter(?:\s+[0-9]+)?/#) != nil,
+                      let match = command.parameters?.wholeMatch(of: #/(?i)(ON|OFF)(?:\s+(.*))?/#) else {
                     throw EqualizerProblem("malformed Filter directive")
                 }
                 guard match.1.lowercased() == "on" else { return nil }
@@ -86,16 +78,16 @@ nonisolated enum EqualizerAPOParser {
                                   "combined custom IIR order exceeds \(EqualizerCustomIIR.maximumCombinedOrder)")
                     return .iir(filter)
                 }
-                return try .parametric(parseFilter(argument, lineNumber: number))
+                return try .parametric(Self.parseFilter(argument, lineNumber: number))
             }
-            if let command = EqualizerConfigProgram.CommandLine(line) {
-                if command.key == "convolution" {
+            if let argument = command.parameters {
+                if key == "convolution" {
                     guard let asset = assets[number] else {
                         throw EqualizerProblem("import the config folder with its WAV impulse responses")
                     }
                     return .convolution(asset)
                 }
-                if let stereo = try EqualizerDirective.stereo(command.key, command.parameters, line: number) {
+                if let stereo = try EqualizerDirective.stereo(key, argument, line: number) {
                     stereoCommands += 1
                     try requireEQ(stereoCommands <= 64, "more than 64 stereo commands are not allowed")
                     return stereo
@@ -103,27 +95,22 @@ nonisolated enum EqualizerAPOParser {
             }
             throw EqualizerProblem(key.hasPrefix("preamp") ? "malformed Preamp directive" : "unsupported directive")
         }
-        // Preserve the byte limit even when expansion blanks out inactive lines.
-        var bytes = max(0, lineCount - 1)
         for item in lines {
             switch item {
             case .scope(_, let entering): directives.append(entering ? .enterInclude : .leaveInclude)
-            case .command(let number, let text):
-                bytes += text.utf8.count
-                guard bytes <= maximumDataSize else { throw failure(filename, "file exceeds the 1 MiB limit") }
-                let line = allowDeferred ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
+            case .command(let number, let line):
                 do {
                     if let directive = try parseLine(line, at: number) { directives.append(directive) }
-                } catch { issues.append(.init(lineNumber: number, reason: error.localizedDescription)) }
+                } catch { issues.append(issue(number, error.localizedDescription)) }
             }
         }
-        if allowDeferred && issues.isEmpty && !directives.contains(where: \.isEffective) {
+        if requireEffective && issues.isEmpty && !directives.contains(where: \.isEffective) {
             issues.append(.init(lineNumber: nil,
                 reason: "effective configuration must contain a non-zero preamp, an enabled filter, a GraphicEQ curve, Copy, or Delay"
             ))
         }
         guard issues.isEmpty else { throw EqualizerParseError(filename: filename, issues: issues) }
-        return EqualizerDefinition(directives: directives)
+        return EqualizerDefinition(directives: directives, sourceLocations: locations)
     }
 
     private static let filterTypes: [String: EqualizerFilterType] = [
