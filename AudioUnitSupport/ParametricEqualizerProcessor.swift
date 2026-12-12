@@ -127,10 +127,7 @@ nonisolated enum ParametricEqualizerProcessor {
             switch directive {
             case .preamp(let gain): preamp += gain
             case .parametric(let filter):
-                guard filter.isEnabled else { continue }
                 filterCount += 1
-                try requireEQ(filterCount <= EqualizerAPOParser.maximumFilterCount,
-                              "Equalizer supports at most 64 filters; received \(filterCount).")
                 do { sections.append(try filter.biquad(at: sampleRate)) }
                 catch { throw problem(filter.sourceLine, "Filter \(filterCount) is invalid: \(error.localizedDescription)") }
             case .graphic(let curve):
@@ -145,10 +142,10 @@ nonisolated enum ParametricEqualizerProcessor {
                 }
                 stages.append(try convolver(asset.channels, line: asset.sourceLine,
                                             failure: "Could not prepare impulse response \(asset.filename)."))
-            case .stereo(.copy(let assignments), _):
+            case .copy(let assignments):
                 try flush()
                 stages.append(EqualizerStereoCopy(assignments: assignments))
-            case .stereo(.delay(let amount), let line):
+            case .delay(let amount, let line):
                 try flush()
                 let delay: EqualizerStereoDelay
                 do { delay = try EqualizerStereoDelay(delay: amount, sampleRate: sampleRate, channels: channels) }
@@ -164,7 +161,7 @@ nonisolated enum ParametricEqualizerProcessor {
             case .enterInclude: scopes.append(channels)
             case .leaveInclude:
                 if let saved = scopes.popLast() { try select(saved) }
-            case .stereo(.channel(let next), _): try select(next)
+            case .channel(let next): try select(next)
             }
         }
         try flush()

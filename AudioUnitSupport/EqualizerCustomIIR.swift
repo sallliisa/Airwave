@@ -2,9 +2,8 @@ import Foundation
 
 nonisolated struct EqualizerCustomIIR: Equatable {
     static let maximumOrder = 32, maximumCombinedOrder = 512
-    let sourceLine: Int
     let feedforward, feedback: [Double]
-    init(_ parameters: String, sourceLine: Int) throws {
+    init(_ parameters: String) throws {
         let invalid = EqualizerProblem("IIR needs 2 × (order + 1) finite coefficients and a nonzero a0.")
         let parts = parameters.split(maxSplits: 2 * (Self.maximumOrder + 1) + 4, whereSeparator: \.isWhitespace)
         guard parts.count >= 5, parts[1].caseInsensitiveCompare("Order") == .orderedSame,
@@ -22,7 +21,6 @@ nonisolated struct EqualizerCustomIIR: Equatable {
         let a = coefficients.dropFirst(order + 2).map { $0 / a0 }
         guard b.allSatisfy({ Float($0).isFinite }), a.allSatisfy(\.isFinite),
               Self.isStable(a) else { throw EqualizerProblem("IIR coefficients must produce a finite, stable filter.") }
-        self.sourceLine = sourceLine
         feedforward = b
         feedback = a
     }

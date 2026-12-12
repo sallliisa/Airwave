@@ -55,6 +55,13 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
         var context: EqualizerAUState.OutputContext?
         var definition: EqualizerDefinition?
         var resources: RenderResources<ParametricEqualizerState>?
+
+        mutating func prepare(sampleRate: Double) throws -> ParametricEqualizerState? {
+            let resolved = try selection?.resolve(sampleRate: sampleRate, context: context)
+            let processor = try resolved.map { try ParametricEqualizerProcessor.prepare(definition: $0, sampleRate: sampleRate) }
+            definition = resolved
+            return processor
+        }
     }
 
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
@@ -167,11 +174,6 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
         }
     }
 
-    override var fullStateForDocument: [String: Any]? {
-        get { fullState }
-        set { fullState = newValue }
-    }
-
     var preset: EqualizerPresetSummary? {
         state.withLockUnchecked { current in
             guard let selection = current.selection else { return nil }
@@ -219,10 +221,8 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
 
     override func allocateRenderResources() throws {
         try allocateResources(state, fadeFrames: { max(1, Int(($0 * 0.020).rounded())) }) { current, _, rate in
-            let definition = try current.selection?.resolve(sampleRate: rate, context: current.context)
-            let processor = try definition.map { try ParametricEqualizerProcessor.prepare(definition: $0, sampleRate: rate) }
-            current.definition = definition
-            setTail(definition: definition, sampleRate: rate)
+            let processor = try current.prepare(sampleRate: rate)
+            setTail(definition: current.definition, sampleRate: rate)
             return processor
         }
         notifyPresetChange()
@@ -235,29 +235,24 @@ nonisolated final class EqualizerAudioUnit: EffectAudioUnit<ParametricEqualizerS
 
     private func installSelection(_ selection: Selection?, source: SelectionSource) throws {
         try state.withLockUnchecked { current in
-            var selection = selection, context = current.context
-            if case .document(let restored) = source { context = restored }
-            let sampleRate = current.resources?.sampleRate ?? outputBus.format.sampleRate
-            let definition: EqualizerDefinition?
-            if case .document = source, current.resources == nil {
+            var next = State(selection: selection, context: current.context, resources: current.resources)
+            if case .document(let context) = source { next.context = context }
+            let rate = current.resources?.sampleRate ?? outputBus.format.sampleRate
+            if case .document = source, next.resources == nil {
                 // Hosts can restore a document before negotiating a sample rate.
-                definition = try? selection?.resolve(sampleRate: sampleRate, context: context)
+                next.definition = try? selection?.resolve(sampleRate: rate, context: next.context)
             } else {
-                definition = try selection?.resolve(sampleRate: sampleRate, context: context)
-                let processor = try definition.map { try ParametricEqualizerProcessor.prepare(definition: $0, sampleRate: sampleRate) }
-                if case .imported = source, var selected = selection {
-                    let saved = try presetStore.insert(named: selected.preset.name) { name in
-                        EqualizerAUState.document(preset: selected.preset.named(name), context: nil)
+                let processor = try next.prepare(sampleRate: rate)
+                if case .imported = source, let preset = selection?.preset {
+                    let saved = try presetStore.insert(named: preset.name) { name in
+                        EqualizerAUState.document(preset: preset.named(name), context: nil)
                     }
-                    selected.preset = selected.preset.named(saved.name, number: saved.number)
-                    selection = selected
+                    next.selection?.preset = preset.named(saved.name, number: saved.number)
                 }
                 current.resources?.publish(processor)
             }
-            setTail(definition: definition, sampleRate: sampleRate)
-            current.selection = selection
-            current.context = context
-            current.definition = definition
+            setTail(definition: next.definition, sampleRate: rate)
+            current = next
         }
     }
 
@@ -275,7 +270,7 @@ private nonisolated enum EqualizerResponse {
                 let flat = curve.points.dropFirst().allSatisfy { $0.gainDB == curve.points.first?.gainDB }
                 return frames + (flat ? 0 : GraphicEqualizerImpulseResponse.tapCount - 1)
             case .convolution(let asset): return frames + max(0, (asset.channels.first?.count ?? 0) - 1)
-            case .stereo(.delay(let delay), _):
+            case .delay(let delay, _):
                 return frames + Int(min(Double(EqualizerStereoDelay.maximumSampleCount), delay.frames(at: sampleRate)))
             default: return frames
             }
@@ -298,7 +293,7 @@ private nonisolated enum EqualizerResponse {
         }
         // Copy can add a DC offset, so subtract the response to a silent input.
         let hasCopy = definition.directives.contains {
-            if case .stereo(.copy, _) = $0 { return true }
+            if case .copy = $0 { return true }
             return false
         }
         let baseline = hasCopy ? render(impulse: 0) : nil

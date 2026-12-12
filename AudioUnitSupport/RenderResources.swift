@@ -33,7 +33,7 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
     }
     let layout: Processor.Layout, sampleRate: Double
     private let maxFrames: Int
-    private let inputInterleaved, outputInterleaved: Bool
+    private let inputWidth: Int, outputInterleaved: Bool
     private let channels: Int, downmix: Downmix?
     private let fadeFrames, presetWarmupFrames: Int
     private var immediateFade: Bool { presetWarmupFrames == 0 }
@@ -45,24 +45,24 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
     private let inputList: UnsafeMutableAudioBufferListPointer, input: UnsafeMutablePointer<Float>
     private let interleavedInput, downmixStorage: UnsafeMutablePointer<Float>?
     private let wet, previousWet, outputStorage: UnsafeMutablePointer<Float>
-    init(processor: Processor?, layout: Processor.Layout, sampleRate: Double, maxFrames: Int,
-         inputInterleaved: Bool, outputInterleaved: Bool, channels: Int, fadeFrames: Int, warmupFrames: Int = 0,
-         downmix: Downmix? = nil) {
+    init(processor: Processor?, layout: Processor.Layout, inputFormat: AVAudioFormat, outputFormat: AVAudioFormat,
+         maxFrames: Int, fadeFrames: Int, warmupFrames: Int, downmix: Downmix?) {
         self.fadeFrames = fadeFrames
         self.presetWarmupFrames = warmupFrames
-        self.channels = channels
         self.downmix = downmix
         self.processor = processor
         self.layout = layout
-        self.sampleRate = sampleRate
         self.maxFrames = maxFrames
-        self.inputInterleaved = inputInterleaved
-        self.outputInterleaved = outputInterleaved
-        inputList = AudioBufferList.allocate(maximumBuffers: inputInterleaved ? 1 : channels)
-        let samples = channels * maxFrames, extraInput = inputInterleaved ? samples : 0
+        sampleRate = outputFormat.sampleRate
+        channels = Int(inputFormat.channelCount)
+        let interleaved = inputFormat.isInterleaved
+        inputWidth = interleaved ? channels : 1
+        outputInterleaved = outputFormat.isInterleaved
+        inputList = AudioBufferList.allocate(maximumBuffers: channels / inputWidth)
+        let samples = channels * maxFrames, extraInput = interleaved ? samples : 0
         let extraMix = downmix == nil ? 0 : 2 * maxFrames
         input = .allocate(capacity: samples + extraInput + extraMix + 6 * maxFrames)
-        interleavedInput = inputInterleaved ? input + samples : nil
+        interleavedInput = interleaved ? input + samples : nil
         downmixStorage = downmix == nil ? nil : input + samples + extraInput
         wet = input + samples + extraInput + extraMix
         previousWet = wet + 2 * maxFrames
@@ -133,28 +133,27 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
     }
 
     private func prepareInput(frames: Int) {
-        let channelBytes = UInt32(frames * MemoryLayout<Float>.stride), width = inputInterleaved ? channels : 1
-        inputList.unsafeMutablePointer.pointee.mNumberBuffers = UInt32(channels / width)
+        let channelBytes = UInt32(frames * MemoryLayout<Float>.stride)
+        inputList.unsafeMutablePointer.pointee.mNumberBuffers = UInt32(channels / inputWidth)
         for index in inputList.indices {
-            inputList[index] = AudioBuffer(mNumberChannels: UInt32(width), mDataByteSize: UInt32(width) * channelBytes,
+            inputList[index] = AudioBuffer(mNumberChannels: UInt32(inputWidth), mDataByteSize: UInt32(inputWidth) * channelBytes,
                                            mData: interleavedInput ?? input + index * maxFrames)
         }
     }
 
     private func readInput(frames: Int, silent: Bool) -> Bool {
-        let width = inputInterleaved ? channels : 1
-        guard silent || inputList.count == channels / width else { return false }
+        guard silent || inputList.count == channels / inputWidth else { return false }
         for channel in 0..<channels {
             let destination = input + channel * maxFrames
             if silent {
                 destination.update(repeating: 0, count: frames)
                 continue
             }
-            let buffer = inputList[channel / width]
-            guard buffer.mNumberChannels == width, buffer.mDataByteSize >= width * frames * MemoryLayout<Float>.stride,
+            let buffer = inputList[channel / inputWidth]
+            guard buffer.mNumberChannels == inputWidth, buffer.mDataByteSize >= inputWidth * frames * MemoryLayout<Float>.stride,
                   let source = buffer.mData?.assumingMemoryBound(to: Float.self) else { return false }
-            if inputInterleaved {
-                for frame in 0..<frames { destination[frame] = source[width * frame + channel] }
+            if interleavedInput != nil {
+                for frame in 0..<frames { destination[frame] = source[inputWidth * frame + channel] }
             } else if source != destination { memmove(destination, source, frames * MemoryLayout<Float>.stride) }
         }
         return true
@@ -296,9 +295,8 @@ nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
             try state.withLockUnchecked { current in
                 let processor = try prepare(&current, layout, output.sampleRate)
                 let resources = RenderResources(
-                    processor: processor, layout: layout, sampleRate: output.sampleRate, maxFrames: frames,
-                    inputInterleaved: input.isInterleaved, outputInterleaved: output.isInterleaved,
-                    channels: Int(input.channelCount), fadeFrames: fadeFrames(output.sampleRate),
+                    processor: processor, layout: layout, inputFormat: input, outputFormat: output,
+                    maxFrames: frames, fadeFrames: fadeFrames(output.sampleRate),
                     warmupFrames: warmupFrames, downmix: downmix(layout))
                 current.resources = resources
                 renderAccess.resources.store(Unmanaged.passUnretained(resources).toOpaque(), ordering: .releasing)

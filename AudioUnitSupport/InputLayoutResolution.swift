@@ -43,25 +43,22 @@ nonisolated enum InputLayoutResolver {
         guard (2...16).contains(channelCount) else {
             return .unsupported(reason: "Airwave supports 2 to 16 output channels on physical devices.")
         }
-        guard let channelLabels, hasMapping(channelLabels) else { return .supported(fallbackLayout(channelCount: channelCount)) }
+        guard let channelLabels, hasMapping(channelLabels) else { return .supported(.detect(channelCount: channelCount)) }
         guard channelLabels.count == channelCount else {
             return .unsupported(reason: "Airwave could not read this output layout. Change output in macOS Settings.")
         }
         let speakers = channelLabels.compactMap(speaker)
-        guard speakers.count == channelCount, speakers.filter({ $0 == .FL }).count <= 1,
-              speakers.filter({ $0 == .FR }).count <= 1 else {
+        guard speakers.count == channelCount, speakers.count(where: { $0 == .FL }) <= 1,
+              speakers.count(where: { $0 == .FR }) <= 1 else {
             return .unsupported(reason: "Airwave could not map this output layout. Change output in macOS Settings.")
         }
         return .supported(InputLayout(channels: speakers))
     }
 
-    static func fallbackLayout(channelCount: Int) -> InputLayout {
-        channelCount == 4 ? InputLayout(channels: [.FL, .FR, .BL, .BR]) : .detect(channelCount: channelCount)
-    }
     static func hasTwoStereoPairs(_ channelLabels: [UInt32]?) -> Bool {
         guard let channelLabels, channelLabels.count == 4 else { return false }
         let speakers = channelLabels.compactMap(speaker)
-        return speakers.filter { $0 == .FL }.count == 2 && speakers.filter { $0 == .FR }.count == 2
+        return speakers.count(where: { $0 == .FL }) == 2 && speakers.count(where: { $0 == .FR }) == 2
     }
 
     private static func speaker(_ label: UInt32) -> VirtualSpeaker? {

@@ -21,16 +21,14 @@ nonisolated struct EqualizerConfigExpression {
             case let .array(items): return "{" + items.map(\.rendered).joined(separator: ",") + "}"
             }
         }
-        fileprivate var size: Int {
+        fileprivate func arraySize(depth: Int = 1) throws -> Int {
             switch self {
             case let .string(value): return value.utf8.count + 1
-            case let .array(items): return 1 + items.reduce(0) { $0 + $1.size }
+            case let .array(items):
+                try requireEQ(depth < 32, "expression array exceeds the size limit")
+                return try items.reduce(1) { try $0 + $1.arraySize(depth: depth + 1) }
             default: return 1
             }
-        }
-        fileprivate var depth: Int {
-            guard case let .array(items) = self else { return 0 }
-            return 1 + (items.map(\.depth).max() ?? 0)
         }
         fileprivate func number() throws -> Double {
             guard case let .number(value) = self else { throw EqualizerProblem("expected a number") }
@@ -100,8 +98,8 @@ nonisolated struct EqualizerConfigExpression {
             }
         case let .binary(op, lhs, rhs):
             let left = try run(lhs)
-            if op == "and" && !left.boolValue { return .bool(false) }
-            if op == "or" && left.boolValue { return .bool(true) }
+            if op == "and" { return try .bool(left.boolValue && run(rhs).boolValue) }
+            if op == "or" { return try .bool(left.boolValue || run(rhs).boolValue) }
             return try Self.apply(op, left, run(rhs))
         case let .assignment(op, name, expression):
             try requireEQ(constants[name] == nil, "cannot assign to \(name)")
@@ -115,17 +113,15 @@ nonisolated struct EqualizerConfigExpression {
             if name == "readRegString" || name == "readRegDWORD" {
                 throw EqualizerProblem("\(name) requires the Windows registry")
             }
-            let values = try arguments.map { try run($0) }
-            return try Self.call(name, values)
+            return try Self.call(name, arguments.map { try run($0) })
         case let .array(items):
-            var values: [Value] = [], size = 1
-            for item in items {
+            var size = 1
+            return try .array(items.map { item in
                 let value = try run(item)
-                size += value.size
-                try requireEQ(size <= Self.maximumSize && value.depth < 32, "expression array exceeds the size limit")
-                values.append(value)
-            }
-            return .array(values)
+                size += try value.arraySize()
+                try requireEQ(size <= Self.maximumSize, "expression array exceeds the size limit")
+                return value
+            })
         case let .element(array, index):
             let value = try run(array), position = try run(index).integer()
             guard case let .array(items) = value else { throw EqualizerProblem("expected an array") }
@@ -141,8 +137,6 @@ nonisolated struct EqualizerConfigExpression {
 
     private static func apply(_ op: String, _ lhs: Value, _ rhs: Value) throws -> Value {
         switch op {
-        case "and": return .bool(lhs.boolValue && rhs.boolValue)
-        case "or": return .bool(lhs.boolValue || rhs.boolValue)
         case "xor": return .bool(lhs.boolValue != rhs.boolValue)
         case "==": return .bool(lhs == rhs)
         case "!=": return .bool(lhs != rhs)
@@ -253,15 +247,14 @@ nonisolated struct EqualizerConfigExpression {
         try requireEQ(!stopped, "regular expression exceeded its work limit")
         if searching {
             guard let match = matches.first else { return .array([]) }
-            var values: [Value] = [], size = 0
-            for index in 0..<match.numberOfRanges {
+            var size = 0
+            return try .array((0..<match.numberOfRanges).map { index in
                 let range = match.range(at: index)
                 let capture = range.location == NSNotFound ? "" : source.substring(with: range)
                 size += capture.utf8.count + 1
                 try requireEQ(size <= maximumSize, "regular expression result exceeds the size limit")
-                values.append(.string(capture))
-            }
-            return .array(values)
+                return .string(capture)
+            })
         }
         var result = "", previousEnd = 0
         for match in matches {
@@ -287,22 +280,18 @@ nonisolated struct EqualizerConfigExpression {
 
     private struct Parser {
         private static let precedence = [
-            "=": 1, "+=": 1, "-=": 1, "*=": 1, "/=": 1,
+            "=": 1, "+=": 1, "-=": 1, "*=": 1, "/=": 1, "?": 2,
             "or": 3, "xor": 4, "and": 5, "|": 6, "&": 7,
             "==": 8, "!=": 8, "<": 9, ">": 9, "<=": 9, ">=": 9,
             "<<": 10, ">>": 10, "+": 11, "-": 11, "*": 12, "/": 12, "^": 13
         ]
-        var tokens: ArraySlice<Substring>
+        var tokens: ArraySlice<String> = []
         init(_ source: String) throws {
             try requireEQ(source.utf8.count <= maximumSize, "expression exceeds the size limit")
-            var rest = source[...], result: [Substring] = []
+            var rest = source.drop(while: \.isWhitespace)
             let number = #/(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]*)(?:[eE][+-]?[0-9]*)?/#, quoted = #/"(?:[^"\\]|\\.)*"/#
             while let char = rest.first {
-                if char.isWhitespace {
-                    rest.removeFirst()
-                    continue
-                }
-                try requireEQ(result.count < 512, "expression has too many tokens")
+                try requireEQ(tokens.count < 512, "expression has too many tokens")
                 let token: Substring
                 if char == "\"" {
                     guard let match = rest.prefixMatch(of: quoted) else { throw EqualizerProblem("unterminated string") }
@@ -316,27 +305,25 @@ nonisolated struct EqualizerConfigExpression {
                     try requireEQ("+-*/^&|=!<>?:;,(){}[]".contains(char), "unexpected character \(char) in expression")
                     token = rest.prefix(Self.precedence[String(rest.prefix(2))] == nil ? 1 : 2)
                 }
-                result.append(token)
-                rest = rest[token.endIndex...]
+                tokens.append(String(token))
+                rest = rest[token.endIndex...].drop(while: \.isWhitespace)
             }
-            tokens = result[...]
         }
         mutating func parse(minimum: Int = 1) throws -> Expression {
             var lhs = try primary()
-            while let op = tokens.first.map(String.init) {
-                if op == "?", minimum <= 2 {
-                    tokens.removeFirst()
+            while let op = tokens.first, let priority = Self.precedence[op], priority >= minimum {
+                tokens.removeFirst()
+                switch priority {
+                case 1:
+                    guard case let .variable(name) = lhs else { throw EqualizerProblem("expected an assignment variable") }
+                    lhs = try .assignment(op, name, parse())
+                case 2:
                     let yes = try parse()
                     try expect(":")
-                    lhs = try .conditional(lhs, yes, parse(minimum: 2))
-                    continue
+                    lhs = try .conditional(lhs, yes, parse(minimum: priority))
+                default:
+                    lhs = try .binary(op, lhs, parse(minimum: op == "^" ? priority : priority + 1))
                 }
-                guard let priority = Self.precedence[op], priority >= minimum else { break }
-                tokens.removeFirst()
-                if priority == 1 {
-                    guard case let .variable(name) = lhs else { throw EqualizerProblem("expected an assignment variable") }
-                    lhs = try .assignment(op, name, parse(minimum: priority))
-                } else { lhs = try .binary(op, lhs, parse(minimum: op == "^" ? priority : priority + 1)) }
             }
             return lhs
         }
@@ -347,12 +334,12 @@ nonisolated struct EqualizerConfigExpression {
             case "(":
                 if let type = tokens.first, type == "int" || type == "float", tokens.dropFirst().first == ")" {
                     tokens.removeFirst(2)
-                    return try .unary(String(type), parse(minimum: 13))
+                    return try .unary(type, parse(minimum: 13))
                 }
                 result = try parse()
                 try expect(")")
             case "{": result = try .array(list(ending: "}"))
-            case "+", "-", "not": return try .unary(String(token), parse(minimum: 13))
+            case "+", "-", "not": return try .unary(token, parse(minimum: 13))
             case "true", "false": result = .literal(.bool(token == "true"))
             case "and", "or", "xor": throw EqualizerProblem("expected an expression")
             default:
@@ -360,7 +347,7 @@ nonisolated struct EqualizerConfigExpression {
                     let value = token.dropFirst().dropLast().replacing(#/\\(["\\])/#) { String($0.1) }
                     result = .literal(.string(String(value)))
                 } else if let first = token.first, first.isLetter || first == "_" {
-                    result = try consume("(") ? .call(String(token), list(ending: ")")) : .variable(String(token))
+                    result = try consume("(") ? .call(token, list(ending: ")")) : .variable(token)
                 } else if let number = Double(token) {
                     result = .literal(.number(number))
                 } else { throw EqualizerProblem("expected an expression") }
@@ -379,7 +366,7 @@ nonisolated struct EqualizerConfigExpression {
             return values
         }
         mutating func consume(_ symbol: String) -> Bool {
-            guard let first = tokens.first, first == symbol else { return false }
+            guard tokens.first == symbol else { return false }
             tokens.removeFirst()
             return true
         }

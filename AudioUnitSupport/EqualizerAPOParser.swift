@@ -76,19 +76,17 @@ nonisolated enum EqualizerAPOParser {
                 guard let match = line.wholeMatch(of: #/(?i)Filter(?:\s+[0-9]+)?\s*:\s*(ON|OFF)(?:\s+(.*))?/#) else {
                     throw EqualizerProblem("malformed Filter directive")
                 }
-                let enabled = match.1.lowercased() == "on", argument = String(match.2 ?? "")
+                guard match.1.lowercased() == "on" else { return nil }
+                let argument = String(match.2 ?? "")
                 if argument.lowercased() == "none" { return nil }
                 if argument.prefix(while: { !$0.isWhitespace }).lowercased() == "iir" {
-                    guard enabled else { return nil }
-                    let filter = try EqualizerCustomIIR(argument, sourceLine: number)
+                    let filter = try EqualizerCustomIIR(argument)
                     iirOrder += filter.feedback.count
                     try requireEQ(iirOrder <= EqualizerCustomIIR.maximumCombinedOrder,
                                   "combined custom IIR order exceeds \(EqualizerCustomIIR.maximumCombinedOrder)")
                     return .iir(filter)
                 }
-                do {
-                    return try .parametric(parseFilter(argument, lineNumber: number, isEnabled: enabled))
-                } catch where !enabled { return nil }
+                return try .parametric(parseFilter(argument, lineNumber: number))
             }
             if let command = EqualizerConfigProgram.CommandLine(line) {
                 if command.key == "convolution" {
@@ -97,10 +95,10 @@ nonisolated enum EqualizerAPOParser {
                     }
                     return .convolution(asset)
                 }
-                if let stereo = try EqualizerStereoCommand.parse(command: command.key, parameters: command.parameters) {
+                if let stereo = try EqualizerDirective.stereo(command.key, command.parameters, line: number) {
                     stereoCommands += 1
                     try requireEQ(stereoCommands <= 64, "more than 64 stereo commands are not allowed")
-                    return .stereo(stereo, line: number)
+                    return stereo
                 }
             }
             throw EqualizerProblem(key.hasPrefix("preamp") ? "malformed Preamp directive" : "unsupported directive")
@@ -134,7 +132,7 @@ nonisolated enum EqualizerAPOParser {
         "BP": .bandPass, "NO": .notch, "AP": .allPass,
         "LS": .lowShelf, "LSC": .lowShelf, "HS": .highShelf, "HSC": .highShelf
     ]
-    private static func parseFilter(_ argument: String, lineNumber: Int, isEnabled: Bool) throws -> EqualizerFilter {
+    private static func parseFilter(_ argument: String, lineNumber: Int) throws -> EqualizerFilter {
         let source = argument as NSString, range = NSRange(location: 0, length: source.length)
         guard let match = filterPattern.firstMatch(in: argument, range: range), match.range == range else {
             throw EqualizerProblem("malformed Filter parameters")
@@ -180,7 +178,7 @@ nonisolated enum EqualizerAPOParser {
             case .notch: shape = .q(30)
             }
         }
-        return EqualizerFilter(sourceLine: lineNumber, isEnabled: isEnabled, type: type,
+        return EqualizerFilter(sourceLine: lineNumber, type: type,
                                frequencyHz: frequencyHz, gainDB: gainDB, shape: shape)
     }
     private static func filterNumber(_ value: String) -> Double? { finiteDouble(value.replacingOccurrences(of: ",", with: ".")) }

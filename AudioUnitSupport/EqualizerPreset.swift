@@ -12,7 +12,7 @@ nonisolated enum EqualizerFilterShape: Equatable {
 }
 
 nonisolated struct EqualizerFilter: Equatable {
-    let sourceLine: Int, isEnabled: Bool
+    let sourceLine: Int
     let type: EqualizerFilterType
     let frequencyHz, gainDB: Double
     let shape: EqualizerFilterShape
@@ -30,23 +30,23 @@ nonisolated enum EqualizerDirective: Equatable {
     case preamp(Double)
     case parametric(EqualizerFilter)
     case graphic(EqualizerGraphicCurve)
-    case stereo(EqualizerStereoCommand, line: Int)
+    case channel(EqualizerStereoChannels)
+    case copy([EqualizerCopyAssignment])
+    case delay(EqualizerDelay, line: Int)
     case convolution(EqualizerConvolutionAsset)
     case iir(EqualizerCustomIIR)
     case enterInclude, leaveInclude
 
     var isFilter: Bool {
         switch self {
-        case .parametric(let filter): filter.isEnabled
-        case .graphic, .convolution, .iir: true
+        case .parametric, .graphic, .convolution, .iir: true
         default: false
         }
     }
     var isEffective: Bool {
         switch self {
         case .preamp(let gain): gain != 0
-        case .stereo(.channel, _): false
-        case .stereo: true
+        case .copy, .delay: true
         default: isFilter
         }
     }
@@ -60,12 +60,5 @@ nonisolated struct EqualizerDefinition: Equatable {
         var total: Double = 0
         for case let .preamp(gainDB) in directives { total += gainDB }
         return total
-    }
-
-    var filters: [EqualizerFilter] {
-        directives.compactMap { directive in
-            guard case let .parametric(filter) = directive else { return nil }
-            return filter
-        }
     }
 }

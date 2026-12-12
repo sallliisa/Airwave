@@ -2,11 +2,10 @@ import Foundation
 
 nonisolated struct EqualizerStereoChannels: OptionSet, Equatable {
     let rawValue: UInt8
+    init(rawValue: UInt8) { self.rawValue = rawValue }
     static let left = Self(rawValue: 1), right = Self(rawValue: 2)
     static let both: Self = [.left, .right]
-}
 
-extension EqualizerStereoChannels {
     init(_ spelling: Substring) throws {
         switch spelling.uppercased() {
         case "L", "1": self = .left
@@ -73,28 +72,22 @@ private extension EqualizerProblem {
     static let invalidDelay = Self("Delay requires a nonnegative number followed by ms or samples.")
 }
 
-nonisolated enum EqualizerStereoCommand: Equatable {
-    static let maximumCopyAssignments = 64
-    case channel(EqualizerStereoChannels)
-    case copy([EqualizerCopyAssignment])
-    case delay(EqualizerDelay)
-    static func parse(command: String, parameters: String) throws -> Self? {
-        switch command.lowercased() {
+extension EqualizerDirective {
+    static func stereo(_ command: String, _ parameters: String, line: Int) throws -> Self? {
+        switch command {
         case "channel":
             let channels = parameters.split(whereSeparator: \.isWhitespace)
             try requireEQ(!channels.isEmpty, "Channel requires a stereo channel or all.")
-            var selection: EqualizerStereoChannels = []
-            for channel in channels {
-                if channel.lowercased() == "all" {
-                    selection = .both
-                } else { selection.insert(try EqualizerStereoChannels(channel)) }
+            let selection = try channels.reduce(into: EqualizerStereoChannels()) { selected, channel in
+                selected.insert(channel.lowercased() == "all" ? .both : try EqualizerStereoChannels(channel))
             }
             return .channel(selection)
         case "copy":
+            let maximumCopyAssignments = 64
             let assignments = parameters.split(maxSplits: maximumCopyAssignments, whereSeparator: \.isWhitespace)
             guard !assignments.isEmpty, assignments.count <= maximumCopyAssignments else { throw EqualizerProblem.invalidCopy }
             return .copy(try assignments.map(EqualizerCopyAssignment.init))
-        case "delay": return .delay(try parseDelay(parameters))
+        case "delay": return .delay(try parseDelay(parameters), line: line)
         default: return nil
         }
     }

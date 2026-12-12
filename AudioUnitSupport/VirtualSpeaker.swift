@@ -16,6 +16,7 @@ nonisolated struct InputLayout: Equatable, Sendable {
     static func detect(channelCount: Int) -> InputLayout {
         switch channelCount {
         case 2: .stereo
+        case 4: InputLayout(channels: [.FL, .FR, .BL, .BR])
         case 6: .surround51
         case 8: .surround71
         case 12: .atmos714

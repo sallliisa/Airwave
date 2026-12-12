@@ -4,9 +4,7 @@ import Foundation
 nonisolated enum GraphicEqualizerImpulseResponse {
     static let tapCount = 16_384
     static func make(points: [EqualizerGraphicPoint], sampleRate: Double) -> [Float]? {
-        guard let first = points.first,
-              points.allSatisfy({ $0.frequencyHz.isFinite && $0.frequencyHz >= 0 && $0.gainDB.isFinite }),
-              zip(points, points.dropFirst()).allSatisfy({ $0.frequencyHz < $1.frequencyHz }) else { return nil }
+        guard let first = points.first else { return nil }
         if points.allSatisfy({ $0.gainDB == first.gainDB }) {
             let gain = Float(pow(10, max(-100, first.gainDB) / 20))
             return gain.isFinite ? [gain] : nil
@@ -99,27 +97,21 @@ nonisolated final class EqualizerStereoConvolver {
         private let tail: StereoConvolutionEngine?
         private var blockOffset = 0
         init?(impulseResponse: [Float]) {
-            let head = impulseResponse.prefix(Self.blockSize)
-            guard !head.isEmpty else { return nil }
+            guard !impulseResponse.isEmpty else { return nil }
+            headCount = min(impulseResponse.count, Self.blockSize)
             if impulseResponse.count > Self.blockSize {
-                guard let engine = StereoConvolutionEngine(
-                    leftEarHRIR: Array(impulseResponse.dropFirst(Self.blockSize)), rightEarHRIR: [], blockSize: Self.blockSize
-                ) else { return nil }
-                tail = engine
+                tail = StereoConvolutionEngine(leftEarHRIR: Array(impulseResponse.dropFirst(Self.blockSize)),
+                                               rightEarHRIR: [], blockSize: Self.blockSize)
+                guard tail != nil else { return nil }
             } else { tail = nil }
-            headCount = head.count
-            self.head = .allocate(capacity: head.count)
-            for (index, tap) in head.reversed().enumerated() { self.head[index] = tap }
-            inputHistory = .allocate(capacity: head.count - 1 + Self.blockSize)
-            inputHistory.initialize(repeating: 0, count: head.count - 1 + Self.blockSize)
-            tailOutput = .allocate(capacity: Self.blockSize)
-            tailOutput.initialize(repeating: 0, count: Self.blockSize)
+            let historyCount = headCount - 1 + Self.blockSize
+            inputHistory = .allocate(capacity: historyCount + Self.blockSize + headCount)
+            inputHistory.initialize(repeating: 0, count: historyCount + Self.blockSize)
+            tailOutput = inputHistory + historyCount
+            head = tailOutput + Self.blockSize
+            for (index, tap) in impulseResponse.prefix(headCount).reversed().enumerated() { head[index] = tap }
         }
-        deinit {
-            head.deallocate()
-            inputHistory.deallocate()
-            tailOutput.deallocate()
-        }
+        deinit { inputHistory.deallocate() }
         func process(_ samples: UnsafeMutablePointer<Float>, frameCount: Int) {
             let blockSize = Self.blockSize, historyCount = headCount - 1
             let blockInput = inputHistory + historyCount
@@ -144,8 +136,7 @@ nonisolated final class EqualizerStereoConvolver {
             }
         }
         func reset() {
-            inputHistory.update(repeating: 0, count: headCount - 1 + Self.blockSize)
-            tailOutput.update(repeating: 0, count: Self.blockSize)
+            inputHistory.update(repeating: 0, count: inputHistory.distance(to: head))
             tail?.reset()
             blockOffset = 0
         }
