@@ -1,3 +1,4 @@
+import AudioToolbox
 import Accelerate
 import Foundation
 
@@ -7,9 +8,31 @@ nonisolated enum InputLayoutResolver {
         case unsupported(reason: String)
     }
 
-    static func layout(channelLabels: [UInt32]?, channelCount: Int) -> InputLayout {
-        if case .supported(let layout) = resolve(channelLabels: channelLabels, channelCount: channelCount) { return layout }
-        return .detect(channelCount: channelCount)
+    static func channelLabels(_ layout: UnsafePointer<AudioChannelLayout>, count: Int, byteCount: Int? = nil) -> [UInt32]? {
+        let offset = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!
+        let expected = offset + count * MemoryLayout<AudioChannelDescription>.stride
+        if let byteCount, byteCount < offset { return nil }
+        func labels(_ pointer: UnsafePointer<AudioChannelLayout>) -> [UInt32]? {
+            guard pointer.pointee.mNumberChannelDescriptions == count else { return nil }
+            let descriptions = UnsafeRawPointer(pointer).advanced(by: offset).assumingMemoryBound(to: AudioChannelDescription.self)
+            return (0..<count).map { descriptions[$0].mChannelLabel }
+        }
+        let tag = layout.pointee.mChannelLayoutTag
+        if tag == kAudioChannelLayoutTag_UseChannelDescriptions {
+            if let byteCount, byteCount < expected { return nil }
+            return labels(layout)
+        }
+        if tag & 0xFFFF_0000 == kAudioChannelLayoutTag_DiscreteInOrder { return nil }
+        let bitmap = tag == kAudioChannelLayoutTag_UseChannelBitmap
+        let property = bitmap ? kAudioFormatProperty_ChannelLayoutForBitmap : kAudioFormatProperty_ChannelLayoutForTag
+        var value = bitmap ? layout.pointee.mChannelBitmap.rawValue : tag
+        var size = UInt32(expected)
+        return withUnsafeTemporaryAllocation(byteCount: expected, alignment: MemoryLayout<AudioChannelLayout>.alignment) { buffer in
+            let result = buffer.baseAddress!
+            guard AudioFormatGetProperty(property, UInt32(MemoryLayout<UInt32>.size), &value, &size, result) == noErr,
+                  size == expected else { return nil }
+            return labels(result.assumingMemoryBound(to: AudioChannelLayout.self))
+        }
     }
 
     static func hasMapping(_ labels: [UInt32]?) -> Bool {
@@ -70,41 +93,27 @@ nonisolated enum StereoDownmixGains {
     /// Writes one stereo fallback buffer without allocating or resolving a
     /// layout on the render thread.
     @inline(__always)
-    static func downmix(
-        inputChannels: UnsafePointer<UnsafePointer<Float>?>,
-        inputChannelCount: Int,
-        inputOffset: Int,
-        inputSpeakers: [VirtualSpeaker],
-        outputLeft: UnsafeMutablePointer<Float>,
-        outputRight: UnsafeMutablePointer<Float>,
-        frameCount: Int
-    ) {
-        guard frameCount > 0 else { return }
-        let byteCount = frameCount * MemoryLayout<Float>.size
-
-        if inputChannelCount == 1 || (inputChannelCount == 2 && inputSpeakers == [.FL, .FR]) {
-            let left = inputChannels[0]
-            let right = inputChannelCount == 1 ? left : inputChannels[1] ?? left
-            if let left { memcpy(outputLeft, left + inputOffset, byteCount) }
-            else { memset(outputLeft, 0, byteCount) }
-            if let right { memcpy(outputRight, right + inputOffset, byteCount) }
-            else { memset(outputRight, 0, byteCount) }
+    static func downmix(input: UnsafePointer<Float>, channelCount: Int, speakers: [VirtualSpeaker],
+                        output: UnsafeMutablePointer<Float>, channelStride: Int, frameCount: Int) {
+        let outputRight = output + channelStride
+        if channelCount == 1 {
+            output.update(from: input, count: frameCount)
+            outputRight.update(from: input, count: frameCount)
             return
         }
-
-        memset(outputLeft, 0, byteCount)
-        memset(outputRight, 0, byteCount)
-        for channel in 0..<min(inputChannelCount, inputSpeakers.count) {
-            guard let source = inputChannels[channel] else { continue }
-            let gains = gains(for: inputSpeakers[channel])
+        let bytes = frameCount * MemoryLayout<Float>.size
+        memset(output, 0, bytes)
+        memset(outputRight, 0, bytes)
+        for channel in 0..<min(channelCount, speakers.count) {
+            let source = input + channel * channelStride
+            let gains = gains(for: speakers[channel])
             var leftGain = gains.left
             var rightGain = gains.right
-            let offsetSource = source.advanced(by: inputOffset)
             if leftGain != 0 {
-                vDSP_vsma(offsetSource, 1, &leftGain, outputLeft, 1, outputLeft, 1, vDSP_Length(frameCount))
+                vDSP_vsma(source, 1, &leftGain, output, 1, output, 1, vDSP_Length(frameCount))
             }
             if rightGain != 0 {
-                vDSP_vsma(offsetSource, 1, &rightGain, outputRight, 1, outputRight, 1, vDSP_Length(frameCount))
+                vDSP_vsma(source, 1, &rightGain, outputRight, 1, outputRight, 1, vDSP_Length(frameCount))
             }
         }
     }

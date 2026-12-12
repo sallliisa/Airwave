@@ -55,17 +55,8 @@ final class AirwaveSpatialViewController: AUViewController, AUAudioUnitFactory {
         guard let audioUnit = unit.withLockUnchecked({ $0 }) else { return }
         let presets = audioUnit.userPresets
         let selected = audioUnit.selectedUserPreset(in: presets)
-        let detachedName: String?
-        if selected != nil {
-            detachedName = nil
-        } else {
-            switch audioUnit.presetSelection {
-            case .none: detachedName = nil
-            case .imported(let name): detachedName = name
-            case .bundled(let preset): detachedName = preset.libraryName
-            }
-        }
-        picker.library = .init(presets: presets, selection: selected?.number, detachedName: detachedName)
+        picker.library = .init(presets: presets, selection: selected,
+                               detachedName: selected == nil ? audioUnit.presetName : nil)
     }
 
     @objc private nonisolated func presetDidChange(_ notification: Notification) {
@@ -143,7 +134,7 @@ final class AirwaveSpatialViewController: AUViewController, AUAudioUnitFactory {
 private final class SpatialPresetPickerModel: ObservableObject {
     struct Library {
         let presets: [AUAudioUnitPreset]
-        let selection: Int?
+        let selection: AUAudioUnitPreset?
         let detachedName: String?
     }
 
@@ -206,7 +197,7 @@ private struct SpatialPresetPicker: View {
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(presets, id: \.number) { preset in
-                            let selected = preset.number == model.library?.selection
+                            let selected = preset.number == model.library?.selection?.number
                             Button { perform(.select(preset)) } label: {
                                 HStack {
                                     Text(preset.name).font(.callout).lineLimit(1)
@@ -237,66 +228,34 @@ private struct SpatialPresetPicker: View {
     }
 
     private var footer: some View {
-        let selected = model.library?.presets.first { $0.number == model.library?.selection }
+        let selected = model.library?.selection
         return HStack(spacing: 8) {
             Button("Import…") { perform(.importWAV) }
                 .buttonStyle(.borderedProminent)
             Spacer()
-            SpatialPresetActionsButton(selected: selected, perform: perform)
-                .frame(width: 28, height: 28)
-                .background(hoveringPresetActions && selected != nil ? Color.primary.opacity(0.08) : .clear,
-                            in: .rect(cornerRadius: 6))
-                .onHover { hoveringPresetActions = $0 }
+            Menu {
+                if let selected {
+                    Button("Rename…") { perform(.rename(selected)) }
+                    Button("Delete…") { perform(.delete(selected)) }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .contentShape(.rect)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(selected == nil)
+            .background(hoveringPresetActions && selected != nil ? Color.primary.opacity(0.08) : .clear,
+                        in: .rect(cornerRadius: 6))
+            .onHover { hoveringPresetActions = $0 }
+            .accessibilityLabel("Manage selected preset")
+            .accessibilityIdentifier("spatial-preset-actions")
+            .help("Manage selected preset")
         }
         .controlSize(.small)
         .padding(10)
-    }
-}
-
-private struct SpatialPresetActionsButton: NSViewRepresentable {
-    let selected: AUAudioUnitPreset?
-    let perform: (SpatialPresetPicker.Action) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSButton {
-        let button = NSButton(frame: .zero)
-        button.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-        button.imagePosition = .imageOnly
-        button.isBordered = false
-        button.target = context.coordinator
-        button.action = #selector(Coordinator.openMenu(_:))
-        button.setAccessibilityLabel("Manage selected preset")
-        button.setAccessibilityIdentifier("spatial-preset-actions")
-        button.toolTip = "Manage selected preset"
-        return button
-    }
-
-    func updateNSView(_ button: NSButton, context: Context) {
-        context.coordinator.selected = selected
-        context.coordinator.perform = perform
-        button.isEnabled = selected != nil
-    }
-
-    @MainActor
-    final class Coordinator: NSObject {
-        var selected: AUAudioUnitPreset?
-        var perform: ((SpatialPresetPicker.Action) -> Void)?
-
-        @objc func openMenu(_ button: NSButton) {
-            let menu = NSMenu()
-            menu.addItem(withTitle: "Rename…", action: #selector(rename), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "Delete…", action: #selector(delete), keyEquivalent: "").target = self
-            menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.maxX - menu.size.width, y: 0), in: button)
-        }
-
-        @objc private func rename() {
-            if let selected { perform?(.rename(selected)) }
-        }
-
-        @objc private func delete() {
-            if let selected { perform?(.delete(selected)) }
-        }
     }
 }

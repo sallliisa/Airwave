@@ -2,6 +2,14 @@ import AudioToolbox
 import Darwin
 import Foundation
 
+extension AUAudioUnitPreset {
+    convenience init(name: String, number: Int) {
+        self.init()
+        self.name = name
+        self.number = number
+    }
+}
+
 nonisolated struct NativeUserPresetStore {
     private struct Record: Codable {
         let name: String
@@ -13,12 +21,7 @@ nonisolated struct NativeUserPresetStore {
         let name: String
         let number: Int
 
-        var preset: AUAudioUnitPreset {
-            let preset = AUAudioUnitPreset()
-            preset.name = name
-            preset.number = number
-            return preset
-        }
+        var preset: AUAudioUnitPreset { AUAudioUnitPreset(name: name, number: number) }
     }
 
     private struct LocatedPreset {
@@ -83,7 +86,7 @@ nonisolated struct NativeUserPresetStore {
         let data = try PropertyListSerialization.data(fromPropertyList: state(unique), format: .binary, options: 0)
         let file = folder.appending(path: UUID().uuidString + ".plist", directoryHint: .notDirectory)
         try write(Record(name: unique, number: number, state: data), to: file)
-        return Descriptor(name: unique, number: number).preset
+        return AUAudioUnitPreset(name: unique, number: number)
     }
 
     func seedDefaults(_ defaults: () throws -> [(name: String, state: [String: Any])],

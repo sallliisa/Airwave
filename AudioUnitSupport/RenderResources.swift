@@ -1,4 +1,5 @@
 import AudioToolbox
+import AVFoundation
 import Foundation
 import os
 import Synchronization
@@ -34,8 +35,8 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
         case warmup(frames: Int, fade: Int)
     }
 
-    typealias Downmix = (UnsafePointer<UnsafePointer<Float>?>, UnsafeMutablePointer<Float>,
-                        UnsafeMutablePointer<Float>, Int) -> Void
+    typealias Downmix = (_ input: UnsafePointer<Float>, _ output: UnsafeMutablePointer<Float>,
+                         _ channelStride: Int, _ frames: Int) -> Void
 
     private struct PresetChange {
         let processor: Processor?
@@ -68,7 +69,6 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
     private let input: UnsafeMutablePointer<Float>
     private let interleavedInput: UnsafeMutablePointer<Float>?
     private let downmixStorage: UnsafeMutablePointer<Float>?
-    private let inputChannels: UnsafeMutablePointer<UnsafePointer<Float>?>?
     private let wet: UnsafeMutablePointer<Float>
     private let previousWet: UnsafeMutablePointer<Float>
     private let outputStorage: UnsafeMutablePointer<Float>
@@ -97,17 +97,7 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
         inputList = AudioBufferList.allocate(maximumBuffers: inputInterleaved ? 1 : channels)
         input = .allocate(capacity: channels * maxFrames)
         interleavedInput = inputInterleaved ? .allocate(capacity: channels * maxFrames) : nil
-        if downmix == nil {
-            downmixStorage = nil
-            inputChannels = nil
-        } else {
-            downmixStorage = .allocate(capacity: 2 * maxFrames)
-            let pointers = UnsafeMutablePointer<UnsafePointer<Float>?>.allocate(capacity: channels)
-            for channel in 0..<channels {
-                (pointers + channel).initialize(to: UnsafePointer(input + channel * maxFrames))
-            }
-            inputChannels = pointers
-        }
+        downmixStorage = downmix == nil ? nil : .allocate(capacity: 2 * maxFrames)
         wet = .allocate(capacity: 2 * maxFrames)
         previousWet = .allocate(capacity: 2 * maxFrames)
         outputStorage = .allocate(capacity: 2 * maxFrames)
@@ -118,8 +108,6 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
         input.deallocate()
         interleavedInput?.deallocate()
         downmixStorage?.deallocate()
-        inputChannels?.deinitialize(count: channels)
-        inputChannels?.deallocate()
         wet.deallocate()
         previousWet.deallocate()
         outputStorage.deallocate()
@@ -270,8 +258,8 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
         let current = processor == nil ? dry : wet
         let previous = previousProcessor == nil ? dry : previousWet
         if (bypass || amount > 0 || processor == nil || (transitionRemaining > 0 && previousProcessor == nil)),
-           let downmix, let downmixStorage, let inputChannels {
-            downmix(UnsafePointer(inputChannels), downmixStorage, downmixStorage + maxFrames, frames)
+           let downmix, let downmixStorage {
+            downmix(input, downmixStorage, maxFrames, frames)
         }
 
         let emptyEqualizer = immediateFade && processor == nil
@@ -314,5 +302,101 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
             }
         }
         bypassAmount = amount
+    }
+}
+
+nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
+    let inputBus: AUAudioUnitBus
+    let outputBus: AUAudioUnitBus
+    let presetStore: NativeUserPresetStore
+    let renderAccess = RenderAccess<Processor>()
+    private let tail = Atomic<UInt64>(0)
+    private var inputs: AUAudioUnitBusArray!
+    private var outputs: AUAudioUnitBusArray!
+
+    init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions,
+         store: NativeUserPresetStore, formatError: EffectError, maximumInputChannels: Int? = nil) throws {
+        presetStore = store
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2) else {
+            throw formatError
+        }
+        inputBus = try AUAudioUnitBus(format: format)
+        outputBus = try AUAudioUnitBus(format: format)
+        if let maximumInputChannels {
+            inputBus.maximumChannelCount = AUAudioChannelCount(maximumInputChannels)
+            outputBus.supportedChannelCounts = [2]
+        }
+        try super.init(componentDescription: componentDescription, options: options)
+        inputs = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [inputBus])
+        outputs = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outputBus])
+    }
+
+    deinit { renderAccess.resources.store(nil, ordering: .releasing) }
+
+    override var inputBusses: AUAudioUnitBusArray { inputs }
+    override var outputBusses: AUAudioUnitBusArray { outputs }
+    override var tailTime: TimeInterval { Double(bitPattern: tail.load(ordering: .relaxed)) }
+    override var supportsUserPresets: Bool { true }
+    override var userPresets: [AUAudioUnitPreset] { presetStore.presets }
+
+    override func presetState(for userPreset: AUAudioUnitPreset) throws -> [String: Any] {
+        try presetStore.state(for: userPreset)
+    }
+
+    final func updatingUserPresets(_ update: () throws -> Void) throws {
+        willChangeValue(forKey: "userPresets")
+        defer { didChangeValue(forKey: "userPresets") }
+        try update()
+    }
+
+    @objc dynamic override var shouldBypassEffect: Bool {
+        get { renderAccess.bypass.load(ordering: .relaxed) }
+        set { renderAccess.bypass.store(newValue, ordering: .relaxed) }
+    }
+
+    override func reset() {
+        super.reset()
+        renderAccess.shouldReset.store(true, ordering: .releasing)
+    }
+
+    override var internalRenderBlock: AUInternalRenderBlock { renderAccess.renderBlock }
+
+    static func supportsPCM(_ format: AVAudioFormat) -> Bool {
+        format.commonFormat == .pcmFormatFloat32
+            && format.sampleRate.isFinite && format.sampleRate > 0
+    }
+
+    final func setTail(frames: Int, sampleRate: Double) {
+        tail.store((Double(frames) / sampleRate).bitPattern, ordering: .relaxed)
+    }
+}
+
+nonisolated enum EffectError: LocalizedError, CustomNSError {
+    case spatialFormat, equalizerFormat
+    case preset(String)
+    case unsupportedFrameCount
+    case missingPreset(String)
+    case invalidPreset
+
+    static let errorDomain = NSOSStatusErrorDomain
+
+    var errorCode: Int {
+        switch self {
+        case .spatialFormat, .equalizerFormat: Int(kAudioUnitErr_FormatNotSupported)
+        case .unsupportedFrameCount: Int(kAudioUnitErr_TooManyFramesToProcess)
+        case .missingPreset: Int(kAudioUnitErr_FailedInitialization)
+        case .invalidPreset, .preset: Int(kAudioUnitErr_InvalidPropertyValue)
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .equalizerFormat: "Equalizer requires stereo 32-bit floating-point audio at a matching sample rate."
+        case .preset(let reason): reason
+        case .spatialFormat: "Airwave Spatial requires 32-bit floating-point input and stereo output at the same sample rate."
+        case .unsupportedFrameCount: "The host requested an unsupported render buffer size."
+        case .missingPreset(let name): "The bundled \(name) preset is missing."
+        case .invalidPreset: "This preset does not contain a Spatial impulse response."
+        }
     }
 }

@@ -2,9 +2,8 @@ import AudioToolbox
 import AVFoundation
 import Foundation
 import os
-import Synchronization
 
-nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
+nonisolated final class AirwaveSpatialAudioUnit: EffectAudioUnit<SpatialProcessor> {
     static let presetDidChange = Notification.Name("AirwaveSpatialPresetDidChange")
 
     enum BundledPreset: String, CaseIterable {
@@ -18,15 +17,9 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
         }
 
         func waveform() throws -> Data {
-            guard let url else { throw SpatialAudioUnitError.missingPreset(libraryName) }
+            guard let url else { throw EffectError.missingPreset(libraryName) }
             return try Data(contentsOf: url, options: .mappedIfSafe)
         }
-    }
-
-    enum PresetSelection: Equatable {
-        case none
-        case bundled(BundledPreset)
-        case imported(name: String)
     }
 
     private enum Preset {
@@ -59,33 +52,23 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
 
         func waveform() throws -> Data {
             switch self {
-            case .none: throw SpatialAudioUnitError.invalidPreset
+            case .none: throw EffectError.invalidPreset
             case .bundled(let bundled): return try bundled.waveform()
             case .imported(_, let wav): return wav
             }
         }
 
         func prepare(sampleRate: Double, layout: SpatialInputLayout) throws -> SpatialProcessor? {
-            let url: URL
-            let temporaryURL: URL?
+            let decoded: WAVData
             switch self {
-            case .none:
-                return nil
+            case .none: return nil
             case .bundled(let preset):
-                guard let resource = preset.url else {
-                    throw SpatialAudioUnitError.missingPreset(preset.title)
-                }
-                url = resource
-                temporaryURL = nil
-            case .imported(_, let wav):
-                url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-                temporaryURL = url
-                try wav.write(to: url, options: .atomic)
+                guard let url = preset.url else { throw EffectError.missingPreset(preset.title) }
+                decoded = try WAVLoader.load(from: url)
+            case .imported(_, let data):
+                decoded = try WAVLoader.load(data: data)
             }
-            defer {
-                if let temporaryURL { try? FileManager.default.removeItem(at: temporaryURL) }
-            }
-            return try SpatialProcessor(url: url, sampleRate: sampleRate, layout: layout)
+            return try SpatialProcessor(wav: decoded, sampleRate: sampleRate, layout: layout)
         }
     }
 
@@ -104,53 +87,27 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
     }
 
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
-    private let presetStore: NativeUserPresetStore
-    private let renderAccess = RenderAccess<SpatialProcessor>()
-    private let tail = Atomic<UInt64>(0)
-    private let inputBus: AUAudioUnitBus
-    private let outputBus: AUAudioUnitBus
-    private var inputs: AUAudioUnitBusArray!
-    private var outputs: AUAudioUnitBusArray!
 
-    override convenience init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+    @objc convenience init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         try self.init(componentDescription: componentDescription, options: options,
                       presetStore: NativeUserPresetStore(effect: "Spatial"))
     }
 
     init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = [],
          presetStore: NativeUserPresetStore) throws {
-        self.presetStore = presetStore
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2) else {
-            throw SpatialAudioUnitError.unsupportedFormat
-        }
-        inputBus = try AUAudioUnitBus(format: format)
-        inputBus.maximumChannelCount = AUAudioChannelCount(SpatialInputLayout.maximumChannelCount)
-        outputBus = try AUAudioUnitBus(format: format)
-        outputBus.supportedChannelCounts = [2]
-        try super.init(componentDescription: componentDescription, options: options)
-        inputs = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [inputBus])
-        outputs = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outputBus])
+        try super.init(componentDescription: componentDescription, options: options,
+                       store: presetStore, formatError: .spatialFormat,
+                       maximumInputChannels: SpatialInputLayout.maximumChannelCount)
         if let url = BundledPreset.neutral.url, let header = try? WAVLoader.headerInfo(from: url) {
             setTail(frames: max(0, header.frameCount - 1), sampleRate: header.sampleRate)
         }
     }
 
-    deinit {
-        renderAccess.resources.store(nil, ordering: .releasing)
-    }
-
-    override var inputBusses: AUAudioUnitBusArray { inputs }
-    override var outputBusses: AUAudioUnitBusArray { outputs }
     override var channelCapabilities: [NSNumber]? {
         (1...SpatialInputLayout.maximumChannelCount).flatMap { [NSNumber(value: $0), 2] }
     }
     override var canProcessInPlace: Bool { inputBus.format.channelCount == outputBus.format.channelCount }
     override var latency: TimeInterval { 0 }
-    override var tailTime: TimeInterval {
-        Double(bitPattern: tail.load(ordering: .relaxed))
-    }
-
-    override var supportsUserPresets: Bool { true }
     @objc dynamic override var userPresets: [AUAudioUnitPreset] {
         seedBundledPresets()
         return presetStore.presets
@@ -171,39 +128,35 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
 
     override func saveUserPreset(_ userPreset: AUAudioUnitPreset) throws {
         let preset = state.withLockUnchecked { $0.preset }
-        if case .none = preset { throw SpatialAudioUnitError.invalidPreset }
-        willChangeValue(forKey: "userPresets")
-        defer { didChangeValue(forKey: "userPresets") }
-        try presetStore.save(userPreset, state: preset.document)
+        if case .none = preset { throw EffectError.invalidPreset }
+        try updatingUserPresets {
+            try presetStore.save(userPreset, state: preset.document)
+        }
     }
 
     override func deleteUserPreset(_ userPreset: AUAudioUnitPreset) throws {
-        willChangeValue(forKey: "userPresets")
-        defer { didChangeValue(forKey: "userPresets") }
-        try presetStore.delete(userPreset)
-        state.withLockUnchecked { current in
-            if current.userPreset?.name == userPreset.name { current.userPreset = nil }
+        try updatingUserPresets {
+            try presetStore.delete(userPreset)
+            state.withLockUnchecked { current in
+                if current.userPreset?.name == userPreset.name { current.userPreset = nil }
+            }
+            NotificationCenter.default.post(name: Self.presetDidChange, object: self)
         }
-        NotificationCenter.default.post(name: Self.presetDidChange, object: self)
-    }
-
-    override func presetState(for userPreset: AUAudioUnitPreset) throws -> [String: Any] {
-        try presetStore.state(for: userPreset)
     }
 
     func renameUserPreset(_ preset: AUAudioUnitPreset, to name: String) throws {
         let selected = selectedUserPreset(in: [preset]) != nil
         let wav = selected ? try state.withLockUnchecked { try $0.preset.waveform() } : nil
-        willChangeValue(forKey: "userPresets")
-        defer { didChangeValue(forKey: "userPresets") }
-        try presetStore.rename(preset, to: name)
-        if let wav {
-            state.withLockUnchecked { current in
-                current.preset = .imported(name: preset.name, wav: wav)
-                current.userPreset = preset
+        try updatingUserPresets {
+            try presetStore.rename(preset, to: name)
+            if let wav {
+                state.withLockUnchecked { current in
+                    current.preset = .imported(name: preset.name, wav: wav)
+                    current.userPreset = preset
+                }
             }
+            NotificationCenter.default.post(name: Self.presetDidChange, object: self)
         }
-        NotificationCenter.default.post(name: Self.presetDidChange, object: self)
     }
 
     override var currentPreset: AUAudioUnitPreset? {
@@ -216,11 +169,6 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
                 try? useBundledPreset(BundledPreset.allCases[preset.number])
             }
         }
-    }
-
-    @objc dynamic override var shouldBypassEffect: Bool {
-        get { renderAccess.bypass.load(ordering: .relaxed) }
-        set { renderAccess.bypass.store(newValue, ordering: .relaxed) }
     }
 
     override var fullState: [String: Any]? {
@@ -244,12 +192,12 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
         }
     }
 
-    var presetSelection: PresetSelection {
+    var presetName: String? {
         state.withLockUnchecked { current in
             switch current.preset {
-            case .none: .none
-            case .bundled(let preset): .bundled(preset)
-            case .imported(let name, _): .imported(name: name)
+            case .none: nil
+            case .bundled(let preset): preset.libraryName
+            case .imported(let name, _): name
             }
         }
     }
@@ -260,7 +208,7 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
 
     func useUserPreset(_ preset: AUAudioUnitPreset) throws {
         let document = try presetState(for: preset)
-        guard let saved = Preset(document: document) else { throw SpatialAudioUnitError.invalidPreset }
+        guard let saved = Preset(document: document) else { throw EffectError.invalidPreset }
         let selection = Preset.imported(name: preset.name, wav: try saved.waveform())
         try selectPreset(selection, userPreset: preset)
     }
@@ -296,15 +244,15 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
         guard wav.count <= WAVLoader.maximumFileSize else { throw WAVError.fileTooLarge }
         let baseName = url.deletingPathExtension().lastPathComponent
         seedBundledPresets()
-        willChangeValue(forKey: "userPresets")
-        defer { didChangeValue(forKey: "userPresets") }
-        try selectPreset(.imported(name: baseName, wav: wav), remember: true)
+        try updatingUserPresets {
+            try selectPreset(.imported(name: baseName, wav: wav), remember: true)
+        }
     }
 
     private func selectPreset(_ preset: Preset, userPreset: AUAudioUnitPreset? = nil, remember: Bool = false) throws {
         try state.withLockUnchecked { current in
             guard let layout = current.resources?.layout ?? SpatialInputLayout(format: inputBus.format) else {
-                throw SpatialAudioUnitError.unsupportedFormat
+                throw EffectError.spatialFormat
             }
             let sampleRate = current.resources?.sampleRate ?? outputBus.format.sampleRate
             let processor = try preset.prepare(sampleRate: sampleRate, layout: layout)
@@ -333,12 +281,12 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
         let output = outputBus.format
         guard Self.supportsPCM(input), Self.supportsPCM(output), output.channelCount == 2,
               input.sampleRate == output.sampleRate, let layout = SpatialInputLayout(format: input) else {
-            throw SpatialAudioUnitError.unsupportedFormat
+            throw EffectError.spatialFormat
         }
 
         let maxFrames = Int(maximumFramesToRender)
         guard (1...65_536).contains(maxFrames) else {
-            throw SpatialAudioUnitError.unsupportedFrameCount
+            throw EffectError.unsupportedFrameCount
         }
         try super.allocateRenderResources()
         do {
@@ -366,48 +314,5 @@ nonisolated final class AirwaveSpatialAudioUnit: AUAudioUnit {
             current.resources = nil
         }
         super.deallocateRenderResources()
-    }
-
-    override func reset() {
-        super.reset()
-        renderAccess.shouldReset.store(true, ordering: .releasing)
-    }
-
-    override var internalRenderBlock: AUInternalRenderBlock { renderAccess.renderBlock }
-
-    private static func supportsPCM(_ format: AVAudioFormat) -> Bool {
-        format.commonFormat == .pcmFormatFloat32
-            && format.sampleRate.isFinite && format.sampleRate > 0
-    }
-
-    private func setTail(frames: Int, sampleRate: Double) {
-        tail.store((Double(frames) / sampleRate).bitPattern, ordering: .relaxed)
-    }
-}
-
-private nonisolated enum SpatialAudioUnitError: LocalizedError, CustomNSError {
-    case unsupportedFormat
-    case unsupportedFrameCount
-    case missingPreset(String)
-    case invalidPreset
-
-    static let errorDomain = NSOSStatusErrorDomain
-
-    var errorCode: Int {
-        switch self {
-        case .unsupportedFormat: Int(kAudioUnitErr_FormatNotSupported)
-        case .unsupportedFrameCount: Int(kAudioUnitErr_TooManyFramesToProcess)
-        case .missingPreset: Int(kAudioUnitErr_FailedInitialization)
-        case .invalidPreset: Int(kAudioUnitErr_InvalidPropertyValue)
-        }
-    }
-
-    var errorDescription: String? {
-        switch self {
-        case .unsupportedFormat: "Airwave Spatial requires 32-bit floating-point input and stereo output at the same sample rate."
-        case .unsupportedFrameCount: "The host requested an unsupported render buffer size."
-        case .missingPreset(let name): "The bundled \(name) preset is missing."
-        case .invalidPreset: "This preset does not contain a Spatial impulse response."
-        }
     }
 }

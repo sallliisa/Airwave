@@ -20,14 +20,7 @@ nonisolated struct EqualizerConvolutionAsset: Equatable {
         }
         guard data.count <= maximumFileSize else { throw AssetError.fileTooLarge }
 
-        let fileManager = FileManager.default
-        let directory = fileManager.temporaryDirectory.appendingPathComponent("airwave-ir-\(UUID())", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
-        defer { try? fileManager.removeItem(at: directory) }
-
-        let url = directory.appendingPathComponent("impulse.wav")
-        try data.write(to: url)
-        let wav = try WAVLoader.load(from: url)
+        let wav = try WAVLoader.load(data: data)
         return Self(sourceLine: sourceLine, filename: filename, sampleRate: wav.sampleRate, channels: wav.audioData)
     }
 

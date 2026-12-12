@@ -20,6 +20,22 @@ enum HostSetupStep: String, CaseIterable, Identifiable {
     }
 }
 
+@MainActor
+private func setupButton(_ title: String, icon: String, size: CGFloat = 34, prominent: Bool = false,
+                         tint: Color = .secondary, background: Color = HostAppearance.hover,
+                         action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Image(systemName: icon)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(prominent ? HostAppearance.canvas : tint)
+            .frame(width: size, height: size)
+            .background(prominent ? Color.primary.opacity(0.92) : background, in: Circle())
+            .contentShape(.circle)
+    }
+    .buttonStyle(.plain)
+    .controlTitle(title)
+}
+
 struct HostSetupProgress: View {
     @ObservedObject var host: HostController
     @Binding var step: HostSetupStep
@@ -27,18 +43,10 @@ struct HostSetupProgress: View {
     var body: some View {
         HStack(spacing: 7) {
             ForEach(HostSetupStep.allCases) { item in
-                Button { step = item } label: {
-                    Image(systemName: item.presentation.icon)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(tint(for: item))
-                        .frame(width: 32, height: 32)
-                        .background {
-                            Circle().fill(step == item ? Color.primary.opacity(0.92) : .clear)
-                        }
-                        .contentShape(.circle)
+                setupButton(item.presentation.title, icon: item.presentation.icon, size: 32,
+                            prominent: step == item, tint: tint(for: item), background: .clear) {
+                    step = item
                 }
-                .buttonStyle(.plain)
-                .controlTitle(item.presentation.title)
                 .accessibilityAddTraits(step == item ? .isSelected : [])
                 .accessibilityIdentifier("setup-step-\(item.rawValue)")
             }
@@ -48,15 +56,12 @@ struct HostSetupProgress: View {
     }
 
     private func tint(for item: HostSetupStep) -> Color {
-        if step == item { return HostAppearance.canvas }
         if item == .capture, case .failed = host.captureCheck { return .orange }
         return item.index <= step.index ? .primary : .secondary
     }
 }
 
 struct HostSetupView: View {
-    private static let footerControlSize: CGFloat = 34
-
     @ObservedObject var host: HostController
     @ObservedObject var shell: ShellModel
     @Binding var step: HostSetupStep
@@ -100,7 +105,7 @@ struct HostSetupView: View {
     @ViewBuilder
     private var stepContent: some View {
         switch step {
-        case .welcome: HostSetupWelcome { step = .capture }
+        case .welcome: welcomePage
         case .capture: setupPage(capturePage)
         case .effect: setupPage(effectPage)
         case .finish: setupPage(finishPage)
@@ -203,14 +208,16 @@ struct HostSetupView: View {
             }
             Spacer()
             if step != .welcome {
-                navigationButton("Back", icon: "chevron.left", prominent: false) {
+                let finishing = step == .finish
+                let blocked = finishing && !canFinish
+                setupButton("Back", icon: "chevron.left") {
                     step = HostSetupStep.allCases[step.index - 1]
                 }
                 .accessibilityIdentifier("setup-back")
 
-                navigationButton(
-                    step == .finish ? "Finish Setup" : "Continue",
-                    icon: step == .finish ? "play.fill" : "arrow.right",
+                setupButton(
+                    finishing ? "Finish Setup" : "Continue",
+                    icon: finishing ? "play.fill" : "arrow.right",
                     prominent: true
                 ) {
                     if step == .finish {
@@ -220,36 +227,16 @@ struct HostSetupView: View {
                         step = HostSetupStep.allCases[step.index + 1]
                     }
                 }
-                .disabled(step == .finish && !canFinish)
-                .opacity(step == .finish && !canFinish ? 0.35 : 1)
+                .disabled(blocked)
+                .opacity(blocked ? 0.35 : 1)
                 .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier(step == .finish ? "finish-setup" : "setup-next")
+                .accessibilityIdentifier(finishing ? "finish-setup" : "setup-next")
             }
         }
-        .frame(minHeight: Self.footerControlSize)
+        .frame(minHeight: 34)
     }
 
-    private func navigationButton(_ label: String, icon: String, prominent: Bool,
-                                  action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(prominent ? HostAppearance.canvas : Color.secondary)
-                .frame(width: Self.footerControlSize, height: Self.footerControlSize)
-                .background {
-                    Circle().fill(prominent ? Color.primary.opacity(0.92) : HostAppearance.hover)
-                }
-                .contentShape(.circle)
-        }
-        .buttonStyle(.plain)
-        .controlTitle(label)
-    }
-}
-
-private struct HostSetupWelcome: View {
-    let start: () -> Void
-
-    var body: some View {
+    private var welcomePage: some View {
         VStack(spacing: 22) {
             Image("AirwaveWelcomeIcon")
                 .resizable()
@@ -271,7 +258,7 @@ private struct HostSetupWelcome: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Button(action: start) {
+            Button { step = .capture } label: {
                 HStack(spacing: 8) {
                     Text("Get Started")
                     Image(systemName: "arrow.right")

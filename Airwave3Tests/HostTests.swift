@@ -358,15 +358,12 @@ final class SystemAudioHostTests: XCTestCase {
             XCTAssertEqual(mixer.rows.first { $0.id == music.id }?.output, pin, line: line)
 
             let source = try XCTUnwrap((separate ? remote : plan.system).first { $0.processIDs == [123] }, line: line)
-            let tap = StereoTapInput(
-                left: BufferChannel(buffer: 0, offset: 0, stride: 1),
-                right: BufferChannel(buffer: 1, offset: 0, stride: 1), gain: source.gain)
-            var left: Float = 0
-            var right: Float = 0
+            let channels = (0...1).map { BufferChannel(buffer: $0, offset: 0, stride: 1) }
+            let tap = TapInput(channels: channels, gain: source.gain)
+            var output: [Float] = [0, 0]
             let input = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
-            XCTAssertTrue(tap.mix(from: input, into: &left, &right, frames: 1, gainStep: 1), line: line)
-            XCTAssertEqual(left, 0.25, line: line)
-            XCTAssertEqual(right, -0.25, line: line)
+            XCTAssertTrue(tap.mix(from: input, into: &output, channelStride: 1, frames: 1, gainStep: 1), line: line)
+            XCTAssertEqual(output, [0.25, -0.25], line: line)
         }
         try check(["speakers", pin.uid], system: "speakers", separate: true)
         try check(["speakers"], system: "speakers", separate: false)
@@ -435,7 +432,7 @@ final class SystemAudioHostTests: XCTestCase {
             gain.set(0)
             let left = BufferChannel(buffer: 0, offset: 0, stride: stride)
             let right = BufferChannel(buffer: stride == 1 ? 1 : 0, offset: stride - 1, stride: stride)
-            let tap = StereoTapInput(left: left, right: right, gain: gain)
+            let tap = TapInput(channels: [left, right], gain: gain)
             let list = AudioBufferList.allocate(maximumBuffers: 2)
             defer { list.unsafeMutablePointer.deallocate() }
             list.count = 2 / stride
@@ -456,11 +453,9 @@ final class SystemAudioHostTests: XCTestCase {
             ]
             for (target, expected) in blocks {
                 gain.set(target)
-                var mixedL = [Float](repeating: 0.5, count: frames)
-                var mixedR = mixedL
-                XCTAssertTrue(tap.mix(from: list, into: &mixedL, &mixedR, frames: frames, gainStep: 0.125))
-                XCTAssertEqual(mixedL, expected.map { 0.5 + $0 })
-                XCTAssertEqual(mixedR, expected.map { 0.5 - 2 * $0 })
+                var output = [Float](repeating: 0.5, count: 2 * frames)
+                XCTAssertTrue(tap.mix(from: list, into: &output, channelStride: frames, frames: frames, gainStep: 0.125))
+                XCTAssertEqual(output, expected.map { 0.5 + $0 } + expected.map { 0.5 - 2 * $0 })
             }
         }
     }

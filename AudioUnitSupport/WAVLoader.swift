@@ -13,8 +13,6 @@ nonisolated struct WAVHeaderInfo: Equatable {
     let channelCount: Int
     let sampleRate: Double
     let frameCount: Int
-    /// Advertised data bytes when present in the header.
-    let dataByteCount: Int?
 }
 
 nonisolated enum WAVLoader {
@@ -105,12 +103,16 @@ nonisolated enum WAVLoader {
         guard Double(frameCount) <= sampleRate * maximumDuration else {
             throw WAVError.tooManyFrames(frameCount)
         }
-        return WAVHeaderInfo(
-            channelCount: channelCount,
-            sampleRate: sampleRate,
-            frameCount: frameCount,
-            dataByteCount: dataByteCount
-        )
+        return WAVHeaderInfo(channelCount: channelCount, sampleRate: sampleRate, frameCount: frameCount)
+    }
+
+    static func load(data: Data, checkHeader: Bool = false) throws -> WAVData {
+        guard data.count <= maximumFileSize else { throw WAVError.fileTooLarge }
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try data.write(to: file, options: .atomic)
+        if checkHeader { _ = try headerInfo(from: file) }
+        return try load(from: file)
     }
 
     static func load(from url: URL) throws -> WAVData {

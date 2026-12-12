@@ -164,18 +164,21 @@ final class RoutingTests: XCTestCase {
         let mainInput = (0..<6).map { BufferChannel(buffer: 0, offset: $0, stride: 6) }
         let appInput = (0..<6).map { BufferChannel(buffer: 1, offset: $0, stride: 6) }
         let route = StereoIOBridge(
-            tapInputs: [], sampleRate: 48_000,
+            tapInputs: [
+                TapInput(channels: mainInput, gain: nil),
+                TapInput(channels: appInput, gain: appGain),
+                TapInput(channels: Array(mainInput.prefix(2)), gain: appGain)
+            ],
+            sampleRate: 48_000,
             outputLeft: BufferChannel(buffer: 1, offset: 1, stride: 2),
             outputRight: BufferChannel(buffer: 0, offset: 0, stride: 2),
             verification: false,
-            wideInputs: [
-                MultichannelTapInput(channels: mainInput, gain: nil),
-                MultichannelTapInput(channels: appInput, gain: appGain),
-            ],
             inputLayout: layout, clearsUnusedOutputs: true,
             capturedRender: { _, planes, _, _, left, right, frames in
                 XCTAssertEqual(planes?.count, 6)
                 guard let planes, let backLeft = planes[4], let backRight = planes[5] else { return }
+                XCTAssertEqual(planes[0]?[1], 8.5)
+                XCTAssertEqual(planes[1]?[1], 9.75)
                 left.update(from: backLeft, count: Int(frames))
                 right.update(from: backRight, count: Int(frames))
             },

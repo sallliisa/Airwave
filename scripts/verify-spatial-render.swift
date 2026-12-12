@@ -50,15 +50,13 @@ private final class RenderProbe {
     }
 
     func verify(response: WAVData) {
-        let map = response.channelCount == 7 ? HRIRChannelMap.hesuvi7Channel(speakers: [.FL, .FR])
-                                             : HRIRChannelMap.hesuvi14Channel(speakers: [.FL, .FR])
         let schedule = [1, 63, 7, 128, 513, 1023, 8192]
         precondition(unit.latency == 0)
         let expectedTail = Double(response.frameCount - 1) / response.sampleRate
         precondition(abs(unit.tailTime - expectedTail) < 1 / response.sampleRate)
-        for (side, speaker) in [VirtualSpeaker.FL, .FR].enumerated() {
+        for side in 0..<2 {
             unit.reset()
-            let pair = map.getIndices(for: speaker)!
+            let pair = side == 0 ? (0, 1) : (response.channelCount == 7 ? (1, 0) : (8, 7))
             var leftMagnitudes: [Float] = []
             var offset = 0
             var block = 0

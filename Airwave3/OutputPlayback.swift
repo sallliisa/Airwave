@@ -8,6 +8,8 @@ struct PlaybackRouteConfiguration: Equatable {
     let excludedProcessIDs: Set<AudioObjectID>
     let outputChannels: StereoOutputChannels?
 
+    var processIDs: [AudioObjectID] { sources.flatMap(\.processIDs) }
+
     func makeRoute(capturedRender: @escaping CapturedRender, render: @escaping StereoRender) throws -> SystemAudioRoute {
         try SystemAudioRoute(output: output, appSources: sources, includeRemainder: includeRemainder,
                              excludedProcessIDs: excludedProcessIDs, outputChannels: outputChannels,

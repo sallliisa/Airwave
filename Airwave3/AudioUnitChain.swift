@@ -34,13 +34,8 @@ struct EffectCatalog {
         let types = [kAudioUnitType_Effect, kAudioUnitType_MusicEffect]
         var effects: [ComponentID: EffectComponent] = [:]
         for type in types {
-            let filter = AudioComponentDescription(
-                componentType: type,
-                componentSubType: 0,
-                componentManufacturer: 0,
-                componentFlags: 0,
-                componentFlagsMask: 0
-            )
+            var filter = AudioComponentDescription()
+            filter.componentType = type
             for component in manager.components(matching: filter) {
                 let id = ComponentID(component.audioComponentDescription)
                 let prefix = component.manufacturerName + ": "
@@ -76,7 +71,7 @@ final class LiveEffect {
         try Task.checkCancellation()
         let preparation = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            return try PreparedEffect(effect: prepare(
+            return try PreparedEffect(effect: LiveEffect(
                 unit, slot: slot, sampleRate: sampleRate, maximumFrames: maximumFrames,
                 spatialLayout: spatialLayout, equalizerOutput: equalizerOutput
             ))
@@ -95,10 +90,10 @@ final class LiveEffect {
         let effect: LiveEffect
     }
 
-    private static func prepare(
+    private init(
         _ unit: AUAudioUnit, slot: EffectSlot, sampleRate: Double, maximumFrames: UInt32,
         spatialLayout: InputLayout?, equalizerOutput: (uid: String, name: String, channelCount: Int?)?
-    ) throws -> LiveEffect {
+    ) throws {
         guard unit.inputBusses.count == 1, unit.outputBusses.count == 1 else {
             throw EffectError.incompatibleBuses
         }
@@ -136,18 +131,11 @@ final class LiveEffect {
         unit.inputBusses[0].isEnabled = true
         if slot.component == .airwaveEqualizer, let state { unit.fullStateForDocument = state }
         try unit.allocateRenderResources()
-        let headroomRate = slot.component == .airwaveSpatial || slot.component == .airwaveEqualizer ? sampleRate : nil
-        return LiveEffect(slotID: slot.id, unit: unit, maximumFrames: maximumFrames,
-                          inputChannelCount: Int(inputFormat.channelCount), headroomSampleRate: headroomRate)
-    }
-
-    private init(slotID: UUID, unit: AUAudioUnit, maximumFrames: UInt32, inputChannelCount: Int,
-                 headroomSampleRate: Double?) {
-        self.slotID = slotID
+        slotID = slot.id
         self.unit = unit
-        self.headroomSampleRate = headroomSampleRate
+        headroomSampleRate = slot.component == .airwaveSpatial || slot.component == .airwaveEqualizer ? sampleRate : nil
         stage = EffectRenderStage(render: unit.renderBlock, maximumFrames: maximumFrames,
-                                  inputChannelCount: inputChannelCount)
+                                  inputChannelCount: Int(inputFormat.channelCount))
     }
 
     func saveState(previous: Data?) throws -> Data? {
@@ -213,17 +201,13 @@ final class EffectRenderStage {
             for index in 0..<inputChannelCount {
                 let channel = sourceBlock.channels.map { $0[index] } ?? (index == 0 ? left : right)
                 guard let source = channel?.advanced(by: offset) else { return kAudioUnitErr_FormatNotSupported }
-                if let data = destination[index].mData {
-                    guard destination[index].mDataByteSize >= byteCount else {
-                        return kAudioUnitErr_TooManyFramesToProcess
-                    }
-                    if data != UnsafeRawPointer(source) {
-                        data.copyMemory(from: source, byteCount: byteCount)
-                    }
-                } else {
-                    let scratch = pullStorage.advanced(by: index * Int(maximumFrames))
-                    scratch.update(from: source, count: Int(frames))
-                    destination[index].mData = UnsafeMutableRawPointer(scratch)
+                if destination[index].mData == nil {
+                    destination[index].mData = UnsafeMutableRawPointer(pullStorage.advanced(by: index * Int(maximumFrames)))
+                } else if destination[index].mDataByteSize < byteCount {
+                    return kAudioUnitErr_TooManyFramesToProcess
+                }
+                if let data = destination[index].mData, data != UnsafeRawPointer(source) {
+                    data.copyMemory(from: source, byteCount: byteCount)
                 }
                 destination[index].mDataByteSize = UInt32(byteCount)
                 destination[index].mNumberChannels = 1
@@ -295,7 +279,7 @@ final class RenderChain {
 
     private let current = Atomic<UnsafeRawPointer?>(nil)
     private let readers = Atomic<Int>(0)
-    private var retired: [UnsafeRawPointer] = []
+    private var retired: [Snapshot] = []
     private var outputHeadroom = ProcessedOutputHeadroom()
     private var headroomSampleRate: Double?
     let callbacks = Atomic<UInt64>(0)
@@ -303,14 +287,13 @@ final class RenderChain {
     func replace(with effects: [LiveEffect]) {
         let next = UnsafeRawPointer(Unmanaged.passRetained(Snapshot(effects)).toOpaque())
         if let prior = current.exchange(next, ordering: .sequentiallyConsistent) {
-            retired.append(prior)
+            retired.append(Unmanaged<Snapshot>.fromOpaque(prior).takeRetainedValue())
         }
         reclaim()
     }
 
     func reclaim() {
         guard readers.load(ordering: .sequentiallyConsistent) == 0 else { return }
-        for pointer in retired { Unmanaged<Snapshot>.fromOpaque(pointer).release() }
         retired.removeAll(keepingCapacity: true)
     }
 
@@ -373,7 +356,6 @@ final class RenderChain {
         if let pointer = current.load(ordering: .relaxed) {
             Unmanaged<Snapshot>.fromOpaque(pointer).release()
         }
-        for pointer in retired { Unmanaged<Snapshot>.fromOpaque(pointer).release() }
     }
 }
 

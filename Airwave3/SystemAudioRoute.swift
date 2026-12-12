@@ -228,30 +228,21 @@ final class SystemAudioRoute {
     }
 
     static func availableOutputs() -> [OutputDevice] {
-        guard let ids = try? HAL.deviceIDs() else { return [] }
-        return ids.compactMap { id in
-            guard let transport = try? HAL.read(kAudioDevicePropertyTransportType, of: id, as: UInt32.self),
-                  transport != kAudioDeviceTransportTypeVirtual, transport != kAudioDeviceTransportTypeAggregate,
-                  let widths = try? HAL.channelWidths(of: id, scope: kAudioObjectPropertyScopeOutput),
-                  widths.contains(where: { $0 > 0 }) else { return nil }
-            return try? describeOutput(id)
-        }
+        (try? HAL.deviceIDs())?.compactMap { try? describeOutput($0, physicalOnly: true) } ?? []
     }
 
-    private static func describeOutput(_ id: AudioDeviceID) throws -> OutputDevice {
-        let uid = try HAL.string(kAudioDevicePropertyDeviceUID, of: id)
-        let name = try HAL.string(kAudioObjectPropertyName, of: id)
-        let sampleRate = try HAL.read(kAudioDevicePropertyNominalSampleRate, of: id, as: Double.self)
+    private static func describeOutput(_ id: AudioDeviceID, physicalOnly: Bool = false) throws -> OutputDevice {
         let transport = try HAL.read(kAudioDevicePropertyTransportType, of: id, as: UInt32.self)
         let scope = kAudioObjectPropertyScopeOutput
         let channelCount = ((try? HAL.channelWidths(of: id, scope: scope)) ?? []).reduce(0, +)
-        let streams = (try? HAL.streams(of: id, scope: scope)) ?? []
-        let ranges = streams.enumerated().compactMap { index, stream -> OutputStreamDescriptor? in
-            guard let start = try? HAL.read(kAudioStreamPropertyStartingChannel, of: stream, as: UInt32.self),
-                  let format = try? HAL.read(kAudioStreamPropertyVirtualFormat, of: stream, as: AudioStreamBasicDescription.self)
-            else { return nil }
-            return OutputStreamDescriptor(streamIndex: index, startingChannel: Int(start), channelCount: Int(format.mChannelsPerFrame))
+        if physicalOnly, channelCount == 0 || transport == kAudioDeviceTransportTypeVirtual || transport == kAudioDeviceTransportTypeAggregate {
+            throw SystemAudioRouteError.noOutput
         }
+        let uid = try HAL.string(kAudioDevicePropertyDeviceUID, of: id)
+        let name = try HAL.string(kAudioObjectPropertyName, of: id)
+        let sampleRate = try HAL.read(kAudioDevicePropertyNominalSampleRate, of: id, as: Double.self)
+        let streams = (try? HAL.streams(of: id, scope: scope)) ?? []
+        let ranges = streams.enumerated().compactMap { try? HAL.outputStream($0.element, index: $0.offset) }
         let preferred = HAL.preferredStereoChannels(of: id, channelCount: channelCount)
         let descriptor = OutputDeviceDescriptor(
             uid: uid,
@@ -433,9 +424,7 @@ final class SystemAudioRoute {
             }
         }
         var tapStart = deviceInputs.reduce(0, +)
-        var tapInputs: [StereoTapInput] = []
-        var wideInputs: [MultichannelTapInput] = []
-        let inputLayout = destination.capture?.layout
+        var tapInputs: [TapInput] = []
         for format in formats {
             guard let first = BufferChannel.at(tapStart, widths: aggregateInputs), first.offset == 0,
                   let last = BufferChannel.at(tapStart + format.channels - 1, widths: aggregateInputs),
@@ -444,20 +433,17 @@ final class SystemAudioRoute {
             }
             let localChannels = format.sourceIndices ?? [0, format.channels - 1]
             let channels = localChannels.compactMap { BufferChannel.at(tapStart + $0, widths: aggregateInputs) }
-            guard channels.count == localChannels.count else {
+            guard channels.count == localChannels.count,
+                  channels.count == 2 || channels.count == destination.capture?.layout?.channels.count else {
                 throw SystemAudioRouteError.unsupportedOutput("Core Audio did not expose the selected source channels.")
             }
-            if channels.count == 2 {
-                tapInputs.append(StereoTapInput(left: channels[0], right: channels[1], gain: format.gain))
-            } else {
-                wideInputs.append(MultichannelTapInput(channels: channels, gain: format.gain))
-            }
+            tapInputs.append(TapInput(channels: channels, gain: format.gain))
             tapStart += format.channels
         }
         let bridge = StereoIOBridge(
             tapInputs: tapInputs, sampleRate: output.sampleRate,
             outputLeft: destination.left, outputRight: destination.right,
-            verification: verification, wideInputs: wideInputs, inputLayout: inputLayout,
+            verification: verification, inputLayout: destination.capture?.layout,
             clearsUnusedOutputs: outputChannels != nil, capturedRender: capturedRender, render: render
         )
         self.bridge = bridge
@@ -531,17 +517,13 @@ private struct DeviceDestination {
         let preferred = HAL.preferredStereoChannels(of: output.id, channelCount: channelCount)
         let destination = pair.map { ($0.left - 1, $0.right - 1) } ?? preferred
         let streams = try HAL.streams(of: output.id, scope: scope)
-        let validRanges = try streams.compactMap { stream -> Range<Int>? in
-            let first = try HAL.read(kAudioStreamPropertyStartingChannel, of: stream, as: UInt32.self)
-            let format = try HAL.read(kAudioStreamPropertyVirtualFormat, of: stream, as: AudioStreamBasicDescription.self)
-            guard first > 0, format.mChannelsPerFrame > 0, HAL.isFloatPCM(format, at: output.sampleRate) else { return nil }
-            let start = Int(first) - 1
-            return start..<(start + Int(format.mChannelsPerFrame))
+        let available = try streams.enumerated().compactMap {
+            try HAL.outputStream($0.element, index: $0.offset, at: output.sampleRate)
         }
         guard let left = BufferChannel.at(destination.0, widths: widths),
               let right = BufferChannel.at(destination.1, widths: widths),
-              validRanges.contains(where: { $0.contains(destination.0) }),
-              validRanges.contains(where: { $0.contains(destination.1) }) else {
+              available.contains(where: { $0.contains(offset: destination.0) }),
+              available.contains(where: { $0.contains(offset: destination.1) }) else {
             throw SystemAudioRouteError.unsupportedOutput("The saved output channels are unavailable on \(output.name). Configure the device to choose another pair.")
         }
         self.left = left
@@ -556,17 +538,12 @@ private struct DeviceDestination {
         if preserveCapture, let descriptor = output.routing {
             switch OutputRoutingResolver.resolve(output: descriptor, destination: pair) {
             case .resolved(let route):
-                guard streams.indices.contains(route.stream.streamIndex) else {
+                let index = route.stream.streamIndex
+                guard streams.indices.contains(index),
+                      try HAL.outputStream(streams[index], index: index, at: output.sampleRate) == route.stream else {
                     throw SystemAudioRouteError.unsupportedOutput("Core Audio changed the source stream during setup.")
                 }
-                let sourceStream = streams[route.stream.streamIndex]
-                let first = try HAL.read(kAudioStreamPropertyStartingChannel, of: sourceStream, as: UInt32.self)
-                let format = try HAL.read(kAudioStreamPropertyVirtualFormat, of: sourceStream, as: AudioStreamBasicDescription.self)
-                guard Int(first) == route.stream.startingChannel,
-                      Int(format.mChannelsPerFrame) == route.stream.channelCount, HAL.isFloatPCM(format, at: output.sampleRate) else {
-                    throw SystemAudioRouteError.unsupportedOutput("Core Audio changed the source stream during setup.")
-                }
-                capture = CaptureSource(stream: UInt(route.stream.streamIndex), streamChannels: route.stream.channelCount,
+                capture = CaptureSource(stream: UInt(index), streamChannels: route.stream.channelCount,
                                         sourceIndices: route.sourceChannelIndices, layout: route.inputLayout)
                 return
             case .unsupported(let reason):
@@ -574,18 +551,10 @@ private struct DeviceDestination {
             }
         }
 
-        for (index, stream) in streams.enumerated() {
-            let first = try HAL.read(kAudioStreamPropertyStartingChannel, of: stream, as: UInt32.self)
-            let format = try HAL.read(kAudioStreamPropertyVirtualFormat, of: stream, as: AudioStreamBasicDescription.self)
-            let count = Int(format.mChannelsPerFrame)
-            let start = max(0, Int(first) - 1)
-            let range = start..<(start + count)
-            if range.contains(preferred.0), range.contains(preferred.1), HAL.isFloatPCM(format, at: output.sampleRate) {
-                capture = CaptureSource(stream: UInt(index), streamChannels: count, sourceIndices: nil, layout: nil)
-                return
-            }
+        guard let source = available.first(where: { $0.contains(offset: preferred.0) && $0.contains(offset: preferred.1) }) else {
+            throw SystemAudioRouteError.unsupportedOutput("\(output.name) has no compatible mono or stereo playback stream.")
         }
-        throw SystemAudioRouteError.unsupportedOutput("\(output.name) has no compatible mono or stereo playback stream.")
+        capture = CaptureSource(stream: UInt(source.streamIndex), streamChannels: source.channelCount, sourceIndices: nil, layout: nil)
     }
 }
 
@@ -614,67 +583,8 @@ struct BufferChannel: Equatable {
     }
 }
 
-final class StereoTapInput {
-    private let left: BufferChannel
-    private let right: BufferChannel
-    private let gain: AppMixerGain?
-    private var currentGain: Float
-
-    init(left: BufferChannel, right: BufferChannel, gain: AppMixerGain?) {
-        self.left = left
-        self.right = right
-        self.gain = gain
-        currentGain = gain?.value ?? 1
-    }
-
-    func mix(from buffers: UnsafeMutableAudioBufferListPointer, into mixedLeft: UnsafeMutablePointer<Float>,
-             _ mixedRight: UnsafeMutablePointer<Float>, frames: Int, gainStep: Float) -> Bool {
-        guard let sourceLeft = left.samples(in: buffers), let sourceRight = right.samples(in: buffers) else { return false }
-        let targetGain = gain?.value ?? 1
-        let count = min(sourceLeft.frames, sourceRight.frames, frames)
-        guard let leftData = sourceLeft.data, let rightData = sourceRight.data, count > 0 else {
-            currentGain = targetGain
-            return true
-        }
-
-        var frame = 0
-        var level = currentGain
-        while frame < count, level != targetGain {
-            let distance = targetGain - level
-            if abs(distance) <= gainStep {
-                level = targetGain
-            } else {
-                level += distance > 0 ? gainStep : -gainStep
-            }
-            mixedLeft[frame] += leftData[frame * left.stride] * level
-            mixedRight[frame] += rightData[frame * right.stride] * level
-            frame += 1
-        }
-        currentGain = level
-        guard frame < count, level != 0 else { return true }
-        let length = vDSP_Length(count - frame)
-        let sourceL = leftData.advanced(by: frame * left.stride)
-        let sourceR = rightData.advanced(by: frame * right.stride)
-        let mixL = mixedLeft.advanced(by: frame)
-        let mixR = mixedRight.advanced(by: frame)
-        if left.stride == 2, right.stride == 2 {
-            for i in 0..<(count - frame) {
-                mixL[i] += sourceL[2 * i] * level
-                mixR[i] += sourceR[2 * i] * level
-            }
-        } else if level == 1 {
-            vDSP_vadd(sourceL, left.stride, mixL, 1, mixL, 1, length)
-            vDSP_vadd(sourceR, right.stride, mixR, 1, mixR, 1, length)
-        } else {
-            vDSP_vsma(sourceL, left.stride, &level, mixL, 1, mixL, 1, length)
-            vDSP_vsma(sourceR, right.stride, &level, mixR, 1, mixR, 1, length)
-        }
-        return true
-    }
-}
-
-final class MultichannelTapInput {
-    private let channels: [BufferChannel]
+final class TapInput {
+    let channels: [BufferChannel]
     private let gain: AppMixerGain?
     private var currentGain: Float
 
@@ -685,8 +595,9 @@ final class MultichannelTapInput {
     }
 
     func mix(from buffers: UnsafeMutableAudioBufferListPointer, into output: UnsafeMutablePointer<Float>,
-             channelStride: Int, frames: Int, gainStep: Float) -> Bool {
+             channelStride: Int, stereoPair: (Int, Int) = (0, 1), frames: Int, gainStep: Float) -> Bool {
         let target = gain?.value ?? 1
+        let stereo = channels.count == 2
         var count = frames
         var hasSamples = false
         for channel in channels {
@@ -694,6 +605,8 @@ final class MultichannelTapInput {
             if samples.data != nil {
                 count = min(count, samples.frames)
                 hasSamples = true
+            } else if stereo {
+                count = 0
             }
         }
         guard hasSamples, count > 0 else {
@@ -702,10 +615,11 @@ final class MultichannelTapInput {
         }
 
         let start = currentGain
-        var end = start
-        for (index, channel) in channels.enumerated() {
-            guard let samples = channel.samples(in: buffers), let source = samples.data else { continue }
-            let destination = output.advanced(by: index * channelStride)
+        for index in channels.indices {
+            let channel = channels[index]
+            guard let source = channel.samples(in: buffers)?.data else { continue }
+            let plane = stereo ? (index == 0 ? stereoPair.0 : stereoPair.1) : index
+            let destination = output.advanced(by: plane * channelStride)
             var level = start
             var frame = 0
             while frame < count, level != target {
@@ -714,18 +628,19 @@ final class MultichannelTapInput {
                 destination[frame] += source[frame * channel.stride] * level
                 frame += 1
             }
-            end = level
-            if frame < count, level != 0 {
-                let source = source.advanced(by: frame * channel.stride)
-                let destination = destination.advanced(by: frame)
-                if level == 1 {
-                    vDSP_vadd(source, channel.stride, destination, 1, destination, 1, vDSP_Length(count - frame))
-                } else {
-                    vDSP_vsma(source, channel.stride, &level, destination, 1, destination, 1, vDSP_Length(count - frame))
-                }
+            currentGain = level
+            guard frame < count, level != 0 else { continue }
+            let input = source.advanced(by: frame * channel.stride)
+            let mix = destination.advanced(by: frame)
+            let length = vDSP_Length(count - frame)
+            if stereo, channel.stride == 2 {
+                for i in 0..<(count - frame) { mix[i] += input[2 * i] * level }
+            } else if level == 1 {
+                vDSP_vadd(input, channel.stride, mix, 1, mix, 1, length)
+            } else {
+                vDSP_vsma(input, channel.stride, &level, mix, 1, mix, 1, length)
             }
         }
-        currentGain = end
         return true
     }
 }
@@ -734,12 +649,11 @@ final class StereoIOBridge: @unchecked Sendable {
     let enabled = Atomic(false)
     let failed = Atomic(false)
 
-    private let tapInputs: [StereoTapInput]
-    private let wideInputs: [MultichannelTapInput]
+    private let tapInputs: [TapInput]
     private let inputSpeakers: [VirtualSpeaker]
     private let capturePlanes: [UnsafePointer<Float>?]
-    private let captureStorage: UnsafeMutablePointer<Float>?
-    private let stereoCaptureChannels: (left: Int, right: Int)?
+    private let mixStorage: UnsafeMutablePointer<Float>
+    private let stereoPair: (Int, Int)
     private let clearsUnusedOutputs: Bool
     private let capturedRender: CapturedRender?
     private let gainStep: Float
@@ -747,37 +661,29 @@ final class StereoIOBridge: @unchecked Sendable {
     private let outputRight: BufferChannel
     private let verification: Bool
     private let render: StereoRender
-    private let storage = UnsafeMutablePointer<Float>.allocate(capacity: 4 * Int(SystemAudioRoute.maximumFrames))
+    private let storage: UnsafeMutablePointer<Float>
     private var invalidCycles = 0
 
-    init(tapInputs: [StereoTapInput], sampleRate: Double, outputLeft: BufferChannel, outputRight: BufferChannel,
-                     verification: Bool, wideInputs: [MultichannelTapInput] = [], inputLayout: InputLayout? = nil,
-                     clearsUnusedOutputs: Bool = false, capturedRender: CapturedRender? = nil,
-                     render: @escaping StereoRender) {
-        self.tapInputs = tapInputs
-        self.wideInputs = wideInputs
-        inputSpeakers = inputLayout?.channels ?? []
+    init(tapInputs: [TapInput], sampleRate: Double, outputLeft: BufferChannel, outputRight: BufferChannel,
+         verification: Bool, inputLayout: InputLayout? = nil, clearsUnusedOutputs: Bool = false,
+         capturedRender: CapturedRender? = nil, render: @escaping StereoRender) {
+        let wide = tapInputs.filter { $0.channels.count != 2 }
+        self.tapInputs = wide + tapInputs.filter { $0.channels.count == 2 }
+        let speakers = wide.isEmpty ? [] : inputLayout?.channels ?? []
+        inputSpeakers = speakers
         self.clearsUnusedOutputs = clearsUnusedOutputs
         self.capturedRender = capturedRender
-        if !wideInputs.isEmpty, let inputLayout {
-            let stride = Int(SystemAudioRoute.maximumFrames)
-            let storage = UnsafeMutablePointer<Float>.allocate(capacity: stride * inputLayout.channels.count)
-            captureStorage = storage
-            capturePlanes = inputLayout.channels.indices.map { UnsafePointer(storage.advanced(by: $0 * stride)) }
-            let left = inputLayout.channels.firstIndex(of: .FL)
-                ?? inputLayout.channels.firstIndex { StereoDownmixGains.gains(for: $0).left > 0 }
-                ?? 0
-            let right = inputLayout.channels.firstIndex(of: .FR)
-                ?? inputLayout.channels.indices.first {
-                    $0 != left && StereoDownmixGains.gains(for: inputLayout.channels[$0]).right > 0
-                }
-                ?? (left == 0 ? 1 : 0)
-            stereoCaptureChannels = (left, right)
-        } else {
-            captureStorage = nil
-            capturePlanes = []
-            stereoCaptureChannels = nil
-        }
+        let stride = Int(SystemAudioRoute.maximumFrames)
+        let scratch = UnsafeMutablePointer<Float>.allocate(capacity: (4 + speakers.count) * stride)
+        storage = scratch
+        let mix = speakers.isEmpty ? scratch : scratch.advanced(by: 4 * stride)
+        mixStorage = mix
+        capturePlanes = speakers.indices.map { UnsafePointer(mix.advanced(by: $0 * stride)) }
+        let left = speakers.firstIndex(of: .FL) ?? speakers.firstIndex { StereoDownmixGains.gains(for: $0).left > 0 } ?? 0
+        let right = speakers.firstIndex(of: .FR)
+            ?? speakers.indices.first { $0 != left && StereoDownmixGains.gains(for: speakers[$0]).right > 0 }
+            ?? (left == 0 ? 1 : 0)
+        stereoPair = (left, right)
         gainStep = 1 / Float(sampleRate * 0.01)
         self.outputLeft = outputLeft
         self.outputRight = outputRight
@@ -785,10 +691,7 @@ final class StereoIOBridge: @unchecked Sendable {
         self.render = render
     }
 
-    deinit {
-        storage.deallocate()
-        captureStorage?.deallocate()
-    }
+    deinit { storage.deallocate() }
 
     func process(input: UnsafePointer<AudioBufferList>, output: UnsafeMutablePointer<AudioBufferList>,
                  timestamp: UnsafePointer<AudioTimeStamp>) {
@@ -810,33 +713,16 @@ final class StereoIOBridge: @unchecked Sendable {
         let left = storage
         let right = storage.advanced(by: capacity)
         let bytes = frames * MemoryLayout<Float>.size
-        var mixLeft = left
-        var mixRight = right
-        if let captureStorage, let channels = stereoCaptureChannels {
-            for channel in capturePlanes.indices {
-                memset(captureStorage.advanced(by: channel * capacity), 0, bytes)
-            }
-            for tap in wideInputs {
-                guard tap.mix(from: inputs, into: captureStorage, channelStride: capacity, frames: frames, gainStep: gainStep)
-                else { return recordInvalidCycle() }
-            }
-            mixLeft = captureStorage.advanced(by: channels.left * capacity)
-            mixRight = captureStorage.advanced(by: channels.right * capacity)
-        } else {
-            memset(left, 0, bytes)
-            memset(right, 0, bytes)
+        for channel in 0..<max(2, capturePlanes.count) {
+            memset(mixStorage.advanced(by: channel * capacity), 0, bytes)
         }
         for tap in tapInputs {
-            guard tap.mix(from: inputs, into: mixLeft, mixRight, frames: frames, gainStep: gainStep)
-            else { return recordInvalidCycle() }
+            guard tap.mix(from: inputs, into: mixStorage, channelStride: capacity,
+                          stereoPair: stereoPair, frames: frames, gainStep: gainStep) else { return recordInvalidCycle() }
         }
         if !capturePlanes.isEmpty {
-            capturePlanes.withUnsafeBufferPointer { planes in
-                guard let base = planes.baseAddress else { return }
-                StereoDownmixGains.downmix(inputChannels: base, inputChannelCount: planes.count, inputOffset: 0,
-                                          inputSpeakers: inputSpeakers, outputLeft: left, outputRight: right,
-                                          frameCount: frames)
-            }
+            StereoDownmixGains.downmix(input: mixStorage, channelCount: capturePlanes.count, speakers: inputSpeakers,
+                                       output: left, channelStride: capacity, frameCount: frames)
         }
         invalidCycles = 0
         if !verification, clearsUnusedOutputs {
@@ -965,14 +851,18 @@ enum HAL {
     }
 
     static func deviceIDs() throws -> [AudioDeviceID] {
-        try readIDs(
-            kAudioHardwarePropertyDevices, of: AudioObjectID(kAudioObjectSystemObject),
-            scope: kAudioObjectPropertyScopeGlobal
-        )
+        try readIDs(kAudioHardwarePropertyDevices, of: AudioObjectID(kAudioObjectSystemObject))
     }
 
     static func streams(of id: AudioObjectID, scope: AudioObjectPropertyScope) throws -> [AudioStreamID] {
         try readIDs(kAudioDevicePropertyStreams, of: id, scope: scope)
+    }
+
+    static func outputStream(_ id: AudioStreamID, index: Int, at rate: Double? = nil) throws -> OutputStreamDescriptor? {
+        let first = try read(kAudioStreamPropertyStartingChannel, of: id, as: UInt32.self)
+        let format = try read(kAudioStreamPropertyVirtualFormat, of: id, as: AudioStreamBasicDescription.self)
+        if let rate, first == 0 || format.mChannelsPerFrame == 0 || !isFloatPCM(format, at: rate) { return nil }
+        return OutputStreamDescriptor(streamIndex: index, startingChannel: Int(first), channelCount: Int(format.mChannelsPerFrame))
     }
 
     static func readIDs(
@@ -990,12 +880,9 @@ enum HAL {
 
     static func preferredStereoChannels(of id: AudioObjectID, channelCount: Int) -> (Int, Int) {
         guard channelCount > 1 else { return (0, 0) }
-        var property = address(kAudioDevicePropertyPreferredChannelsForStereo, scope: kAudioObjectPropertyScopeOutput)
-        var values: (UInt32, UInt32) = (0, 0)
-        var size = UInt32(MemoryLayout.size(ofValue: values))
-        let status = AudioObjectGetPropertyData(id, &property, 0, nil, &size, &values)
-        guard status == noErr, size == MemoryLayout.size(ofValue: values), values.0 != values.1,
-              (1...channelCount).contains(Int(values.0)),
+        guard let values = try? read(kAudioDevicePropertyPreferredChannelsForStereo, of: id,
+                                     as: (UInt32, UInt32).self, scope: kAudioObjectPropertyScopeOutput),
+              values.0 != values.1, (1...channelCount).contains(Int(values.0)),
               (1...channelCount).contains(Int(values.1)) else { return (0, 1) }
         return (Int(values.0) - 1, Int(values.1) - 1)
     }
@@ -1004,38 +891,9 @@ enum HAL {
         let scope = kAudioObjectPropertyScopeOutput
         guard (2...16).contains(channelCount) else { return nil }
         return try? readBuffer(kAudioDevicePropertyPreferredChannelLayout, of: id, scope: scope) { raw, size in
-            let header = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!
-            guard size >= header else { return nil }
-            let native = raw.assumingMemoryBound(to: AudioChannelLayout.self)
-            let tag = native.pointee.mChannelLayoutTag
-            if tag == kAudioChannelLayoutTag_UseChannelDescriptions {
-                return labels(from: native, byteCount: size, channelCount: channelCount)
-            }
-            var value = tag == kAudioChannelLayoutTag_UseChannelBitmap ? native.pointee.mChannelBitmap.rawValue : tag
-            let property = tag == kAudioChannelLayoutTag_UseChannelBitmap
-                ? kAudioFormatProperty_ChannelLayoutForBitmap : kAudioFormatProperty_ChannelLayoutForTag
-            let argumentSize = UInt32(MemoryLayout<UInt32>.size)
-            var resultSize: UInt32 = 0
-            let expected = header + channelCount * MemoryLayout<AudioChannelDescription>.stride
-            guard AudioFormatGetPropertyInfo(property, argumentSize, &value, &resultSize) == noErr,
-                  resultSize == expected else { return nil }
-            return withUnsafeTemporaryAllocation(byteCount: expected, alignment: MemoryLayout<AudioChannelLayout>.alignment) { result in
-                guard let base = result.baseAddress,
-                      AudioFormatGetProperty(property, argumentSize, &value, &resultSize, base) == noErr,
-                      resultSize == expected else { return nil }
-                return labels(from: base.assumingMemoryBound(to: AudioChannelLayout.self),
-                              byteCount: expected, channelCount: channelCount)
-            }
+            InputLayoutResolver.channelLabels(raw.assumingMemoryBound(to: AudioChannelLayout.self),
+                                              count: channelCount, byteCount: size)
         }
-    }
-
-    private static func labels(from layout: UnsafePointer<AudioChannelLayout>, byteCount: Int, channelCount: Int) -> [UInt32]? {
-        let header = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!
-        guard layout.pointee.mChannelLayoutTag == kAudioChannelLayoutTag_UseChannelDescriptions,
-              Int(layout.pointee.mNumberChannelDescriptions) == channelCount,
-              byteCount >= header + channelCount * MemoryLayout<AudioChannelDescription>.stride else { return nil }
-        let descriptions = UnsafeRawPointer(layout).advanced(by: header).assumingMemoryBound(to: AudioChannelDescription.self)
-        return (0..<channelCount).map { descriptions[$0].mChannelLabel }
     }
 
     static func disableHardwareInputs(on aggregate: AudioDeviceID, io: AudioDeviceIOProcID, hardware: AudioDeviceID) throws {

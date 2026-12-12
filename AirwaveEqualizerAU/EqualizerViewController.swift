@@ -87,15 +87,21 @@ private final class EQEditorModel: ObservableObject {
         }
     }
 
-    func importPreset() {
+    func importPreset(startingAt folder: URL? = nil) {
         let panel = NSOpenPanel()
-        panel.title = "Import Equalizer APO Preset"
-        panel.prompt = "Import"
-        var types: [UTType] = [.plainText, .folder]
-        if let archive = UTType(filenameExtension: EqualizerConfigFiles.archiveExtension) {
-            types.append(archive)
+        if let folder {
+            panel.title = "Choose the Folder Containing config.txt"
+            panel.prompt = "Choose Folder"
+            panel.directoryURL = folder
+            panel.canChooseFiles = false
+        } else {
+            panel.title = "Import Equalizer APO Preset"
+            panel.prompt = "Import"
+            panel.allowedContentTypes = [.plainText, .folder]
+            if let archive = UTType(filenameExtension: EqualizerConfigFiles.archiveExtension) {
+                panel.allowedContentTypes.append(archive)
+            }
         }
-        panel.allowedContentTypes = types
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.begin { [weak self] result in
@@ -115,40 +121,20 @@ private final class EQEditorModel: ObservableObject {
         } catch let accessError as EqualizerConfigFiles.FolderAccessRequired {
             error = accessError.localizedDescription
             if accessError.config.lastPathComponent == "config.txt" {
-                chooseConfigFolder(startingAt: accessError.config.deletingLastPathComponent())
+                importPreset(startingAt: accessError.config.deletingLastPathComponent())
             }
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    private func chooseConfigFolder(startingAt folder: URL) {
-        let panel = NSOpenPanel()
-        panel.title = "Choose the Folder Containing config.txt"
-        panel.prompt = "Choose Folder"
-        panel.directoryURL = folder
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.begin { [weak self] result in
-            guard result == .OK, let url = panel.url else { return }
-            self?.importPreset(from: url)
-        }
-    }
-
     func pastePreset() {
         apply { unit in
-            guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { throw ImportError.emptyClipboard }
+            guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
+                throw EffectError.preset("Copy an Equalizer APO preset before pasting.")
+            }
             try unit.applyPreset(name: "Pasted Preset", text: text, remember: true)
         }
-    }
-
-    func clearPreset() {
-        apply { try $0.clearPreset() }
-    }
-
-    func selectPreset(_ preset: AUAudioUnitPreset) {
-        apply { try $0.selectPreset(preset) }
     }
 
     func deleteCurrentUserPreset() {
@@ -156,11 +142,7 @@ private final class EQEditorModel: ObservableObject {
         apply { try $0.deleteUserPreset(preset) }
     }
 
-    func renameUserPreset(_ preset: AUAudioUnitPreset, to name: String) {
-        apply { try $0.renameUserPreset(preset, to: name) }
-    }
-
-    private func apply(_ change: (EqualizerAudioUnit) throws -> Void) {
+    func apply(_ change: (EqualizerAudioUnit) throws -> Void) {
         guard let unit else { return }
         do {
             try change(unit)
@@ -168,16 +150,6 @@ private final class EQEditorModel: ObservableObject {
             refresh()
         } catch {
             self.error = error.localizedDescription
-        }
-    }
-
-    private enum ImportError: LocalizedError {
-        case emptyClipboard
-
-        var errorDescription: String? {
-            switch self {
-            case .emptyClipboard: "Copy an Equalizer APO preset before pasting."
-            }
         }
     }
 }
@@ -199,11 +171,11 @@ private struct EQEditor: View {
                     }
                 }
                 Divider()
-                Button("Import…", action: model.importPreset)
+                Button("Import…") { model.importPreset() }
                     .accessibilityIdentifier("eq-import")
                 Button("Paste Preset", action: model.pastePreset)
                     .accessibilityIdentifier("eq-paste")
-                Button("Clear Preset", action: model.clearPreset)
+                Button("Clear Preset") { model.apply { try $0.clearPreset() } }
                     .disabled(model.preset == nil)
                     .accessibilityIdentifier("eq-clear")
                 if let preset = model.currentUserPreset {
@@ -266,7 +238,7 @@ private struct EQEditor: View {
             get: { presetToRename != nil }, set: { if !$0 { presetToRename = nil } }
         ), presenting: presetToRename) { preset in
             TextField("Preset name", text: $presetName)
-            Button("Rename") { model.renameUserPreset(preset, to: presetName) }
+            Button("Rename") { model.apply { try $0.renameUserPreset(preset, to: presetName) } }
                 .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         }
@@ -275,7 +247,7 @@ private struct EQEditor: View {
     private func presetRows(_ presets: [AUAudioUnitPreset]) -> some View {
         ForEach(presets, id: \.number) { preset in
             Button {
-                model.selectPreset(preset)
+                model.apply { try $0.selectPreset(preset) }
             } label: {
                 if preset.number == model.currentPresetNumber {
                     Label(preset.name, systemImage: "checkmark")

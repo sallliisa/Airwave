@@ -97,7 +97,7 @@ struct PresetMigrationStore {
             guard let preset = decoded.value,
                   let wav = readPreset(preset.fileURL.lastPathComponent, in: spatialDirectory, limit: WAVLoader.maximumFileSize),
                   let name = checkedName(preset.name),
-                  (try? validateWAV(wav)) != nil,
+                  let decoded = try? WAVLoader.load(data: wav, checkHeader: true), decoded.channelCount >= 2,
                   let state = try? spatialState(name: name, wav: wav) else { return nil }
             return Entry(id: preset.id, component: .airwaveSpatial, name: name, state: state)
         } + (equalizer?.presets ?? []).compactMap { decoded in
@@ -149,15 +149,5 @@ struct PresetMigrationStore {
             "AirwaveSpatial.impulseResponse": wav,
             "AirwaveSpatial.bypass": false
         ])
-    }
-
-    private static func validateWAV(_ wav: Data) throws {
-        let file = FileManager.default.temporaryDirectory
-            .appending(path: UUID().uuidString + ".wav", directoryHint: .notDirectory)
-        defer { try? FileManager.default.removeItem(at: file) }
-        try wav.write(to: file, options: .atomic)
-        _ = try WAVLoader.headerInfo(from: file)
-        let parsed = try WAVLoader.load(from: file)
-        guard parsed.channelCount >= 2 else { throw WAVError.invalidChannelCount(parsed.channelCount) }
     }
 }

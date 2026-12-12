@@ -16,44 +16,12 @@ nonisolated struct SpatialInputLayout {
         if count == 1 {
             layout = .stereo
         } else {
-            let labels = format.channelLayout.flatMap { Self.channelLabels($0.layout, channelCount: count) }
+            let labels = format.channelLayout.flatMap { InputLayoutResolver.channelLabels($0.layout, count: count) }
+            let discrete = labels?.allSatisfy { $0 == kAudioChannelLabel_Discrete || $0 & 0xFFFF_0000 == kAudioChannelLabel_Discrete_0 }
             guard case .supported(let resolved) = InputLayoutResolver.resolve(
-                channelLabels: labels, channelCount: count
+                channelLabels: discrete == true ? nil : labels, channelCount: count
             ) else { return nil }
             layout = resolved
-        }
-    }
-
-    private static func channelLabels(_ layout: UnsafePointer<AudioChannelLayout>, channelCount: Int) -> [UInt32]? {
-        let tag = layout.pointee.mChannelLayoutTag
-        if tag & 0xFFFF_0000 == kAudioChannelLayoutTag_DiscreteInOrder { return nil }
-        let offset = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!
-        func labels(at pointer: UnsafePointer<AudioChannelLayout>) -> [UInt32]? {
-            guard pointer.pointee.mNumberChannelDescriptions == channelCount else { return nil }
-            let descriptions = UnsafeRawPointer(pointer).advanced(by: offset)
-                .assumingMemoryBound(to: AudioChannelDescription.self)
-            let labels = (0..<channelCount).map { descriptions[$0].mChannelLabel }
-            return labels.allSatisfy { label in
-                label == kAudioChannelLabel_Discrete || label & 0xFFFF_0000 == kAudioChannelLabel_Discrete_0
-            } ? nil : labels
-        }
-
-        if tag == kAudioChannelLayoutTag_UseChannelDescriptions {
-            return labels(at: layout)
-        }
-
-        // A tagged layout or bitmap carries speaker order but no inline descriptions.
-        let property = tag == kAudioChannelLayoutTag_UseChannelBitmap
-            ? kAudioFormatProperty_ChannelLayoutForBitmap
-            : kAudioFormatProperty_ChannelLayoutForTag
-        var specifier = property == kAudioFormatProperty_ChannelLayoutForBitmap
-            ? layout.pointee.mChannelBitmap.rawValue
-            : tag
-        var size = UInt32(offset + channelCount * MemoryLayout<AudioChannelDescription>.stride)
-        return withUnsafeTemporaryAllocation(byteCount: Int(size), alignment: MemoryLayout<AudioChannelLayout>.alignment) {
-            guard AudioFormatGetProperty(property, UInt32(MemoryLayout<UInt32>.size), &specifier, &size, $0.baseAddress!) == noErr,
-                  size >= offset + channelCount * MemoryLayout<AudioChannelDescription>.stride else { return nil }
-            return labels(at: $0.baseAddress!.assumingMemoryBound(to: AudioChannelLayout.self))
         }
     }
 }
@@ -75,10 +43,10 @@ nonisolated final class SpatialProcessor {
     private let filters: FilterBank
     private let scratch: UnsafeMutablePointer<Float>
 
-    init(url: URL, sampleRate: Double, layout: SpatialInputLayout) throws {
+    init(wav: WAVData, sampleRate: Double, layout: SpatialInputLayout) throws {
         var responses: [VirtualSpeaker: (left: [Float], right: [Float])] = [:]
         var longestResponse = 0
-        _ = try HRIRRenderPlan.readResponses(url: url, inputLayout: layout.layout, sampleRate: sampleRate) { speaker, left, right in
+        try wav.readResponses(inputLayout: layout.layout, sampleRate: sampleRate) { speaker, left, right in
             responses[speaker] = (left, right)
             longestResponse = max(longestResponse, left.count, right.count)
         }

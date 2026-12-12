@@ -1,32 +1,26 @@
 import Foundation
 
-nonisolated enum HRIRRenderPlan {
-    static func readResponses(
-        url: URL, inputLayout: InputLayout, sampleRate: Double,
+extension WAVData {
+    func readResponses(
+        inputLayout: InputLayout, sampleRate outputRate: Double,
         consume: (VirtualSpeaker, [Float], [Float]) -> Void
-    ) throws -> HRIRChannelMap {
-        let wav = try WAVLoader.load(from: url)
-        let speakers = inputLayout.channels
-        let channelMap = wav.channelCount == 7
-            ? HRIRChannelMap.hesuvi7Channel(speakers: speakers)
-            : HRIRChannelMap.hesuvi14Channel(speakers: speakers)
+    ) throws {
         func response(at index: Int) throws -> [Float] {
-            let samples = wav.audioData[index]
-            guard abs(wav.sampleRate - sampleRate) > 0.01 else { return samples }
-            return try Resampler.resampleHighQuality(input: samples, fromRate: wav.sampleRate, toRate: sampleRate)
+            let samples = audioData[index]
+            guard abs(sampleRate - outputRate) > 0.01 else { return samples }
+            return try Resampler.resampleHighQuality(input: samples, fromRate: sampleRate, toRate: outputRate)
         }
 
-        for speaker in speakers {
-            guard let (leftIndex, rightIndex) = channelMap.getIndices(for: speaker) else { continue }
-            guard leftIndex < wav.channelCount, rightIndex < wav.channelCount else {
+        for speaker in inputLayout.channels {
+            guard let (leftIndex, rightIndex) = speaker.hesuviChannels(count: channelCount) else { continue }
+            guard leftIndex < channelCount, rightIndex < channelCount else {
                 throw HRIRError.invalidChannelMapping(
-                    "HRIR indices (\(leftIndex), \(rightIndex)) out of range for \(wav.channelCount) channels"
+                    "HRIR indices (\(leftIndex), \(rightIndex)) out of range for \(channelCount) channels"
                 )
             }
 
             try consume(speaker, response(at: leftIndex), response(at: rightIndex))
         }
-        return channelMap
     }
 }
 

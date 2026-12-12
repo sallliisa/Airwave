@@ -1,34 +1,13 @@
 import Foundation
 
-nonisolated enum VirtualSpeaker: Hashable, Codable, Sendable {
+nonisolated enum VirtualSpeaker: Hashable, Sendable {
     case FL, FR, FC, LFE, BL, BR, SL, SR
     case TFL, TFR, TBL, TBR
     case FLC, FRC, BC
     case custom(String)
-
-    var displayName: String {
-        switch self {
-        case .FL: "Front Left"
-        case .FR: "Front Right"
-        case .FC: "Front Center"
-        case .LFE: "LFE"
-        case .BL: "Back Left"
-        case .BR: "Back Right"
-        case .SL: "Side Left"
-        case .SR: "Side Right"
-        case .TFL: "Top Front Left"
-        case .TFR: "Top Front Right"
-        case .TBL: "Top Back Left"
-        case .TBR: "Top Back Right"
-        case .FLC: "Front Left Center"
-        case .FRC: "Front Right Center"
-        case .BC: "Back Center"
-        case .custom(let name): name
-        }
-    }
 }
 
-nonisolated struct InputLayout: Equatable, Sendable, Codable {
+nonisolated struct InputLayout: Equatable, Sendable {
     let channels: [VirtualSpeaker]
     let name: String
 
@@ -48,26 +27,18 @@ nonisolated struct InputLayout: Equatable, Sendable, Codable {
     }
 }
 
-nonisolated struct HRIRChannelMap {
-    private typealias Ears = (leftEar: Int, rightEar: Int)
-    private let mapping: [VirtualSpeaker: Ears]
-
-    func getIndices(for speaker: VirtualSpeaker) -> (leftEar: Int, rightEar: Int)? { mapping[speaker] }
-
-    // Seven-channel HeSuVi mirrors left-side responses. Fourteen-channel files store both ears.
-    static func hesuvi7Channel(speakers: [VirtualSpeaker]) -> Self {
-        let ears: [VirtualSpeaker: Ears] = [
-            .FL: (0, 1), .FR: (1, 0), .SL: (2, 3), .SR: (3, 2),
-            .BL: (4, 5), .BR: (5, 4), .FC: (6, 6), .LFE: (6, 6)
-        ]
-        return Self(mapping: ears.filter { speakers.contains($0.key) })
-    }
-
-    static func hesuvi14Channel(speakers: [VirtualSpeaker]) -> Self {
-        let ears: [VirtualSpeaker: Ears] = [
-            .FL: (0, 1), .FR: (8, 7), .SL: (2, 3), .SR: (10, 9),
-            .BL: (4, 5), .BR: (12, 11), .FC: (6, 13), .LFE: (6, 13)
-        ]
-        return Self(mapping: ears.filter { speakers.contains($0.key) })
+extension VirtualSpeaker {
+    func hesuviChannels(count: Int) -> (Int, Int)? {
+        let mirrored = count == 7
+        switch self {
+        case .FL: return (0, 1)
+        case .FR: return mirrored ? (1, 0) : (8, 7)
+        case .SL: return (2, 3)
+        case .SR: return mirrored ? (3, 2) : (10, 9)
+        case .BL: return (4, 5)
+        case .BR: return mirrored ? (5, 4) : (12, 11)
+        case .FC, .LFE: return (6, mirrored ? 6 : 13)
+        default: return nil
+        }
     }
 }

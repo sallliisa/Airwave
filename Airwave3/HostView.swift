@@ -105,7 +105,7 @@ struct HostWindow: View {
                 .overlay(alignment: .trailing) {
                     HStack(spacing: 4) {
                         if !showsSetup {
-                            HostProcessingButton(host: host)
+                            processingButton
                                 .transition(modeTransition)
                         }
                         if shell.setupCompleted {
@@ -158,11 +158,33 @@ struct HostWindow: View {
     }
 
     private func tab(_ page: ShellPage, _ title: String, _ icon: String, id: String) -> some View {
-        HostWorkspaceButton(title: title, icon: icon, isSelected: shell.page == page) {
+        let isSelected = shell.page == page
+        return HostHoverButton {
             if page == .effects { shell.showEffects() }
             else { shell.page = page }
+        } label: { hovered in
+            let hover = hovered ? HostAppearance.hover.opacity(0.45) : .clear
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isSelected ? Color.primary : .secondary)
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .background(isSelected ? HostAppearance.raised : hover, in: .rect(cornerRadius: HostAppearance.cornerRadius))
+                .contentShape(.rect)
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(id)
+    }
+
+    private var processingButton: some View {
+        let state = host.isEnabled ? "On" : "Off"
+        return HostHeaderIconButton(symbol: "power", tint: HostAppearance.powerTint(isOn: host.isEnabled), title: state) {
+            host.setEnabled(!host.isEnabled)
+        }
+        .help(host.isEnabled ? "Bypass all effects and app volume adjustments" : "Resume audio processing")
+        .accessibilityLabel(host.isEnabled ? "Bypass Processing" : "Resume Processing")
+        .accessibilityValue(state)
+        .accessibilityIdentifier("global-bypass")
     }
 
     private var quitButton: some View {
@@ -172,46 +194,15 @@ struct HostWindow: View {
     }
 }
 
-private struct HostWorkspaceButton: View {
-    let title: String
-    let icon: String
-    let isSelected: Bool
+private struct HostHoverButton<Label: View>: View {
     let action: () -> Void
-
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(isSelected ? Color.primary : .secondary)
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .background {
-                    RoundedRectangle(cornerRadius: HostAppearance.cornerRadius)
-                        .fill(isSelected ? HostAppearance.raised : isHovered ? HostAppearance.hover.opacity(0.45) : .clear)
-                }
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-@MainActor
-private struct HostProcessingButton: View {
-    @ObservedObject var host: HostController
+    @ViewBuilder let label: (Bool) -> Label
+    @State private var hovered = false
 
     var body: some View {
-        let state = host.isEnabled ? "On" : "Off"
-        HostHeaderIconButton(symbol: "power", tint: HostAppearance.powerTint(isOn: host.isEnabled), title: state) {
-            host.setEnabled(!host.isEnabled)
-        }
-        .help(host.isEnabled ? "Bypass all effects and app volume adjustments" : "Resume audio processing")
-        .accessibilityLabel(host.isEnabled ? "Bypass Processing" : "Resume Processing")
-        .accessibilityValue(state)
-        .accessibilityIdentifier("global-bypass")
+        Button(action: action) { label(hovered) }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
     }
 }
 
@@ -221,10 +212,8 @@ private struct HostHeaderIconButton: View {
     var title: String? = nil
     let action: () -> Void
 
-    @State private var hovered = false
-
     var body: some View {
-        Button(action: action) {
+        HostHoverButton(action: action) { hovered in
             HStack(spacing: 6) {
                 Image(systemName: symbol)
                     .font(.system(size: 14, weight: .medium))
@@ -240,8 +229,6 @@ private struct HostHeaderIconButton: View {
             .padding(5)
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
     }
 }
 
@@ -344,7 +331,6 @@ private struct HostEffectsPage: View {
     @State private var configuringOutput: HostDeviceTarget?
     @State private var pendingReset: HostDeviceTarget?
     @State private var deviceActionsHovered = false
-    @State private var liveOutputHovered = false
     @FocusState private var deviceActionsFocused: Bool
 
     private var devices: [HostDeviceTarget] { host.outputDevices }
@@ -391,10 +377,7 @@ private struct HostEffectsPage: View {
                 Text("This removes \(device.name) from Airwave, along with its saved effects and channel settings.")
             }
         }
-        .onChange(of: host.editingDeviceUID) { _, _ in
-            showingEffects = false
-            liveOutputHovered = false
-        }
+        .onChange(of: host.editingDeviceUID) { showingEffects = false }
     }
 
     private var deviceBar: some View {
@@ -404,14 +387,13 @@ private struct HostEffectsPage: View {
                 if let editingDevice { deviceActions(for: editingDevice) }
             }
             if let editingDevice, !editingDevice.isCurrent, let live = liveDevice {
-                Button(action: host.selectCurrentOutputForEditing) {
+                HostHoverButton(action: host.selectCurrentOutputForEditing) { hovered in
                     Label("Live Output", systemImage: "arrow.uturn.backward")
                         .font(.callout)
-                        .foregroundStyle(liveOutputHovered ? Color.primary : .secondary)
+                        .foregroundStyle(hovered ? Color.primary : .secondary)
                         .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
-                .onHover { liveOutputHovered = $0 }
+                .id(editingDevice.id)
                 .help("Edit the chain for \(live.name)")
                 .accessibilityLabel("Edit Live Output")
                 .accessibilityHint(live.name)
@@ -817,11 +799,12 @@ private struct HostMixerRow: View {
     private var muteAction: String { row.isMuted ? "Unmute \(row.name)" : "Mute \(row.name)" }
 
     private var outputMenu: some View {
-        let selected = routableDevices.first { $0.id == row.output?.uid }?.name ?? row.output?.name
+        let pinnedDevice = routableDevices.first { $0.id == row.output?.uid }
+        let selected = pinnedDevice?.name ?? row.output?.name
         let title = fallbackOutputName.map { "Using \($0)" } ?? selected ?? "Follow System Output"
         return Menu {
             outputOption("Follow System Output", uid: nil)
-            if let pin = row.output, !routableDevices.contains(where: { $0.id == pin.uid }) {
+            if let pin = row.output, pinnedDevice == nil {
                 Label("\(pin.name) (Unavailable)", systemImage: "checkmark")
             }
             if !routableDevices.isEmpty {
@@ -847,7 +830,7 @@ private struct HostMixerRow: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize(horizontal: false, vertical: true)
-        .help(fallbackOutputName.map { "Pinned to \(selected ?? row.output?.name ?? "output"). Using \($0)." } ?? title)
+        .help(fallbackOutputName.map { "Pinned to \(selected ?? "output"). Using \($0)." } ?? title)
         .accessibilityLabel("\(row.name) output")
         .accessibilityValue(title)
         .accessibilityIdentifier("app-mixer-output.\(row.id)")
@@ -1027,13 +1010,13 @@ struct HostMenuPopover: View {
             }
             VStack(spacing: 2) {
                 if !shell.setupCompleted {
-                    HostMenuAction(title: "Complete Set Up…", action: openSetup)
+                    menuAction("Complete Set Up…", action: openSetup)
                 }
-                HostMenuAction(title: "Settings…", action: openWindow)
+                menuAction("Settings…", action: openWindow)
             }
             .padding(.vertical, 4)
             divider
-            HostMenuAction(title: "Quit Airwave", action: quit)
+            menuAction("Quit Airwave", action: quit)
                 .padding(.vertical, 4)
         }
         .frame(width: shell.setupCompleted ? 340 : 280)
@@ -1121,15 +1104,14 @@ struct HostMenuPopover: View {
 
     private var outputVolume: some View {
         let devices = host.connectedOutputDevices
+        let rows = HostOutputVolumeRows(host: host, devices: devices, compact: true)
         return HostMixerDisclosure(title: "Output Devices", identifier: "menu-output-volume",
                                    font: .system(size: 12, weight: .semibold), trailingChevron: true) {
             if devices.isEmpty {
-                HostOutputVolumeRows(host: host, devices: devices, compact: true)
+                rows
             } else {
-                ScrollView {
-                    HostOutputVolumeRows(host: host, devices: devices, compact: true)
-                }
-                .frame(height: CGFloat(min(devices.count, 5)) * HostAppearance.volumeSliderHeight)
+                ScrollView { rows }
+                    .frame(height: CGFloat(min(devices.count, 5)) * HostAppearance.volumeSliderHeight)
             }
         }
         .padding(.horizontal, 12)
@@ -1137,15 +1119,9 @@ struct HostMenuPopover: View {
     }
 
     private var divider: some View { Divider().padding(.horizontal, 10) }
-}
 
-private struct HostMenuAction: View {
-    let title: String
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
+    private func menuAction(_ title: String, action: @escaping () -> Void) -> some View {
+        HostHoverButton(action: action) { hovered in
             Text(title)
                 .font(.system(size: 12))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1154,8 +1130,6 @@ private struct HostMenuAction: View {
                 .background(hovered ? HostAppearance.hover : .clear, in: .rect(cornerRadius: 12))
                 .contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
     }
 }
 
@@ -1243,8 +1217,7 @@ struct EffectChain: View {
 
     var body: some View {
         let issues = host.editingSlotIssues
-        let source = drag.flatMap { active in slots.firstIndex { $0.id == active.id } }
-        let target = source.flatMap { index in drag.map { insertionIndex(for: $0, from: index) } }
+        let movePreview = drag.flatMap(reorder)
         ScrollView {
             ZStack(alignment: .top) {
                 ForEach(Array(slots.enumerated()), id: \.element.id) { index, slot in
@@ -1255,13 +1228,13 @@ struct EffectChain: View {
                         move: { distance in withAnimation(spring) { move(from: index, to: index + distance) } },
                         startDrag: { start, location in startDrag(slot.id, from: start, at: location) },
                         updateDrag: { drag?.location = $0 },
-                        endDrag: endDrag, hover: $hover
+                        endDrag: { finishDrag(at: $0) }, hover: $hover
                     )
-                    .offset(y: rowPosition(index, source: source, target: target))
+                    .offset(y: rowPosition(index, move: movePreview))
                     .zIndex(liftedID == slot.id ? 1 : 0)
-                    .animation(isDragged ? nil : spring, value: target)
+                    .animation(isDragged ? nil : spring, value: movePreview?.target)
                 }
-                if reduceMotion, let source, let target, target != source {
+                if reduceMotion, let (source, target) = movePreview, target != source {
                     let boundary = target > source ? target + 1 : target
                     Capsule()
                         .fill(Color.accentColor)
@@ -1292,18 +1265,21 @@ struct EffectChain: View {
         .accessibilityIdentifier("effect-chain")
     }
 
-    private func rowPosition(_ index: Int, source: Int?, target: Int?) -> CGFloat {
+    private typealias Reorder = (source: Int, target: Int)
+
+    private func rowPosition(_ index: Int, move: Reorder?) -> CGFloat {
         let initial = CGFloat(index) * rowHeight
-        guard !reduceMotion, let drag, let source, let target else { return initial }
+        guard !reduceMotion, let drag, let (source, target) = move else { return initial }
         if index == source { return initial + drag.displacement(at: scrollY) }
         if source < index, index <= target { return initial - rowHeight }
         if target <= index, index < source { return initial + rowHeight }
         return initial
     }
 
-    private func insertionIndex(for drag: Drag, from source: Int) -> Int {
+    private func reorder(_ drag: Drag) -> Reorder? {
+        guard let source = slots.firstIndex(where: { $0.id == drag.id }) else { return nil }
         let rowsMoved = Int((drag.displacement(at: scrollY) / rowHeight).rounded())
-        return min(slots.count - 1, max(0, source + rowsMoved))
+        return (source, min(slots.count - 1, max(0, source + rowsMoved)))
     }
 
     private var scrollStep: CGFloat {
@@ -1331,27 +1307,18 @@ struct EffectChain: View {
         }
     }
 
-    private func endDrag(at location: CGPoint) {
-        guard var active = drag,
-              viewport.contains(location),
-              let source = slots.firstIndex(where: { $0.id == active.id }) else {
-            finishDrag()
-            return
-        }
-        active.location = location
-        finishDrag(to: insertionIndex(for: active, from: source))
-    }
-
-    private func finishDrag(to destination: Int? = nil) {
-        guard let active = drag else { return }
+    private func finishDrag(at location: CGPoint? = nil) {
+        guard var active = drag else { return }
+        let id = active.id
         removeEscapeMonitor()
         withAnimation(spring) {
             drag = nil
-            if let destination, let source = slots.firstIndex(where: { $0.id == active.id }) {
-                move(from: source, to: destination)
+            if let location, viewport.contains(location) {
+                active.location = location
+                if let (source, target) = reorder(active) { move(from: source, to: target) }
             }
         } completion: {
-            if drag == nil, liftedID == active.id { liftedID = nil }
+            if drag == nil, liftedID == id { liftedID = nil }
         }
     }
 

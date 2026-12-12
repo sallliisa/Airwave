@@ -15,13 +15,7 @@ struct HostVolumeSlider: NSViewRepresentable {
     }
 
     func updateNSView(_ control: Control, context: Context) {
-        let binding = $value
-        control.onChange = { newValue in
-            binding.wrappedValue = newValue
-            return binding.wrappedValue
-        }
-        control.update(value: value, maximum: maximum, label: label, identifier: identifier,
-                       isEnabled: isEnabled, isMuted: isMuted)
+        control.update(self)
     }
 
     final class Control: NSView {
@@ -29,7 +23,7 @@ struct HostVolumeSlider: NSViewRepresentable {
         private let bubble = NSView()
         private let percentage = NSTextField(labelWithString: "")
         private var isMuted = false
-        var onChange: ((Double) -> Double)?
+        private var level: Binding<Double> = .constant(0)
 
         init() {
             super.init(frame: .zero)
@@ -59,13 +53,14 @@ struct HostVolumeSlider: NSViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
-        func update(value: Double, maximum: Double, label: String, identifier: String, isEnabled: Bool, isMuted: Bool) {
-            slider.maxValue = maximum
-            slider.isEnabled = isEnabled
-            slider.setAccessibilityLabel(label)
-            slider.setAccessibilityIdentifier(identifier)
-            self.isMuted = isMuted
-            showValue(value)
+        func update(_ input: HostVolumeSlider) {
+            level = input.$value
+            slider.maxValue = input.maximum
+            slider.isEnabled = input.isEnabled
+            slider.setAccessibilityLabel(input.label)
+            slider.setAccessibilityIdentifier(input.identifier)
+            isMuted = input.isMuted
+            showValue()
         }
 
         override func layout() {
@@ -84,11 +79,12 @@ struct HostVolumeSlider: NSViewRepresentable {
         }
 
         @objc private func changeVolume() {
-            let value = onChange?(slider.doubleValue) ?? slider.doubleValue
-            showValue(value)
+            level.wrappedValue = slider.doubleValue
+            showValue()
         }
 
-        private func showValue(_ value: Double) {
+        private func showValue() {
+            let value = level.wrappedValue
             slider.doubleValue = value
             let text = (value / slider.maxValue).formatted(.percent.precision(.fractionLength(0)))
             percentage.stringValue = text

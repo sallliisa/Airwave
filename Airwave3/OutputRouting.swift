@@ -14,6 +14,10 @@ nonisolated struct OutputStreamDescriptor: Equatable, Sendable {
     let streamIndex: Int
     let startingChannel: Int
     let channelCount: Int
+
+    func contains(offset: Int) -> Bool {
+        (startingChannel..<(startingChannel + channelCount)).contains(offset + 1)
+    }
 }
 
 nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
