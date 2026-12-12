@@ -289,9 +289,6 @@ nonisolated final class ParametricEqualizerProcessor {
     var isBypassed: Bool { bypassLock.withLockIfAvailable { $0 } ?? false }
 
     #if DEBUG
-    func withPublicationLockForTesting(_ body: () -> Void) {
-        targetLock.withLock { _ in body() }
-    }
     /// Keep alive on the state, not on the processor. The probe records the
     /// thread that runs its destruction. The probe must not capture the
     /// object it observes.

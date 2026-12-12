@@ -101,7 +101,7 @@ struct OnboardingView: View {
     @ViewBuilder
     private var captureTestControls: some View {
         HStack {
-            switch viewModel.captureAccessPresentation {
+            switch viewModel.runtime.captureAccess {
             case .checking:
                 ProgressView().controlSize(.small)
                 Text("Playing a short test sound…").font(.callout).foregroundStyle(.secondary)
@@ -263,7 +263,7 @@ struct OnboardingView: View {
 
             AirwaveIconButton(systemImage: "chevron.left", accessibilityLabel: "Back",
                               isEnabled: viewModel.currentStep != .welcome) {
-                withAnimation(pageAnimation) { viewModel.goBack() }
+                withAnimation(pageAnimation) { viewModel.move(by: -1) }
             }
 
             AirwaveIconButton(
@@ -274,7 +274,7 @@ struct OnboardingView: View {
                 if isCompletion {
                     if viewModel.complete(allowingUnknownCapture: canReturnToSettings) { onReturnToSettings() }
                 } else {
-                    withAnimation(pageAnimation) { viewModel.advance() }
+                    withAnimation(pageAnimation) { viewModel.move(by: 1) }
                 }
             }
             .keyboardShortcut(.defaultAction)
@@ -282,7 +282,7 @@ struct OnboardingView: View {
     }
 
     private var captureAccessCard: some View {
-        let status: (icon: String, color: Color, detail: String) = switch viewModel.captureAccessPresentation {
+        let status: (icon: String, color: Color, detail: String) = switch viewModel.runtime.captureAccess {
         case .unverified: ("circle", .secondary, "Airwave will play a short sound and listen for captured system audio.")
         case .checking: ("hourglass", .secondary, "A short test sound may play while Airwave verifies captured PCM.")
         case .verified: ("checkmark.seal.fill", .green, "Airwave successfully captured system audio.")
@@ -294,7 +294,7 @@ struct OnboardingView: View {
 
     private var readinessPresentation: OnboardingReadinessPresentation {
         OnboardingReadinessPresentation.make(
-            captureAccess: viewModel.captureAccessPresentation,
+            captureAccess: viewModel.runtime.captureAccess,
             hasPreset: profiles.currentProfile?.hrirPresetID != nil,
             runtimeStatus: runtime.status,
             isReady: runtime.isSetupHealthy,

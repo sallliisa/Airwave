@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import OSLog
 import ServiceManagement
 
 enum ShellPage: Equatable { case setup, effects, mixer, settings }
@@ -172,95 +171,5 @@ enum HostTermination {
 
     static func reply(for reason: HostTermination?) -> NSApplication.TerminateReply {
         reason == nil ? .terminateCancel : .terminateNow
-    }
-}
-
-@MainActor
-final class HostWindowLifecycle: NSObject {
-    static let settingsID = NSUserInterfaceItemIdentifier("com.southneuhof.SystemAudioHost.settings")
-    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "SystemAudioHost", category: "Windows")
-
-    private let focus = WindowFocus()
-
-    func start() {
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: nil)
-        center.addObserver(self, selector: #selector(windowMiniaturized(_:)), name: NSWindow.didMiniaturizeNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activeSpaceChanged),
-                                                          name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        updateActivationPolicy()
-    }
-
-    func stop() {
-        NotificationCenter.default.removeObserver(self)
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
-        focus.clear()
-    }
-
-    static func activationPolicy(windowIsOpen: Bool) -> NSApplication.ActivationPolicy {
-        windowIsOpen ? .regular : .accessory
-    }
-
-    func updateActivationPolicy() {
-        let policy = Self.activationPolicy(windowIsOpen: NSApp.windows.contains(where: Self.isUserWindow))
-        apply(policy)
-    }
-
-    func front(_ window: NSWindow) {
-        apply(.regular)
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.takeFocus()
-        Task { @MainActor [weak window] in
-            await Task.yield()
-            guard let window, window.isVisible, !window.isMiniaturized else { return }
-            window.takeFocus()
-        }
-    }
-
-    func closeMenuBarPopover() {
-        NSApp.windows.first(where: \.isMenuBarPopover)?.close()
-    }
-
-    func closeUserWindows() {
-        NSApp.windows.filter { Self.isUserWindow($0) || $0.isMenuBarPopover }.forEach { $0.close() }
-        apply(.accessory)
-    }
-
-    func willResignActive() {
-        guard let window = NSApp.keyWindow, window.identifier == Self.settingsID, !window.isMiniaturized else {
-            return
-        }
-        focus.leaving(window)
-    }
-
-    @objc private func activeSpaceChanged() {
-        if let window = focus.returningWindow(onActiveSpace: {
-            $0.isVisible && !$0.isMiniaturized ? $0.isOnActiveSpace : nil
-        }) {
-            front(window)
-        }
-    }
-
-    @objc private func windowWillClose(_ notification: Notification) {
-        windowMiniaturized(notification)
-        Task { @MainActor [weak self] in
-            await Task.yield()
-            self?.updateActivationPolicy()
-        }
-    }
-
-    @objc private func windowMiniaturized(_ notification: Notification) {
-        if let window = notification.object as? NSWindow { focus.invalidate(window) }
-    }
-
-    private func apply(_ policy: NSApplication.ActivationPolicy) {
-        guard NSApp.activationPolicy() != policy else { return }
-        if !NSApp.setActivationPolicy(policy) { Self.logger.error("Could not change the activation policy") }
-    }
-
-    private static func isUserWindow(_ window: NSWindow) -> Bool {
-        guard window.isVisible || window.isMiniaturized, !window.isMenuBarPopover else { return false }
-        return window.identifier == settingsID
-            || (window.canBecomeMain && window.styleMask.contains(.titled) && !window.title.isEmpty)
     }
 }

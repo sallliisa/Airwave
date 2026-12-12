@@ -1,31 +1,6 @@
 import Combine
 import Foundation
 
-nonisolated protocol EqualizerSecurityScopeAccessing {
-    func startAccessingSecurityScopedResource(for url: URL) -> Bool
-    func stopAccessingSecurityScopedResource(for url: URL)
-}
-
-nonisolated struct DefaultEqualizerSecurityScope: EqualizerSecurityScopeAccessing {
-    func startAccessingSecurityScopedResource(for url: URL) -> Bool {
-        url.startAccessingSecurityScopedResource()
-    }
-
-    func stopAccessingSecurityScopedResource(for url: URL) {
-        url.stopAccessingSecurityScopedResource()
-    }
-}
-
-nonisolated protocol EqualizerManifestWriting {
-    func write(_ data: Data, to url: URL) throws
-}
-
-nonisolated struct DefaultEqualizerManifestWriter: EqualizerManifestWriting {
-    func write(_ data: Data, to url: URL) throws {
-        try data.write(to: url, options: .atomic)
-    }
-}
-
 nonisolated struct EqualizerLibraryError: Equatable, LocalizedError {
     let filename: String
     let reason: String
@@ -46,8 +21,6 @@ final class EqualizerManager: ObservableObject {
     let runtimeEffect: EqualizerRuntimeEffect
 
     private let fileManager: FileManager
-    private let securityScope: any EqualizerSecurityScopeAccessing
-    private let manifestWriter: any EqualizerManifestWriting
     private let manifestURL: URL
     private let bundledPresetCatalog: BundledPresetCatalog
     private var watcher: PresetDirectoryWatcher?
@@ -55,15 +28,11 @@ final class EqualizerManager: ObservableObject {
     init(
         managedDirectory: URL? = nil,
         fileManager: FileManager = .default,
-        securityScope: any EqualizerSecurityScopeAccessing = DefaultEqualizerSecurityScope(),
-        manifestWriter: any EqualizerManifestWriting = DefaultEqualizerManifestWriter(),
         runtimeEffect: EqualizerRuntimeEffect = EqualizerRuntimeEffect(),
         bundledPresetCatalog: BundledPresetCatalog? = nil,
         startWatcher: Bool = true
     ) {
         self.fileManager = fileManager
-        self.securityScope = securityScope
-        self.manifestWriter = manifestWriter
         self.runtimeEffect = runtimeEffect
         self.bundledPresetCatalog = bundledPresetCatalog ?? BundledPresetCatalog.fromMainBundle()
         let applicationSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -259,9 +228,9 @@ final class EqualizerManager: ObservableObject {
     }
 
     private func validateInput(_ url: URL) throws -> ValidatedInput {
-        let accessed = securityScope.startAccessingSecurityScopedResource(for: url)
+        let accessed = url.startAccessingSecurityScopedResource()
         defer {
-            if accessed { securityScope.stopAccessingSecurityScopedResource(for: url) }
+            if accessed { url.stopAccessingSecurityScopedResource() }
         }
 
         let input = try EqualizerConfigFiles.prepareImport(url)
@@ -293,7 +262,7 @@ final class EqualizerManager: ObservableObject {
             return false
         }
         do {
-            try manifestWriter.write(data, to: manifestURL)
+            try data.write(to: manifestURL, options: .atomic)
             return true
         } catch {
             libraryError = .init(filename: manifestURL.lastPathComponent, reason: "manifest could not be saved")

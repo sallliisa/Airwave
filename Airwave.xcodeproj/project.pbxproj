@@ -8,11 +8,6 @@
 
 /* Begin PBXBuildFile section */
 		A09000000000000000000025 /* CCA CRA ParametricEq.txt in Resources */ = {isa = PBXBuildFile; fileRef = A09000000000000000000015 /* CCA CRA ParametricEq.txt */; };
-		A09000000000000000000024 /* AudioPlatformClient.swift in Resources */ = {isa = PBXBuildFile; fileRef = A09000000000000000000014 /* AudioPlatformClient.swift */; };
-		A09000000000000000000023 /* OnboardingView.swift in Resources */ = {isa = PBXBuildFile; fileRef = A09000000000000000000013 /* OnboardingView.swift */; };
-		A09000000000000000000022 /* ConfigureOutputPopoverCoordinator.swift in Resources */ = {isa = PBXBuildFile; fileRef = A09000000000000000000012 /* ConfigureOutputPopoverCoordinator.swift */; };
-		A09000000000000000000021 /* DeviceManagementView.swift in Resources */ = {isa = PBXBuildFile; fileRef = A09000000000000000000011 /* DeviceManagementView.swift */; };
-		A09000000000000000000020 /* ConfigureOutputView.swift in Resources */ = {isa = PBXBuildFile; fileRef = A09000000000000000000010 /* ConfigureOutputView.swift */; };
 		A09300000000000000000002 /* WindowFocus.swift in Sources */ = { isa = PBXBuildFile; fileRef = A09300000000000000000001; };
 		A09100000000000000000002 /* AudioCapturePolicy.swift in Sources */ = { isa = PBXBuildFile; fileRef = A09100000000000000000001; };
 		A09200000000000000000002 /* RenderResources.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09200000000000000000001 /* RenderResources.swift */; };
@@ -39,10 +34,8 @@
 		A01500000000000000000001 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = A01500000000000000000002 /* assets */; };
 		A00100000000000000000011 /* ConvolutionEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00100000000000000000002 /* ConvolutionEngineTests.swift */; };
 		A00100000000000000000012 /* RealtimeAudioProcessorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00100000000000000000003 /* RealtimeAudioProcessorTests.swift */; };
-		A00100000000000000000013 /* AudioRuntimeStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00100000000000000000004 /* AudioRuntimeStateTests.swift */; };
 		A00100000000000000000014 /* PresetActivationCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00100000000000000000005 /* PresetActivationCoordinatorTests.swift */; };
 		A00200000000000000000001 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = A00200000000000000000003 /* Sparkle */; };
-		A00200000000000000000005 /* UpdateStateModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000004 /* UpdateStateModelTests.swift */; };
 		A00300000000000000000001 /* AudioPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00300000000000000000002 /* AudioPipelineTests.swift */; };
 		A00400000000000000000001 /* CoreAudioPlatformClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00400000000000000000002 /* CoreAudioPlatformClientTests.swift */; };
 		A00500000000000000000001 /* AudioRuntimeControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00500000000000000000002 /* AudioRuntimeControllerTests.swift */; };
@@ -56,7 +49,6 @@
 		A01300000000000000000001 /* DeviceProfileManagementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01300000000000000000002 /* DeviceProfileManagementTests.swift */; };
 		A01400000000000000000001 /* OutputDeviceDiscoveryCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01400000000000000000002 /* OutputDeviceDiscoveryCoordinatorTests.swift */; };
 		A01700000000000000000001 /* PresetLibraryCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01700000000000000000002 /* PresetLibraryCoordinatorTests.swift */; };
-		A01800000000000000000001 /* AirwaveLayoutTokensTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01800000000000000000002 /* AirwaveLayoutTokensTests.swift */; };
 		A01900000000000000000001 /* InputLayoutResolutionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A01900000000000000000002 /* InputLayoutResolutionTests.swift */; };
 		A03000000000000000000001 /* Sparkle in Frameworks */ = { isa = PBXBuildFile; productRef = A00200000000000000000003; };
 		A03000000000000000000002 /* Assets.xcassets in Resources */ = { isa = PBXBuildFile; fileRef = A03000000000000000000005; };
@@ -174,11 +166,6 @@
 
 /* Begin PBXFileReference section */
 		A09000000000000000000015 /* CCA CRA ParametricEq.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "AirwaveTests/Fixtures/CCA CRA ParametricEq.txt"; sourceTree = SOURCE_ROOT; };
-		A09000000000000000000014 /* AudioPlatformClient.swift */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Airwave/AudioPlatformClient.swift"; sourceTree = SOURCE_ROOT; };
-		A09000000000000000000013 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Airwave/OnboardingView.swift"; sourceTree = SOURCE_ROOT; };
-		A09000000000000000000012 /* ConfigureOutputPopoverCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Airwave/ConfigureOutputPopoverCoordinator.swift"; sourceTree = SOURCE_ROOT; };
-		A09000000000000000000011 /* DeviceManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Airwave/DeviceManagementView.swift"; sourceTree = SOURCE_ROOT; };
-		A09000000000000000000010 /* ConfigureOutputView.swift */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Airwave/ConfigureOutputView.swift"; sourceTree = SOURCE_ROOT; };
 		A09300000000000000000001 /* WindowFocus.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/WindowFocus.swift; sourceTree = SOURCE_ROOT; };
 		A09100000000000000000001 /* AudioCapturePolicy.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Airwave/AudioCapturePolicy.swift; sourceTree = SOURCE_ROOT; };
 		A09200000000000000000001 /* RenderResources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RenderResources.swift; path = AudioUnitSupport/RenderResources.swift; sourceTree = SOURCE_ROOT; };
@@ -201,9 +188,7 @@
 		A00100000000000000000001 /* AirwaveTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AirwaveTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A00100000000000000000002 /* ConvolutionEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConvolutionEngineTests.swift; sourceTree = "<group>"; };
 		A00100000000000000000003 /* RealtimeAudioProcessorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimeAudioProcessorTests.swift; sourceTree = "<group>"; };
-		A00100000000000000000004 /* AudioRuntimeStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRuntimeStateTests.swift; sourceTree = "<group>"; };
 		A00100000000000000000005 /* PresetActivationCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresetActivationCoordinatorTests.swift; sourceTree = "<group>"; };
-		A00200000000000000000004 /* UpdateStateModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateStateModelTests.swift; sourceTree = "<group>"; };
 		A00300000000000000000002 /* AudioPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPipelineTests.swift; sourceTree = "<group>"; };
 		A00400000000000000000002 /* CoreAudioPlatformClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAudioPlatformClientTests.swift; sourceTree = "<group>"; };
 		A00500000000000000000002 /* AudioRuntimeControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRuntimeControllerTests.swift; sourceTree = "<group>"; };
@@ -217,7 +202,6 @@
 		A01300000000000000000002 /* DeviceProfileManagementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceProfileManagementTests.swift; sourceTree = "<group>"; };
 		A01400000000000000000002 /* OutputDeviceDiscoveryCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputDeviceDiscoveryCoordinatorTests.swift; sourceTree = "<group>"; };
 		A01700000000000000000002 /* PresetLibraryCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresetLibraryCoordinatorTests.swift; sourceTree = "<group>"; };
-		A01800000000000000000002 /* AirwaveLayoutTokensTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveLayoutTokensTests.swift; sourceTree = "<group>"; };
 		A01900000000000000000002 /* InputLayoutResolutionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputLayoutResolutionTests.swift; sourceTree = "<group>"; };
 		A03000000000000000000005 /* Airwave assets */ = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Airwave/Assets.xcassets; sourceTree = SOURCE_ROOT; };
 		A03000000000000000000007 /* Airwave 3.app */ = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Airwave.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -384,16 +368,9 @@
 			isa = PBXGroup;
 			children = (
 				A09000000000000000000015 /* CCA CRA ParametricEq.txt */,
-				A09000000000000000000014 /* AudioPlatformClient.swift */,
-				A09000000000000000000013 /* OnboardingView.swift */,
-				A09000000000000000000012 /* ConfigureOutputPopoverCoordinator.swift */,
-				A09000000000000000000011 /* DeviceManagementView.swift */,
-				A09000000000000000000010 /* ConfigureOutputView.swift */,
 				A00100000000000000000002 /* ConvolutionEngineTests.swift */,
 				A00100000000000000000003 /* RealtimeAudioProcessorTests.swift */,
-				A00100000000000000000004 /* AudioRuntimeStateTests.swift */,
 				A00100000000000000000005 /* PresetActivationCoordinatorTests.swift */,
-				A00200000000000000000004 /* UpdateStateModelTests.swift */,
 				A00300000000000000000002 /* AudioPipelineTests.swift */,
 				A00500000000000000000002 /* AudioRuntimeControllerTests.swift */,
 				A00400000000000000000002 /* CoreAudioPlatformClientTests.swift */,
@@ -407,7 +384,6 @@
 				A01300000000000000000002 /* DeviceProfileManagementTests.swift */,
 				A01400000000000000000002 /* OutputDeviceDiscoveryCoordinatorTests.swift */,
 				A01700000000000000000002 /* PresetLibraryCoordinatorTests.swift */,
-				A01800000000000000000002 /* AirwaveLayoutTokensTests.swift */,
 				A01900000000000000000002 /* InputLayoutResolutionTests.swift */,
 			);
 			path = AirwaveTests;
@@ -554,11 +530,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				A09000000000000000000025 /* CCA CRA ParametricEq.txt in Resources */,
-				A09000000000000000000024 /* AudioPlatformClient.swift in Resources */,
-				A09000000000000000000023 /* OnboardingView.swift in Resources */,
-				A09000000000000000000022 /* ConfigureOutputPopoverCoordinator.swift in Resources */,
-				A09000000000000000000021 /* DeviceManagementView.swift in Resources */,
-				A09000000000000000000020 /* ConfigureOutputView.swift in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -602,9 +573,7 @@
 			files = (
 				A00100000000000000000011 /* ConvolutionEngineTests.swift in Sources */,
 				A00100000000000000000012 /* RealtimeAudioProcessorTests.swift in Sources */,
-				A00100000000000000000013 /* AudioRuntimeStateTests.swift in Sources */,
 				A00100000000000000000014 /* PresetActivationCoordinatorTests.swift in Sources */,
-				A00200000000000000000005 /* UpdateStateModelTests.swift in Sources */,
 				A00300000000000000000001 /* AudioPipelineTests.swift in Sources */,
 				A00500000000000000000001 /* AudioRuntimeControllerTests.swift in Sources */,
 				A00400000000000000000001 /* CoreAudioPlatformClientTests.swift in Sources */,
@@ -618,7 +587,6 @@
 				A01300000000000000000001 /* DeviceProfileManagementTests.swift in Sources */,
 				A01400000000000000000001 /* OutputDeviceDiscoveryCoordinatorTests.swift in Sources */,
 				A01700000000000000000001 /* PresetLibraryCoordinatorTests.swift in Sources */,
-				A01800000000000000000001 /* AirwaveLayoutTokensTests.swift in Sources */,
 				A01900000000000000000001 /* InputLayoutResolutionTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

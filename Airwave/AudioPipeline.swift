@@ -14,43 +14,8 @@ nonisolated protocol StereoAudioProcessing: AnyObject {
 
 extension StereoAudioProcessing { nonisolated func cleanupAfterIOStopped() {} }
 
-nonisolated protocol AudioPipelineControlling: AnyObject {
-    func start(on routing: ResolvedOutputRouting, purpose: AudioPipelinePurpose,
-               verificationHandler: @escaping AudioCaptureVerificationHandler) throws
-    func stop() throws
-    func stop(holdingPassthroughFade hold: Bool, onTeardownComplete: ((Error?) -> Void)?) throws
-    var isDeferredTeardownPending: Bool { get }
-    @discardableResult func reclaimPendingTeardown() -> Bool
-}
-
-nonisolated extension AudioPipelineControlling {
-    var isDeferredTeardownPending: Bool { false }
-    @discardableResult func reclaimPendingTeardown() -> Bool { false }
-
-    func stop(holdingPassthroughFade hold: Bool, onTeardownComplete: ((Error?) -> Void)?) throws {
-        try stop()
-        onTeardownComplete?(nil)
-    }
-
-    func start(on output: OutputDeviceDescriptor, purpose: AudioPipelinePurpose = .processing,
-               verificationHandler: @escaping AudioCaptureVerificationHandler = { _ in }) throws {
-        switch OutputRoutingResolver.resolve(output: output) {
-        case .resolved(let routing):
-            try start(on: routing, purpose: purpose, verificationHandler: verificationHandler)
-        case .unsupported(let reason):
-            throw AudioRuntimeError.unsupportedOutput(reason)
-        }
-    }
-
-    func start(on output: OutputDeviceDescriptor, muteBehavior: AudioTapMuteBehavior,
-               verificationHandler: @escaping AudioCaptureVerificationHandler) throws {
-        let purpose: AudioPipelinePurpose = muteBehavior == .unmuted ? .verification(includeOwnProcess: true) : .processing
-        try start(on: output, purpose: purpose, verificationHandler: verificationHandler)
-    }
-}
-
 /// Owns one strict tap -> private aggregate -> I/O lifecycle.
-nonisolated final class AudioPipeline: AudioPipelineControlling {
+nonisolated final class AudioPipeline {
     private let platform: AudioPlatformClient
     private let processor: StereoAudioProcessing
 
@@ -64,16 +29,8 @@ nonisolated final class AudioPipeline: AudioPipelineControlling {
         self.processor = processor
     }
 
-    convenience init(processor: StereoAudioProcessing) {
-        self.init(platform: CoreAudioPlatformClient(), processor: processor)
-    }
-
     deinit {
         try? stop()
-    }
-
-    func start() throws {
-        try start(on: platform.defaultOutputDevice())
     }
 
     func start(

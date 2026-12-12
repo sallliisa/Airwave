@@ -61,8 +61,6 @@ nonisolated struct OutputDeviceDescriptor: Equatable, Sendable {
         self.isAggregate = isAggregate
     }
 
-    var isSupportedProfileOutput: Bool { unsupportedProfileReason == nil }
-
     var unsupportedProfileReason: String? {
         if uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "The output has no stable device identity."
@@ -217,14 +215,6 @@ nonisolated struct GlobalStereoTapRequest: Equatable, Sendable {
         self.channelCount = routing.nativeWidth
         self.isPrivate = true
         self.muteBehavior = muteBehavior
-    }
-
-    init(
-        excludedProcess: AudioProcessHandle,
-        routing: ResolvedOutputRouting,
-        muteBehavior: AudioTapMuteBehavior = .mutedWhenTapped
-    ) {
-        self.init(excludedProcesses: [excludedProcess], routing: routing, muteBehavior: muteBehavior)
     }
 }
 
@@ -381,8 +371,6 @@ nonisolated enum AudioCaptureVerificationEvent: Equatable, Sendable {
     case signalDetected
     case permissionDenied
     case renderFailed(OSStatus)
-
-    static let tapReady = Self.signalDetected
 }
 
 typealias AudioCaptureVerificationHandler = @Sendable (AudioCaptureVerificationEvent) -> Void

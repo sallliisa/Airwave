@@ -107,7 +107,7 @@ final class AppLifecycleTests: XCTestCase {
         let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
         delegate.openSetup()
         let first = try XCTUnwrap(NSApp.windows.first(where: {
-            $0.identifier == HostWindowLifecycle.settingsID && $0.isVisible
+            $0.identifier == HostAppDelegate.settingsID && $0.isVisible
                 && !existing.contains(ObjectIdentifier($0))
         }))
         XCTAssertEqual(first.frame.width, HostWindow.contentSize.width)
@@ -156,11 +156,6 @@ final class AppLifecycleTests: XCTestCase {
             XCTAssertTrue(HostTermination.isSystemQuit(systemQuit))
             XCTAssertEqual(HostTermination.reply(for: .sessionEnding), .terminateNow)
         }
-    }
-
-    func testDockFollowsWindowVisibility() {
-        XCTAssertEqual(HostWindowLifecycle.activationPolicy(windowIsOpen: false), .accessory)
-        XCTAssertEqual(HostWindowLifecycle.activationPolicy(windowIsOpen: true), .regular)
     }
 
     private func event(_ id: AEEventID) -> NSAppleEventDescriptor {

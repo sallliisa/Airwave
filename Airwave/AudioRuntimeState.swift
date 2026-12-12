@@ -141,10 +141,6 @@ final class AudioRuntimeState: ObservableObject {
         healthIssues = RuntimeHealthIssue.Category.allCases.compactMap { issuesByCategory[$0] }
     }
 
-    func clearHealthIssues() {
-        healthIssues = []
-    }
-
     func publish(
         _ status: Status,
         output: OutputDeviceDescriptor? = nil,

@@ -53,7 +53,6 @@ nonisolated struct HRIRChannelMap {
     private let mapping: [VirtualSpeaker: Ears]
 
     func getIndices(for speaker: VirtualSpeaker) -> (leftEar: Int, rightEar: Int)? { mapping[speaker] }
-    func hasMappingFor(_ speaker: VirtualSpeaker) -> Bool { mapping[speaker] != nil }
 
     // Seven-channel HeSuVi mirrors left-side responses. Fourteen-channel files store both ears.
     static func hesuvi7Channel(speakers: [VirtualSpeaker]) -> Self {

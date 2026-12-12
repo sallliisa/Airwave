@@ -47,7 +47,7 @@ struct AirwaveMenuView: View {
             Divider().padding(.horizontal, AirwaveLayout.menuDividerInset)
 
             VStack(spacing: 2) {
-                if onboarding.shouldShowSetupMenuItem {
+                if onboarding.needsSetupAttention {
                     menuAction(
                         title: onboarding.isComplete ? "Troubleshoot Airwave…" : "Complete Set Up…",
                         showWarning: true

@@ -12,7 +12,6 @@ final class PresetDirectoryWatcher {
     }
 
     private let stream: FSEventStreamRef
-    private let callback: Callback
     private let reload: () -> Void
     private var pending: DispatchWorkItem?
 
@@ -46,7 +45,6 @@ final class PresetDirectoryWatcher {
             return nil
         }
         self.stream = stream
-        self.callback = callback
         self.reload = reload
         callback.watcher = self
     }
@@ -64,8 +62,4 @@ final class PresetDirectoryWatcher {
         pending = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: task)
     }
-
-#if DEBUG
-    var eventForTesting: () -> Void { callback.schedule }
-#endif
 }

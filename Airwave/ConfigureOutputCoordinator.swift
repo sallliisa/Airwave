@@ -10,24 +10,15 @@ final class ConfigureOutputCoordinator: ObservableObject {
     @Published private(set) var rightChannel: Int
 
     private let profiles: DeviceProfileManager
-    private let saveOperation: (StereoOutputChannels, String) -> Bool
     @Published private var output: OutputDeviceDescriptor?
     private var cancellables: Set<AnyCancellable> = []
     private var isFinished = false
     @Published private var saveFailureMessage: String?
 
-    init(
-        deviceUID: String,
-        deviceName: String,
-        profiles: DeviceProfileManager,
-        saveOperation: ((StereoOutputChannels, String) -> Bool)? = nil
-    ) {
+    init(deviceUID: String, deviceName: String, profiles: DeviceProfileManager) {
         self.deviceUID = deviceUID
         self.deviceName = deviceName
         self.profiles = profiles
-        self.saveOperation = saveOperation ?? { [weak profiles] channels, uid in
-            profiles?.setOutputChannels(channels, for: uid) ?? false
-        }
         let initialOutput = profiles.availableOutputs.first { $0.uid == deviceUID }
         output = initialOutput
         let initialChannels = Self.initialChannels(
@@ -104,7 +95,7 @@ final class ConfigureOutputCoordinator: ObservableObject {
     func save() -> Bool {
         guard canSave else { return false }
         let pair = draftPair
-        let didChange = saveOperation(pair, deviceUID)
+        let didChange = profiles.setOutputChannels(pair, for: deviceUID)
         guard didChange || profiles.profile(for: deviceUID)?.outputChannels == pair else {
             saveFailureMessage = "Airwave could not save this output assignment. Try again."
             return false

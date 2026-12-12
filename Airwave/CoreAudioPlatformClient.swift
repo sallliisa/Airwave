@@ -94,51 +94,6 @@ nonisolated struct CoreAudioIOVerificationState: Equatable, Sendable {
     }
 }
 
-nonisolated struct CoreAudioIOCleanupDisposition: Equatable {
-    let shouldRemoveContext: Bool
-    let error: AudioRuntimeError?
-}
-
-nonisolated enum CoreAudioIOCleanup {
-    static func disposition(uninitializeStatus: OSStatus, disposeStatus: OSStatus) -> CoreAudioIOCleanupDisposition {
-        let disposeCompleted = disposeStatus == noErr || CoreAudioStatus.isAlreadyGone(disposeStatus)
-        guard disposeCompleted else {
-            return CoreAudioIOCleanupDisposition(
-                shouldRemoveContext: false,
-                error: .cleanupFailed(CoreAudioStatus.creationError(disposeStatus, operation: "Dispose HAL unit"))
-            )
-        }
-        let uninitializeCompleted = uninitializeStatus == noErr
-            || uninitializeStatus == kAudioUnitErr_Uninitialized
-            || CoreAudioStatus.isAlreadyGone(uninitializeStatus)
-        return CoreAudioIOCleanupDisposition(
-            shouldRemoveContext: true,
-            error: uninitializeCompleted ? nil : .cleanupFailed(
-                CoreAudioStatus.creationError(uninitializeStatus, operation: "Uninitialize HAL unit")
-            )
-        )
-    }
-}
-
-nonisolated enum AUHALChannelMapInstallationError: Error, Equatable {
-    case input(OSStatus)
-    case output(OSStatus)
-}
-
-/// Installs the maps on the private AUHAL instance. The setter seam keeps
-/// ordering and failure behavior unit-testable; production passes a closure
-/// that synchronously calls AudioUnitSetProperty with each map's storage.
-nonisolated enum AUHALChannelMapInstaller {
-    typealias Setter = (AudioUnitScope, AudioUnitElement, [Int32]) -> OSStatus
-
-    static func install(_ maps: AUHALChannelMaps, setProperty: Setter) throws {
-        let inputStatus = setProperty(kAudioUnitScope_Output, 1, maps.input)
-        guard inputStatus == noErr else { throw AUHALChannelMapInstallationError.input(inputStatus) }
-        let outputStatus = setProperty(kAudioUnitScope_Input, 0, maps.output)
-        guard outputStatus == noErr else { throw AUHALChannelMapInstallationError.output(outputStatus) }
-    }
-}
-
 nonisolated struct StereoCallbackOutput {
     let left: UnsafeMutablePointer<Float>
     let right: UnsafeMutablePointer<Float>
@@ -193,231 +148,91 @@ nonisolated enum StereoCallbackBridge {
     }
 }
 
-nonisolated enum DefaultOutputObservationDecision: Equatable {
-    case output(OutputDeviceDescriptor)
-    case missing
-    case retainLastValid
-
-    static func make(from result: Result<OutputDeviceDescriptor, Error>) -> Self {
-        switch result {
-        case .success(let output): .output(output)
-        case .failure(AudioRuntimeError.noOutputDevice): .missing
-        case .failure: .retainLastValid
-        }
-    }
-}
-
-nonisolated struct CurrentDeviceListenerRecord: Equatable, Sendable {
-    let deviceID: AudioObjectID
-    let selector: AudioObjectPropertySelector
-    let scope: AudioObjectPropertyScope
-    let element: AudioObjectPropertyElement
-    let isRequired: Bool
-}
-
-/// Watched properties that can change the output descriptor or route. Stream
-/// inventory and preferred stereo are optional metadata, so a temporarily
-/// unavailable selector does not invalidate the last readable device shape.
-nonisolated enum CurrentDeviceFormatObservation {
-    static func records(for deviceID: AudioObjectID) -> [CurrentDeviceListenerRecord] {
-        func record(_ selector: AudioObjectPropertySelector, required: Bool = false,
-                    scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeOutput) -> CurrentDeviceListenerRecord {
-            .init(deviceID: deviceID, selector: selector, scope: scope,
-                  element: kAudioObjectPropertyElementMain, isRequired: required)
-        }
-        return [
-            record(kAudioDevicePropertyNominalSampleRate, required: true, scope: kAudioObjectPropertyScopeGlobal),
-            record(kAudioDevicePropertyStreamConfiguration, required: true),
-            record(kAudioDevicePropertyPreferredChannelLayout),
-            record(kAudioDevicePropertyStreams),
-            record(kAudioDevicePropertyPreferredChannelsForStereo)
-        ]
-    }
-
-    static func address(for record: CurrentDeviceListenerRecord) -> AudioObjectPropertyAddress {
-        AudioObjectPropertyAddress(
-            mSelector: record.selector,
-            mScope: record.scope,
-            mElement: record.element
-        )
-    }
-}
-
-nonisolated protocol CurrentDeviceRetryScheduling: AnyObject {
-    func schedule(after delay: TimeInterval, _ action: @escaping () -> Void) -> AudioRuntimeCancellation
-}
-
-nonisolated final class DispatchCurrentDeviceRetryScheduler: CurrentDeviceRetryScheduling {
-    func schedule(after delay: TimeInterval, _ action: @escaping () -> Void) -> AudioRuntimeCancellation {
-        let item = DispatchWorkItem(block: action)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-        return item
-    }
-}
-
-nonisolated enum CurrentDeviceDescriptorRetry {
-    static let delays: [TimeInterval] = [0.1, 0.25, 1.0]
-}
-
 nonisolated final class CurrentDeviceListenerSet {
-    typealias AddListener = (AudioObjectID, AudioObjectPropertyAddress) -> OSStatus
-    typealias RemoveListener = (AudioObjectID, AudioObjectPropertyAddress) -> OSStatus
-    typealias ReadDescriptor = (AudioObjectID) -> Result<OutputDeviceDescriptor, Error>
+    typealias Listener = (AudioObjectID, AudioObjectPropertyAddress) -> OSStatus
+    typealias Schedule = (TimeInterval, DispatchWorkItem) -> Void
 
-    private let add: AddListener
-    private let remove: RemoveListener
-    private let read: ReadDescriptor?
-    private let retryScheduler: CurrentDeviceRetryScheduling?
-    private(set) var installed: [CurrentDeviceListenerRecord] = []
+    private let add: Listener
+    private let remove: Listener
+    private let read: (AudioObjectID) throws -> OutputDeviceDescriptor
+    private let schedule: Schedule
+    private var installed: [AudioObjectPropertyAddress] = []
+    private var lastDelivered: OutputDeviceDescriptor?
+    private var retry: DispatchWorkItem?
     private(set) var deviceID: AudioObjectID?
-    private(set) var generation: UInt64 = 0
-    private(set) var lastDelivered: OutputDeviceDescriptor?
-    private var retry: Retry?
 
-    private nonisolated final class Retry {
-        let device: AudioObjectID
-        let generation: UInt64
-        let onOutput: (OutputDeviceDescriptor) -> Void
-        let onMissing: () -> Void
-        var token: AudioRuntimeCancellation?
-        var attempt = 0
-
-        init(device: AudioObjectID, generation: UInt64,
-             onOutput: @escaping (OutputDeviceDescriptor) -> Void, onMissing: @escaping () -> Void) {
-            self.device = device
-            self.generation = generation
-            self.onOutput = onOutput
-            self.onMissing = onMissing
-        }
-    }
-
-    init(
-        add: @escaping AddListener,
-        remove: @escaping RemoveListener,
-        read: ReadDescriptor? = nil,
-        scheduler: CurrentDeviceRetryScheduling? = nil
-    ) {
+    init(add: @escaping Listener, remove: @escaping Listener,
+         read: @escaping (AudioObjectID) throws -> OutputDeviceDescriptor,
+         schedule: @escaping Schedule = { DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1) }) {
         self.add = add
         self.remove = remove
         self.read = read
-        self.retryScheduler = scheduler
+        self.schedule = schedule
     }
 
-    var installedCount: Int { installed.count }
-
-    var hasPendingRetry: Bool { retry != nil }
-    var pendingRetryAttempt: Int { retry?.attempt ?? 0 }
-
-    /// Bind a new device: remove old registrations, then install the watched
-    /// properties. A required failure removes this attempt's successes and
-    /// throws. An optional layout failure keeps the required listeners.
-    func bind(deviceID: AudioObjectID, seed: OutputDeviceDescriptor? = nil) throws {
+    func bind(deviceID id: AudioObjectID, seed: OutputDeviceDescriptor? = nil) throws {
+        guard id != deviceID else { return }
         unbind()
-        for record in CurrentDeviceFormatObservation.records(for: deviceID) {
-            if add(deviceID, CurrentDeviceFormatObservation.address(for: record)) == noErr {
-                installed.append(record)
-            } else if record.isRequired {
+        deviceID = id
+        lastDelivered = seed
+        func watch(_ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeOutput,
+                   required: Bool = false) throws {
+            let address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+            if add(id, address) == noErr {
+                installed.append(address)
+            } else if required {
                 unbind()
                 throw AudioRuntimeError.deviceLost
             }
         }
-        self.deviceID = deviceID
-        generation &+= 1
-        lastDelivered = seed
-    }
-
-    @discardableResult
-    func rebindIfNeeded(deviceID: AudioObjectID, seed: OutputDeviceDescriptor) -> Bool {
-        guard deviceID != self.deviceID else {
-            coalescePendingRetry(for: deviceID, eventGeneration: generation)
-            return true
-        }
-        do {
-            try bind(deviceID: deviceID, seed: seed)
-            return true
-        } catch {
-            return false
-        }
+        try watch(kAudioDevicePropertyNominalSampleRate, scope: kAudioObjectPropertyScopeGlobal, required: true)
+        try watch(kAudioDevicePropertyStreamConfiguration, required: true)
+        try watch(kAudioDevicePropertyPreferredChannelLayout)
+        try watch(kAudioDevicePropertyStreams)
+        try watch(kAudioDevicePropertyPreferredChannelsForStereo)
     }
 
     func unbind() {
-        cancelPendingRetry()
-        for record in installed {
-            _ = remove(record.deviceID, CurrentDeviceFormatObservation.address(for: record))
+        retry?.cancel()
+        retry = nil
+        if let id = deviceID {
+            for address in installed { _ = remove(id, address) }
         }
-        installed = []
+        installed.removeAll()
         deviceID = nil
-        generation &+= 1
         lastDelivered = nil
     }
 
-    /// Decide whether a current-device event reaches the descriptor handler.
-    /// Stale generations, empty sets, and unchanged values are ignored. A
-    /// first read after bind (no seed) is delivered.
-    func shouldDeliver(_ fresh: OutputDeviceDescriptor, eventGeneration: UInt64) -> Bool {
-        guard eventGeneration == generation, !installed.isEmpty else { return false }
-        guard let last = lastDelivered else {
-            lastDelivered = fresh
-            return true
-        }
-        let retained = fresh.retainingMissingRoutingMetadata(from: last)
-        guard retained.hasProcessingFormatChange(from: last) else { return false }
-        lastDelivered = retained
-        return true
+    func refresh(deliver: @escaping (OutputDeviceDescriptor?) -> Void) {
+        refresh(attempt: 0, deliver: deliver)
     }
 
-    @discardableResult
-    func noteTransientReadFailure(
-        for device: AudioObjectID,
-        eventGeneration: UInt64,
-        onOutput: @escaping (OutputDeviceDescriptor) -> Void,
-        onMissing: @escaping () -> Void
-    ) -> Bool {
-        guard eventGeneration == generation, device == deviceID, !installed.isEmpty else { return false }
-        guard retry == nil else { return true }
-        guard let retryScheduler, read != nil else {
-            onMissing()
-            return true
-        }
-        let request = Retry(device: device, generation: eventGeneration, onOutput: onOutput, onMissing: onMissing)
-        retry = request
-        schedule(request, on: retryScheduler)
-        return true
-    }
-
-    private func schedule(_ request: Retry, on scheduler: CurrentDeviceRetryScheduling) {
-        let delay = CurrentDeviceDescriptorRetry.delays[request.attempt]
-        request.token = scheduler.schedule(after: delay) { [weak self, weak request] in
-            guard let self, let request, self.retry === request, let read = self.read, let scheduler = self.retryScheduler,
-                  self.generation == request.generation, self.deviceID == request.device else { return }
-            request.token?.cancel()
-            request.token = nil
-            switch read(request.device) {
-            case .success(let output):
+    private func refresh(attempt: Int, deliver: @escaping (OutputDeviceDescriptor?) -> Void) {
+        guard let id = deviceID else { return }
+        do {
+            let fresh = try read(id)
+            retry?.cancel()
+            retry = nil
+            let output = lastDelivered.map { fresh.retainingMissingRoutingMetadata(from: $0) } ?? fresh
+            if let lastDelivered, !output.hasProcessingFormatChange(from: lastDelivered) { return }
+            lastDelivered = output
+            deliver(output)
+        } catch AudioRuntimeError.noOutputDevice {
+            retry?.cancel()
+            retry = nil
+            deliver(nil)
+        } catch {
+            guard retry == nil else { return }
+            let delays = [0.1, 0.25, 1.0]
+            guard attempt < delays.count else { return deliver(nil) }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.deviceID == id else { return }
                 self.retry = nil
-                if self.shouldDeliver(output, eventGeneration: request.generation) { request.onOutput(output) }
-            case .failure(AudioRuntimeError.noOutputDevice):
-                self.retry = nil
-                request.onMissing()
-            case .failure:
-                request.attempt += 1
-                if request.attempt < CurrentDeviceDescriptorRetry.delays.count {
-                    self.schedule(request, on: scheduler)
-                } else {
-                    self.retry = nil
-                    request.onMissing()
-                }
+                self.refresh(attempt: attempt + 1, deliver: deliver)
             }
+            retry = work
+            schedule(delays[attempt], work)
         }
-    }
-
-    func coalescePendingRetry(for device: AudioObjectID, eventGeneration: UInt64) {
-        if let retry, retry.device != device || retry.generation != eventGeneration { cancelPendingRetry() }
-    }
-
-    private func cancelPendingRetry() {
-        retry?.token?.cancel()
-        retry = nil
     }
 }
 
@@ -566,10 +381,6 @@ nonisolated final class CoreAudioPlatformClient: AudioPlatformClient, OutputDevi
         defaultOutputHandler = nil
     }
 
-    func handleCurrentDeviceDescriptor(_ fresh: OutputDeviceDescriptor, eventGeneration: UInt64) {
-        if currentDeviceListeners.shouldDeliver(fresh, eventGeneration: eventGeneration) { deliver(fresh) }
-    }
-
     private func deliver(_ output: OutputDeviceDescriptor) {
         lastObservedOutput = output
         defaultOutputHandler?(output)
@@ -588,51 +399,36 @@ nonisolated final class CoreAudioPlatformClient: AudioPlatformClient, OutputDevi
                 return AudioObjectRemovePropertyListenerBlock(id, &address, .main, block)
             },
             read: { [weak self] id in
-                guard let self else { return .failure(AudioRuntimeError.deviceLost) }
-                return Result { try self.descriptor(for: id) }
-            },
-            scheduler: DispatchCurrentDeviceRetryScheduler()
+                guard let self else { throw AudioRuntimeError.deviceLost }
+                return try self.descriptor(for: id)
+            }
         )
     }()
 
     private func currentDeviceChanged() {
-        let listeners = currentDeviceListeners
-        guard let id = listeners.deviceID else { return }
-        let generation = listeners.generation
-        listeners.coalescePendingRetry(for: id, eventGeneration: generation)
-        do {
-            handleCurrentDeviceDescriptor(try descriptor(for: id), eventGeneration: generation)
-        } catch AudioRuntimeError.noOutputDevice {
-            defaultOutputHandler?(nil)
-        } catch {
-            listeners.noteTransientReadFailure(
-                for: id, eventGeneration: generation, onOutput: { [weak self] in self?.deliver($0) },
-                onMissing: { [weak self] in self?.defaultOutputHandler?(nil) }
-            )
+        currentDeviceListeners.refresh { [weak self] output in
+            if let output { self?.deliver(output) }
+            else { self?.defaultOutputHandler?(nil) }
         }
     }
 
     private lazy var defaultOutputListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
         guard let self, self.defaultOutputHandler != nil else { return }
-        let result = Result { try self.defaultOutputDevice() }
-        switch DefaultOutputObservationDecision.make(from: result) {
-        case .output(let fresh):
-            let output = self.lastObservedOutput.map {
-                fresh.retainingMissingRoutingMetadata(from: $0)
-            } ?? fresh
-            let id = AudioObjectID(output.id.value)
-            if !self.currentDeviceListeners.rebindIfNeeded(deviceID: id, seed: output) {
-                Logger.log("[CoreAudio] Current-device listener rebind failed for \(output.uid); delivered without format observation.")
+        do {
+            let fresh = try self.defaultOutputDevice()
+            let output = self.lastObservedOutput.map { fresh.retainingMissingRoutingMetadata(from: $0) } ?? fresh
+            do {
+                try self.currentDeviceListeners.bind(deviceID: AudioObjectID(output.id.value), seed: output)
+            } catch {
+                Logger.log("[CoreAudio] Current-device listener rebind failed for \(output.uid)")
             }
             self.deliver(output)
-        case .missing:
+        } catch AudioRuntimeError.noOutputDevice {
             self.currentDeviceListeners.unbind()
             self.lastObservedOutput = nil
             self.defaultOutputHandler?(nil)
-        case .retainLastValid:
-            // A property notification can race the device graph becoming readable.
-            // Preserve the last valid output; a later notification will retry.
-            Logger.log("[CoreAudio] Default output changed before its descriptor was readable: \(result)")
+        } catch {
+            Logger.log("[CoreAudio] Default output changed before its descriptor was readable: \(error)")
         }
     }
 
@@ -846,25 +642,14 @@ nonisolated final class CoreAudioPlatformClient: AudioPlatformClient, OutputDevi
             var format = Self.canonicalNonInterleavedFloat32Format(sampleRate: rate, channelCount: 2)
             try setUnit(unit, property: kAudioUnitProperty_StreamFormat, scope: kAudioUnitScope_Input, element: 0, value: &format)
 
-            do {
-                try AUHALChannelMapInstaller.install(inputChannelMap) { scope, element, channels in
-                    channels.withUnsafeBufferPointer { buffer in
-                        guard let baseAddress = buffer.baseAddress else { return kAudio_ParamError }
-                        return AudioUnitSetProperty(
-                            unit,
-                            kAudioOutputUnitProperty_ChannelMap,
-                            scope,
-                            element,
-                            UnsafeRawPointer(baseAddress),
-                            UInt32(buffer.count * MemoryLayout<Int32>.size)
-                        )
-                    }
+            func installMap(_ channels: [Int32], scope: AudioUnitScope, bus: AudioUnitElement, operation: String) throws {
+                let status = channels.withUnsafeBytes { bytes in
+                    AudioUnitSetProperty(unit, kAudioOutputUnitProperty_ChannelMap, scope, bus, bytes.baseAddress!, UInt32(bytes.count))
                 }
-            } catch AUHALChannelMapInstallationError.input(let mapStatus) {
-                throw CoreAudioErrorMapping.ioCreation(mapStatus, operation: "Set AUHAL input channel map")
-            } catch AUHALChannelMapInstallationError.output(let mapStatus) {
-                throw CoreAudioErrorMapping.ioCreation(mapStatus, operation: "Set AUHAL output channel map")
+                guard status == noErr else { throw CoreAudioErrorMapping.ioCreation(status, operation: operation) }
             }
+            try installMap(inputChannelMap.input, scope: kAudioUnitScope_Output, bus: 1, operation: "Set AUHAL input channel map")
+            try installMap(inputChannelMap.output, scope: kAudioUnitScope_Input, bus: 0, operation: "Set AUHAL output channel map")
             AirwaveLog.audio.info(
                 "IO formats: selected input bus (\(captureWidth) ch) / stereo output bus @ \(rate) Hz"
             )
@@ -916,14 +701,14 @@ nonisolated final class CoreAudioPlatformClient: AudioPlatformClient, OutputDevi
         guard let context = ioContexts[io.value] else { return }
         let uninitializeStatus = AudioUnitUninitialize(context.unit)
         let disposeStatus = AudioComponentInstanceDispose(context.unit)
-        let disposition = CoreAudioIOCleanup.disposition(
-            uninitializeStatus: uninitializeStatus,
-            disposeStatus: disposeStatus
-        )
-        if disposition.shouldRemoveContext {
-            ioContexts.removeValue(forKey: io.value)
+        guard disposeStatus == noErr || CoreAudioStatus.isAlreadyGone(disposeStatus) else {
+            throw AudioRuntimeError.cleanupFailed(CoreAudioStatus.creationError(disposeStatus, operation: "Dispose HAL unit"))
         }
-        if let error = disposition.error { throw error }
+        ioContexts.removeValue(forKey: io.value)
+        if uninitializeStatus != noErr, uninitializeStatus != kAudioUnitErr_Uninitialized,
+           !CoreAudioStatus.isAlreadyGone(uninitializeStatus) {
+            throw AudioRuntimeError.cleanupFailed(CoreAudioStatus.creationError(uninitializeStatus, operation: "Uninitialize HAL unit"))
+        }
     }
 
     func openAudioCapturePermissionSettings() {
@@ -1095,17 +880,8 @@ nonisolated final class CoreAudioPlatformClient: AudioPlatformClient, OutputDevi
         }
     }
 
-    /// Pure native-layout boundary. Tag and bitmap expand through public
-    /// AudioFormat conversion; description buffers need checked size
-    /// arithmetic and a count check before any read. Small injectable seam
-    /// for regression tests: no hardware needed.
     nonisolated enum NativeChannelLayoutReader {
         static let maximumDescriptions = 64
-
-        /// Stub override for host-side diagnosis and regression tests.
-        /// Production path leaves this nil and calls AudioFormat. Tests set
-        /// it to replay recorded AudioFormat results without hardware.
-        nonisolated(unsafe) static var convertedLayoutStub: ((_ tag: AudioChannelLayoutTag, _ bitmap: UInt32?) -> [UInt32]?)?
 
         static func labelsFromDescriptions(
             count: Int,
@@ -1119,14 +895,10 @@ nonisolated final class CoreAudioPlatformClient: AudioPlatformClient, OutputDevi
 
         static func labelsFromBitmap(_ bitmap: AudioChannelBitmap) -> [UInt32]? {
             guard bitmap.rawValue != 0 else { return nil }
-            if let stub = convertedLayoutStub {
-                return stub(kAudioChannelLayoutTag_UseChannelBitmap, bitmap.rawValue)
-            }
             return convertedLabels(kAudioFormatProperty_ChannelLayoutForBitmap, bitmap.rawValue)
         }
 
         static func labelsFromTag(_ tag: AudioChannelLayoutTag) -> [UInt32]? {
-            if let stub = convertedLayoutStub { return stub(tag, nil) }
             return convertedLabels(kAudioFormatProperty_ChannelLayoutForTag, tag)
         }
 

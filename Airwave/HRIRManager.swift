@@ -196,7 +196,6 @@ nonisolated final class SpatialRendererCrossfader {
     }
 
     #if DEBUG
-    var retiredStateCountForTesting: Int { retirementLock.withLock { $0.count } }
     var isFadingForTesting: Bool { isFading }
     var activeStateForTesting: RendererState? { activeState }
     typealias DestructionRecorder = ParametricEqualizerProcessor.DestructionRecorder
@@ -210,7 +209,6 @@ nonisolated final class SpatialRendererCrossfader {
         destructionAudioKey = audioKey
         destructionRecorder = recorder
     }
-    var forceRetireFailureForTesting = false
     #endif
 
     /// Releases states retired by the render thread. Call from the control thread.
@@ -439,9 +437,6 @@ nonisolated final class SpatialRendererCrossfader {
 
     @discardableResult
     private func retire(_ state: RendererState) -> Bool {
-        #if DEBUG
-        if forceRetireFailureForTesting { return false }
-        #endif
         if pendingRetirement.isEmpty,
            retirementLock.withLockIfAvailable({ slots in slots.insert(state) }) == true {
             return true
@@ -469,9 +464,6 @@ class HRIRManager: ObservableObject {
     @Published var presets: [HRIRPreset] = []
     @Published var activePreset: HRIRPreset?
     @Published var errorMessage: String?
-    @Published private(set) var initialLibrarySyncReady = false
-    private(set) var currentInputLayout: InputLayout?
-    private(set) var currentHRIRMap: HRIRChannelMap?
     var isConvolutionActive: Bool { activePreset != nil && rendererState != nil }
 
     nonisolated class RendererState {
@@ -518,19 +510,17 @@ class HRIRManager: ObservableObject {
     nonisolated static let processingBlockSize = HRIRRenderPlan.blockSize  // Balance between latency (~10.7ms @ 48kHz) and CPU efficiency
 
     private let presetsDirectory: URL
-    private let fileManager: FileManager
+    private let fileManager = FileManager.default
     private var contentRevisions: [String: HRIRContentIdentity] = [:]
-    private(set) var watcher: PresetDirectoryWatcher?
+    private var watcher: PresetDirectoryWatcher?
 
     // MARK: - Initialization
 
     init(
         presetsDirectory: URL? = nil,
-        fileManager: FileManager = .default,
         startWatcher: Bool = true,
         bundledPresetCatalog: BundledPresetCatalog? = nil
     ) {
-        self.fileManager = fileManager
         let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         self.presetsDirectory = presetsDirectory ?? appSupport.appendingPathComponent("Airwave/presets", isDirectory: true)
 
@@ -615,13 +605,9 @@ class HRIRManager: ObservableObject {
         var files: [StagedFile] = []
         var failures: [PresetLibraryFailure]
 
-        mutating func stage(using fileManager: FileManager, cancellation: ActivationCancellationToken? = nil,
-                            workerGate: (@Sendable () -> Bool)? = nil) {
+        mutating func stage(using fileManager: FileManager, cancellation: ActivationCancellationToken? = nil) {
             defer { sources.forEach { $0.close() } }
             for input in sources {
-                while workerGate?() == true && cancellation?.isCancelled != true {
-                    Thread.sleep(forTimeInterval: 0.005)
-                }
                 guard cancellation?.isCancelled != true else { break }
                 let temporary = input.destination.deletingLastPathComponent().appendingPathComponent(".\(UUID()).wav")
                 do {
@@ -697,26 +683,18 @@ class HRIRManager: ObservableObject {
 
     func importPresetsAsync(_ urls: [URL], collisionPolicy: PresetCollisionPolicy) async -> PresetImportResult<HRIRPreset> {
         importGeneration += 1
-        return await importBatch(urls, collisionPolicy: collisionPolicy, generation: importGeneration)
-    }
-
-    private func importBatch(
-        _ urls: [URL], collisionPolicy: PresetCollisionPolicy, generation: Int,
-        workerGate: (@Sendable () -> Bool)? = nil, onWorkerEntry: (@Sendable () -> Void)? = nil
-    ) async -> PresetImportResult<HRIRPreset> {
+        let generation = importGeneration
         let empty = PresetImportResult<HRIRPreset>(imported: [], skipped: [], failures: [])
-        guard generation == importGeneration, !Task.isCancelled else { return empty }
+        guard !Task.isCancelled else { return empty }
         let batch = validatedBatch(urls)
         let token = ActivationCancellationToken()
         let staged = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                let item = DispatchWorkItem { [fileManager] in
+                importWorkQueue.async {
                     var work = batch
-                    onWorkerEntry?()
-                    work.stage(using: fileManager, cancellation: token, workerGate: workerGate)
+                    work.stage(using: .default, cancellation: token)
                     continuation.resume(returning: work)
                 }
-                importWorkQueue.async(execute: item)
             }
         } onCancel: {
             token.cancel()
@@ -727,33 +705,6 @@ class HRIRManager: ObservableObject {
             return empty
         }
         return commit(staged, collisionPolicy: collisionPolicy)
-    }
-
-#if DEBUG
-    var presetsDirectoryForTesting: URL { presetsDirectory }
-
-    func takeImportTicketForTesting() async -> Int {
-        importGeneration += 1
-        return importGeneration
-    }
-
-    func importPresetsStagedForTesting(
-        _ urls: [URL], collisionPolicy: PresetCollisionPolicy, ticketTaker: @escaping () async -> Int
-    ) async -> PresetImportResult<HRIRPreset> {
-        await importBatch(urls, collisionPolicy: collisionPolicy, generation: ticketTaker())
-    }
-
-    func importPresetsStagedForTesting(
-        _ urls: [URL], collisionPolicy: PresetCollisionPolicy, generation: Int,
-        workerGate: (@Sendable () -> Bool)?, onWorkerEntry: (@Sendable () -> Void)? = nil
-    ) async -> PresetImportResult<HRIRPreset> {
-        await importBatch(urls, collisionPolicy: collisionPolicy, generation: generation,
-                          workerGate: workerGate, onWorkerEntry: onWorkerEntry)
-    }
-#endif
-
-    func removePreset(_ preset: HRIRPreset) {
-        _ = deletePreset(preset)
     }
 
     @discardableResult
@@ -800,8 +751,6 @@ class HRIRManager: ObservableObject {
             self.rendererState = RendererState(renderers: plan.renderers, inputChannelCount: inputLayout.channels.count,
                                                fallbackSpeakers: inputLayout.channels, blockSize: blockSize)
             self.activePreset = preset
-            self.currentInputLayout = inputLayout
-            self.currentHRIRMap = plan.channelMap
             self.errorMessage = nil
         }, onFailure: { [weak self] message in
             self?.errorMessage = message
@@ -814,8 +763,6 @@ class HRIRManager: ObservableObject {
         activation.deactivate()
         rendererState = nil
         activePreset = nil
-        currentInputLayout = nil
-        currentHRIRMap = nil
         errorMessage = nil
     }
 
@@ -856,18 +803,6 @@ class HRIRManager: ObservableObject {
     }
 
 
-    /// Reset the internal state of all convolution engines
-    /// Useful when changing presets or seeking to clear old audio buffers
-    func resetConvolutionState() {
-        guard let state = rendererState else { return }
-        state.processor.reset()
-    }
-
-    func contentRevision(filename: String) -> HRIRContentIdentity? {
-        dispatchPrecondition(condition: .onQueue(.main))
-        return contentRevisions[filename]
-    }
-
     func needsReload(_ preset: HRIRPreset) -> Bool {
         guard let active = activation.currentKey, active.presetID == preset.id,
               let live = active.contentRevision,
@@ -875,25 +810,10 @@ class HRIRManager: ObservableObject {
         return stored != live
     }
 
-#if DEBUG
-    func stopWatcherForTesting() { watcher = nil }
-#endif
-
-    func waitForLibrarySync() async {
-        // Drain pending import work, then publish the directory scan on main.
-        await withCheckedContinuation { continuation in
-            importWorkQueue.async {
-                continuation.resume()
-            }
-        }
-        loadAndSyncPresets()
-    }
-
     private var metadataURL: URL { presetsDirectory.appendingPathComponent("presets.json") }
 
     private func loadAndSyncPresets() {
         dispatchPrecondition(condition: .onQueue(.main))
-        defer { initialLibrarySyncReady = true }
         guard let files = try? fileManager.contentsOfDirectory(
             at: presetsDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         ) else { return }

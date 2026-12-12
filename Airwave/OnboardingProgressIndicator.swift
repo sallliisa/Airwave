@@ -28,7 +28,7 @@ struct OnboardingProgressIndicator: View {
         case .liveHealth: return model.runtime.isSetupHealthy ? ("Complete", .white) : ("Needs setup", .secondary)
         case .systemAudio:
             if model.captureFailureGuidance != nil { return ("Action needed", .orange) }
-            switch model.permissionPresentation {
+            switch model.runtime.captureAccess {
             case .verified: return ("Complete", .white)
             case .permissionRequired, .failed: return ("Action needed", .orange)
             case .checking, .unverified: return ("Not checked", .primary)

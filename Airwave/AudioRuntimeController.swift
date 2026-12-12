@@ -16,8 +16,6 @@ nonisolated struct AudioRuntimeEffectReadiness: Equatable, Sendable {
     var hasSelectedEffect: Bool { spatialReady || equalizerDefinition != nil }
 }
 
-nonisolated enum AudioRuntimeInvalidation { case spatial, equalizerTarget, output }
-
 @MainActor
 protocol OutputEffectProfilePreparing: AnyObject {
     func savedOutputChannels(for output: OutputDeviceDescriptor) -> StereoOutputChannels?
@@ -47,7 +45,7 @@ final class DispatchRuntimeScheduler: AudioRuntimeScheduling {
 
 @MainActor
 final class AudioRuntimeController {
-    typealias PipelineFactory = () -> AudioPipelineControlling
+    typealias PipelineFactory = () -> AudioPipeline
     static let captureVerificationTimeout: TimeInterval = 2.5
     static let outputLossGracePeriod: TimeInterval = 1
 
@@ -68,11 +66,11 @@ final class AudioRuntimeController {
     private let platform: AudioPlatformClient
     private let pipelineFactory: PipelineFactory
     private let scheduler: AudioRuntimeScheduling
-    private let effectGraph: AudioEffectGraphControlling?
+    private let effectGraph: AudioEffectGraph?
     private let stimulusPlayer: AudioProbeStimulusPlaying
     private let retryDelays: [TimeInterval] = [1, 2, 4, 8, 15]
 
-    private var pipeline: AudioPipelineControlling?
+    private var pipeline: AudioPipeline?
     private var retryToken: AudioRuntimeCancellation?
     private var stabilityToken: AudioRuntimeCancellation?
     private var stimulusToken: AudioRuntimeCancellation?
@@ -104,7 +102,7 @@ final class AudioRuntimeController {
         platform: AudioPlatformClient,
         pipelineFactory: @escaping PipelineFactory,
         scheduler: AudioRuntimeScheduling,
-        effectGraph: AudioEffectGraphControlling? = nil,
+        effectGraph: AudioEffectGraph? = nil,
         stimulusPlayer: AudioProbeStimulusPlaying? = nil
     ) {
         self.state = state
@@ -147,20 +145,15 @@ final class AudioRuntimeController {
         reconcile()
     }
 
-    func updateReadiness(_ effectReadiness: AudioRuntimeEffectReadiness, invalidation: AudioRuntimeInvalidation) {
-        guard self.effectReadiness != effectReadiness else { return }
-        self.effectReadiness = effectReadiness
-        if invalidation == .equalizerTarget, let effectGraph, pipeline != nil, captureVerified {
-            let result = effectGraph.updateEqualizer(definition: effectReadiness.equalizerDefinition)
-            handleLiveEffectUpdate(result)
-            return
-        }
-        restartAfterInvalidation()
-    }
-
     func updateCurrentEqualizer(_ definition: EqualizerDefinition?) {
-        updateReadiness(.init(spatialReady: effectReadiness.spatialReady, equalizerDefinition: definition,
-                              spatialError: effectReadiness.spatialError), invalidation: .equalizerTarget)
+        guard definition != effectReadiness.equalizerDefinition else { return }
+        effectReadiness = .init(spatialReady: effectReadiness.spatialReady, equalizerDefinition: definition,
+                                spatialError: effectReadiness.spatialError)
+        if let effectGraph, pipeline != nil, captureVerified {
+            handleLiveEffectUpdate(effectGraph.updateEqualizer(definition: definition))
+        } else {
+            restartAfterInvalidation()
+        }
     }
 
     var canUpdateSpatialLive: Bool {
@@ -211,11 +204,6 @@ final class AudioRuntimeController {
         guard stopForInvalidation(mode) else { return }
         captureProbeRequested = explicitCaptureTest || (!captureVerified && requiresRouting)
         reconcile()
-    }
-
-    func presetDidChange(isReady: Bool) {
-        updateReadiness(.init(spatialReady: isReady, equalizerDefinition: effectReadiness.equalizerDefinition),
-                        invalidation: .spatial)
     }
 
     func presetActivationFailed(_ message: String) {
@@ -468,17 +456,15 @@ final class AudioRuntimeController {
 
         let currentGeneration = generation
         let candidate = pipelineFactory()
-        let candidateIdentity = ObjectIdentifier(candidate)
         pipeline = candidate
         let captureAccess: AudioRuntimeState.CaptureAccess? = purpose == .processing
             ? nil : (explicitCaptureTest ? .checking : .unverified)
         state.publish(.starting, output: output, warning: warning, captureAccess: captureAccess)
         do {
-            try candidate.start(on: routing, purpose: purpose) { [weak self] event in
-                guard let self else { return }
-                let work: @MainActor @Sendable () -> Void = {
-                    self.handleCaptureVerification(event, purpose: purpose, generation: currentGeneration,
-                                                   pipelineIdentity: candidateIdentity, routing: routing)
+            try candidate.start(on: routing, purpose: purpose) { [weak self, weak candidate] event in
+                let work: @MainActor @Sendable () -> Void = { [weak self, weak candidate] in
+                    guard let self, let candidate, self.pipeline === candidate else { return }
+                    self.handleCaptureVerification(event, purpose: purpose, generation: currentGeneration, routing: routing)
                 }
                 if Thread.isMainThread { MainActor.assumeIsolated { work() } }
                 else { DispatchQueue.main.async(execute: work) }
@@ -550,13 +536,9 @@ final class AudioRuntimeController {
         _ event: AudioCaptureVerificationEvent,
         purpose: AudioPipelinePurpose,
         generation eventGeneration: Int,
-        pipelineIdentity eventPipelineIdentity: ObjectIdentifier,
         routing: ResolvedOutputRouting
     ) {
-        guard eventGeneration == generation,
-              desiredRouting == routing,
-              let currentPipeline = pipeline,
-              ObjectIdentifier(currentPipeline) == eventPipelineIdentity else { return }
+        guard eventGeneration == generation, desiredRouting == routing else { return }
         let output = routing.device
         switch event {
         case .signalDetected:
@@ -786,5 +768,3 @@ final class AudioRuntimeController {
         state.setHealthIssue(nil, for: .recovery)
     }
 }
-
-extension AudioRuntimeController: AudioRuntimeUserActions {}

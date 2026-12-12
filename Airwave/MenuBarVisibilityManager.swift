@@ -22,7 +22,7 @@ final class MenuBarVisibilityManager: ObservableObject {
     ) {
         self.defaults = defaults
         self.visibilityDidChange = visibilityDidChange ?? {
-            ApplicationLifecycleCoordinator.shared.updateActivationPolicy()
+            AppDelegate.windows.updateActivationPolicy()
         }
         isVisible = defaults.object(forKey: Self.defaultsKey) == nil ? false : defaults.bool(forKey: Self.defaultsKey)
     }

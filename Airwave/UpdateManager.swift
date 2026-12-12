@@ -10,43 +10,6 @@ nonisolated enum UpdateState: Equatable {
     case error(message: String)
 }
 
-nonisolated struct UpdateStateModel: Equatable {
-    // Sparkle's SUNoUpdateError; Sparkle's C enum case is not imported into Swift.
-    private static let sparkleNoUpdateErrorCode = 1001
-
-    private(set) var state: UpdateState = .idle
-
-    mutating func beganChecking() {
-        state = .checking
-    }
-
-    mutating func found(version: String) {
-        state = .available(version: version)
-    }
-
-    mutating func foundNoUpdate() {
-        state = .current
-    }
-
-    mutating func finished(error: (any Error)?) {
-        guard let error else { return }
-
-        let nsError = error as NSError
-        if nsError.domain == SUSparkleErrorDomain, nsError.code == Self.sparkleNoUpdateErrorCode {
-            // Sparkle reports a normal "no update" result to both callbacks:
-            // updaterDidNotFindUpdate and didFinishUpdateCycleFor. The latter
-            // carries SUNoUpdateError even though the check completed normally.
-            foundNoUpdate()
-        } else {
-            failed(message: error.localizedDescription)
-        }
-    }
-
-    mutating func failed(message: String) {
-        state = .error(message: message)
-    }
-}
-
 @MainActor
 final class UpdateManager: NSObject, ObservableObject {
     static let shared = UpdateManager()
@@ -55,9 +18,6 @@ final class UpdateManager: NSObject, ObservableObject {
 
     let installedVersion: String
 
-    private var model = UpdateStateModel() {
-        didSet { state = model.state }
-    }
     private lazy var updaterController = SPUStandardUpdaterController(
         startingUpdater: !AudioCapturePolicy.current.isTestHost,
         updaterDelegate: self,
@@ -86,7 +46,7 @@ final class UpdateManager: NSObject, ObservableObject {
     }
 
     func checkForUpdates() {
-        model.beganChecking()
+        state = .checking
         updaterController.checkForUpdates(nil)
     }
 
@@ -96,7 +56,7 @@ final class UpdateManager: NSObject, ObservableObject {
 
     private func checkSilently() {
         guard updaterController.updater.canCheckForUpdates else { return }
-        model.beganChecking()
+        state = .checking
         updaterController.updater.checkForUpdateInformation()
     }
 }
@@ -107,15 +67,15 @@ extension UpdateManager: SPUUpdaterDelegate {
     }
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
-        ApplicationLifecycleCoordinator.shared.beginUpdateRelaunchTermination()
+        AppDelegate.quitRequested = true
     }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
-        model.found(version: item.displayVersionString)
+        state = .available(version: item.displayVersionString)
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
-        model.foundNoUpdate()
+        state = .current
     }
 
     func updater(
@@ -123,6 +83,9 @@ extension UpdateManager: SPUUpdaterDelegate {
         didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,
         error: (any Error)?
     ) {
-        model.finished(error: error)
+        guard let error = error as NSError? else { return }
+        // Sparkle also reports a successful "no update" check as SUNoUpdateError.
+        state = error.domain == SUSparkleErrorDomain && error.code == 1001
+            ? .current : .error(message: error.localizedDescription)
     }
 }

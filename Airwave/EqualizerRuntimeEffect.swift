@@ -2,7 +2,7 @@ import Foundation
 import os
 
 /// Control-thread adapter that publishes sample-rate-specific EQ processors to the graph.
-nonisolated final class EqualizerRuntimeEffect: AudioEqualizerEffect {
+nonisolated final class EqualizerRuntimeEffect {
     private let processorLock = OSAllocatedUnfairLock<ParametricEqualizerProcessor?>(initialState: nil)
     private let retiredProcessorLock = OSAllocatedUnfairLock<ParametricEqualizerProcessor?>(initialState: nil)
     private var controlProcessor: ParametricEqualizerProcessor?

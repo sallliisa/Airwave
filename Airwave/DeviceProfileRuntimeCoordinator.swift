@@ -2,19 +2,6 @@ import Combine
 import Foundation
 
 @MainActor
-protocol AudioRuntimeControlling: AnyObject {
-    var canUpdateSpatialLive: Bool { get }
-    var isDeferredTeardownPending: Bool { get }
-    @discardableResult
-    func updateSpatialLive(isReady: Bool) -> Bool
-    func updateCurrentEqualizer(_ definition: EqualizerDefinition?)
-    func presetActivationFailed(_ message: String)
-    func reprepareCurrentOutput()
-}
-
-extension AudioRuntimeController: AudioRuntimeControlling {}
-
-@MainActor
 final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
     static let shared = DeviceProfileRuntimeCoordinator(
         profiles: .shared,
@@ -26,58 +13,47 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
     private let profiles: DeviceProfileManager
     private let hrir: HRIRManager
     private let equalizer: EqualizerManager
-    private let controller: any AudioRuntimeControlling
-    private let preparerHost: AudioRuntimeController?
+    private let controller: AudioRuntimeController
     private var cancellables: Set<AnyCancellable> = []
     private var generation = 0
     private var launched = false
     private var isSanitizing = false
-    private var pendingPreparation: (routing: ResolvedOutputRouting, completion: (AudioRuntimeEffectReadiness) -> Void)?
     private var preparedRouting: ResolvedOutputRouting?
-    // @Published emits in willSet, before the backing array changes.
-    private var latestHRIRSnapshot: [HRIRPreset] = []
-    private var latestEqualizerSnapshot: [EqualizerPreset] = []
     private var lastAppliedEqualizerDefinition: EqualizerDefinition?
 
     init(
         profiles: DeviceProfileManager,
         hrir: HRIRManager,
         equalizer: EqualizerManager,
-        controller: any AudioRuntimeControlling,
-        preparerHost: AudioRuntimeController? = nil
+        controller: AudioRuntimeController
     ) {
         self.profiles = profiles
         self.hrir = hrir
         self.equalizer = equalizer
         self.controller = controller
-        self.preparerHost = preparerHost ?? (controller as? AudioRuntimeController)
     }
 
     func launch() {
         guard !launched else { return }
         launched = true
-        preparerHost?.setProfilePreparer(self)
+        controller.setProfilePreparer(self)
 
         profiles.changes.sink { [weak self] change in
             self?.profileChanged(change)
         }.store(in: &cancellables)
 
-        hrir.$presets.combineLatest(hrir.$initialLibrarySyncReady)
-            .sink { [weak self] presets, ready in
-                guard ready else { return }
-                self?.latestHRIRSnapshot = presets
-                self?.reconcileLibraries(hrirSnapshot: presets)
-                self?.reloadSelectedHRIRIfChanged()
-                self?.resumePendingPreparation()
-            }.store(in: &cancellables)
+        hrir.$presets.sink { [weak self] presets in
+            guard let self else { return }
+            self.reconcileLibraries(presets, self.equalizer.presets)
+            self.reloadSelectedHRIRIfChanged(presets)
+        }.store(in: &cancellables)
         equalizer.$presets.sink { [weak self] presets in
-            guard self?.hrir.initialLibrarySyncReady == true else { return }
-            self?.latestEqualizerSnapshot = presets
-            self?.reconcileLibraries(equalizerSnapshot: presets)
-            self?.reloadSelectedEqualizerIfChanged()
+            guard let self else { return }
+            self.reconcileLibraries(self.hrir.presets, presets)
+            self.reloadSelectedEqualizerIfChanged(presets)
         }.store(in: &cancellables)
 
-        preparerHost?.launch(
+        controller.launch(
             effectReadiness: .init(spatialReady: false, equalizerDefinition: nil)
         )
     }
@@ -110,8 +86,7 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
             isSanitizing = false
             equalizerPresetID = nil
         }
-        if hrir.initialLibrarySyncReady,
-           let id = hrirPresetID,
+        if let id = hrirPresetID,
            !hrir.presets.contains(where: { $0.id == id }) {
             isSanitizing = true
             profiles.clearMissingHRIRPresetIDs([id])
@@ -120,10 +95,6 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
         }
 
         let definition = equalizer.preset(id: equalizerPresetID)?.definition
-        if hrirPresetID != nil && !hrir.initialLibrarySyncReady {
-            pendingPreparation = (routing, completion)
-            return
-        }
         guard let hrirID = hrirPresetID,
               let preset = hrir.presets.first(where: { $0.id == hrirID }) else {
             lastAppliedEqualizerDefinition = definition
@@ -153,7 +124,6 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
 
     func cancelPreparation() {
         generation += 1
-        pendingPreparation = nil
         preparedRouting = nil
         hrir.deactivatePreset(immediate: true)
     }
@@ -208,15 +178,8 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
         controller.updateSpatialLive(isReady: false)
     }
 
-    private func reconcileLibraries(
-        hrirSnapshot: [HRIRPreset]? = nil,
-        equalizerSnapshot: [EqualizerPreset]? = nil
-    ) {
-        guard hrir.initialLibrarySyncReady else { return }
-        // Use the emitted snapshot on this event, not the backing property:
-        // willSet timing can leave the property one event behind.
-        let hrirPresets = hrirSnapshot ?? (latestHRIRSnapshot.isEmpty ? hrir.presets : latestHRIRSnapshot)
-        let eqPresets = equalizerSnapshot ?? (latestEqualizerSnapshot.isEmpty ? equalizer.presets : latestEqualizerSnapshot)
+    // @Published emits before the changed property is assigned. Use its new value.
+    private func reconcileLibraries(_ hrirPresets: [HRIRPreset], _ eqPresets: [EqualizerPreset]) {
         let hrirIDs = Set(hrirPresets.map(\.id))
         let eqIDs = Set(eqPresets.map(\.id))
         let missingHRIR = Set(profiles.profiles.compactMap(\.hrirPresetID)).subtracting(hrirIDs)
@@ -234,23 +197,17 @@ final class DeviceProfileRuntimeCoordinator: OutputEffectProfilePreparing {
         }
     }
 
-    private func resumePendingPreparation() {
-        guard let pending = pendingPreparation else { return }
-        pendingPreparation = nil
-        prepare(routing: pending.routing, completion: pending.completion)
-    }
-
-    private func reloadSelectedHRIRIfChanged() {
+    private func reloadSelectedHRIRIfChanged(_ presets: [HRIRPreset]) {
         guard let routing = liveRouting, let selectedID = profiles.currentProfile?.hrirPresetID,
-              let preset = latestHRIRSnapshot.first(where: { $0.id == selectedID }),
+              let preset = presets.first(where: { $0.id == selectedID }),
               hrir.needsReload(preset) else { return }
         activateLiveHRIR(preset: preset, routing: routing, includesEqualizer: false)
     }
 
-    private func reloadSelectedEqualizerIfChanged() {
+    private func reloadSelectedEqualizerIfChanged(_ presets: [EqualizerPreset]) {
         guard liveRouting != nil, let selectedID = profiles.currentProfile?.equalizerPresetID else { return }
-        let definition = latestEqualizerSnapshot.first(where: { $0.id == selectedID })?.definition
-            ?? equalizer.preset(id: selectedID)?.definition
+        let definition = presets.first(where: { $0.id == selectedID })?.definition
+
         guard let definition else { return }
         guard definition != lastAppliedEqualizerDefinition else { return }
         lastAppliedEqualizerDefinition = definition

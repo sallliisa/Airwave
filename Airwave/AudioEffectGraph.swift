@@ -58,55 +58,8 @@ nonisolated protocol AudioSpatialEffect: AnyObject {
 
 extension AudioSpatialEffect { nonisolated func cleanupAfterIOStopped() {} }
 
-nonisolated protocol AudioEqualizerEffect: AnyObject {
-    /// Operates on the stereo binaural signal downstream of the spatial stage.
-    func process(
-        inputLeft: UnsafePointer<Float>,
-        inputRight: UnsafePointer<Float>?,
-        outputLeft: UnsafeMutablePointer<Float>,
-        outputRight: UnsafeMutablePointer<Float>,
-        frameCount: Int
-    )
-    func prepare(definition: EqualizerDefinition?, sampleRate: Double) throws
-    func prepare(definition: EqualizerDefinition?, routing: ResolvedOutputRouting) throws
-    func setTarget(definition: EqualizerDefinition?) throws
-    var hasConfiguredEffect: Bool { get }
-    var isBypassed: Bool { get }
-    func cleanupAfterIOStopped()
-}
-
-extension AudioEqualizerEffect {
-    nonisolated func prepare(definition: EqualizerDefinition?, routing: ResolvedOutputRouting) throws {
-        try prepare(definition: definition, sampleRate: routing.sampleRate)
-    }
-    nonisolated var isBypassed: Bool { false }
-    nonisolated var hasConfiguredEffect: Bool { true }
-    nonisolated func cleanupAfterIOStopped() {}
-}
-
-nonisolated protocol AudioEffectGraphControlling: AnyObject {
-    func prepare(
-        for routing: ResolvedOutputRouting,
-        equalizerDefinition: EqualizerDefinition?
-    ) -> AudioEffectPreparationResult
-    func updateEqualizer(definition: EqualizerDefinition?) -> AudioEffectPreparationResult
-}
-
-extension AudioEffectGraphControlling {
-    /// Convenience for callers that use the device's automatic default route.
-    func prepare(
-        for output: OutputDeviceDescriptor,
-        equalizerDefinition: EqualizerDefinition?
-    ) -> AudioEffectPreparationResult {
-        guard case .resolved(let routing) = OutputRoutingResolver.resolve(output: output) else {
-            return AudioEffectPreparationResult(runnableEffects: [], equalizerWarning: nil)
-        }
-        return prepare(for: routing, equalizerDefinition: equalizerDefinition)
-    }
-}
-
 /// Composes spatial processing and EQ while keeping resource ownership in AudioPipeline.
-nonisolated final class AudioEffectGraph: StereoAudioProcessing, AudioEffectGraphControlling {
+nonisolated final class AudioEffectGraph: StereoAudioProcessing {
     private struct EqualizerActivation {
         var active = false
         var generation: UInt64 = 0
@@ -114,7 +67,7 @@ nonisolated final class AudioEffectGraph: StereoAudioProcessing, AudioEffectGrap
     static let maximumCallbackFrames = ParametricEqualizerProcessor.maximumCallbackFrames
 
     private let spatial: any AudioSpatialEffect
-    private let equalizer: any AudioEqualizerEffect
+    private let equalizer: EqualizerRuntimeEffect
     private let spatialLeftScratch: UnsafeMutablePointer<Float>
     private let spatialRightScratch: UnsafeMutablePointer<Float>
     private let maxFramesPerCallback: Int
@@ -127,7 +80,7 @@ nonisolated final class AudioEffectGraph: StereoAudioProcessing, AudioEffectGrap
 
     init(
         spatial: any AudioSpatialEffect,
-        equalizer: any AudioEqualizerEffect,
+        equalizer: EqualizerRuntimeEffect,
         maxFramesPerCallback: Int = AudioEffectGraph.maximumCallbackFrames
     ) {
         precondition(maxFramesPerCallback > 0 && maxFramesPerCallback <= Self.maximumCallbackFrames)

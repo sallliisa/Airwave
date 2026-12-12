@@ -40,7 +40,7 @@ struct SettingsWindowContent: View {
             isPresented: $isQuitConfirmationPresented
         ) {
             Button("Quit Airwave", role: .destructive) {
-                ApplicationLifecycleCoordinator.shared.requestExplicitQuit()
+                AppDelegate.quit()
             }
             Button("Cancel", role: .cancel) {}
         } message: {

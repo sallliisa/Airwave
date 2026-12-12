@@ -33,7 +33,8 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
                               availableOutputs: environment.availableOutputs)
 
     private var shell: ShellModel { Self.environment.shell }
-    private let windows = HostWindowLifecycle()
+    static let settingsID = NSUserInterfaceItemIdentifier("com.southneuhof.SystemAudioHost.settings")
+    private let windows = ApplicationWindows(settingsID: HostAppDelegate.settingsID)
     private var launchRouting = HostLaunchRouting()
     private var termination: HostTermination?
     private var settingsWindow: NSWindowController?
@@ -146,7 +147,7 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
                 defer: false
             )
             window.title = "Airwave"
-            window.identifier = HostWindowLifecycle.settingsID
+            window.identifier = Self.settingsID
             window.isReleasedWhenClosed = false
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true

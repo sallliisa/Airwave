@@ -29,14 +29,7 @@ enum OnboardingStepV2: String, CaseIterable, Codable {
     }
 }
 
-protocol OnboardingPersisting: AnyObject {
-    var version: Int { get set }
-    var checkpoint: OnboardingStepV2 { get set }
-    var isComplete: Bool { get set }
-    var isDeferred: Bool { get set }
-}
-
-final class UserDefaultsOnboardingPersistenceV2: OnboardingPersisting {
+final class UserDefaultsOnboardingPersistenceV2 {
     static let currentVersion = 2
     private let defaults: UserDefaults
     private let versionKey = "Airwave.OnboardingV2.Version"
@@ -58,11 +51,6 @@ final class UserDefaultsOnboardingPersistenceV2: OnboardingPersisting {
         }
     }
 
-    var version: Int {
-        get { defaults.integer(forKey: versionKey) }
-        set { defaults.set(newValue, forKey: versionKey) }
-    }
-
     var checkpoint: OnboardingStepV2 {
         get { OnboardingStepV2(rawValue: defaults.string(forKey: checkpointKey) ?? "") ?? .welcome }
         set { defaults.set(newValue.rawValue, forKey: checkpointKey) }
@@ -73,9 +61,5 @@ final class UserDefaultsOnboardingPersistenceV2: OnboardingPersisting {
         set { defaults.set(newValue, forKey: completionKey) }
     }
 
-    var isDeferred: Bool {
-        get { defaults.bool(forKey: deferredKey) }
-        set { defaults.set(newValue, forKey: deferredKey) }
-    }
-
+    func clearDeferral() { defaults.set(false, forKey: deferredKey) }
 }

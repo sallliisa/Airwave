@@ -19,7 +19,7 @@ enum SettingsWindowPresenter {
         window.contentMinSize = fixedSize
         window.contentMaxSize = fixedSize
         window.standardWindowButton(.zoomButton)?.isEnabled = false
-        ApplicationLifecycleCoordinator.shared.prepareToPresentUserWindow()
+        AppDelegate.windows.apply(.regular)
     }
 
     private static func configureCustomChrome(_ window: NSWindow) {
@@ -32,7 +32,7 @@ enum SettingsWindowPresenter {
     }
 
     static func presentExistingWindow() {
-        ApplicationLifecycleCoordinator.shared.prepareToPresentUserWindow()
+        AppDelegate.windows.apply(.regular)
         WindowFronting.present(identifier: windowIdentifier, title: "Settings")
     }
 

@@ -150,7 +150,7 @@ struct OnboardingReadinessPresentation: Equatable {
     let isAttention: Bool
 
     static func make(
-        captureAccess: CaptureAccessPresentation,
+        captureAccess: AudioRuntimeState.CaptureAccess,
         hasPreset: Bool,
         runtimeStatus: AudioRuntimeState.Status,
         isReady: Bool,

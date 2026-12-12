@@ -35,22 +35,16 @@ final class DeviceManagementCoordinator: ObservableObject {
     private let profileManager: DeviceProfileManager
     private let hrirManager: HRIRManager
     private let equalizerManager: EqualizerManager
-    private let resetOperation: (String) -> Bool
-    private let forgetOperation: (String) -> Bool
     private var observation: AnyCancellable?
 
     init(
         profileManager: DeviceProfileManager,
         hrirManager: HRIRManager,
-        equalizerManager: EqualizerManager,
-        resetOperation: ((String) -> Bool)? = nil,
-        forgetOperation: ((String) -> Bool)? = nil
+        equalizerManager: EqualizerManager
     ) {
         self.profileManager = profileManager
         self.hrirManager = hrirManager
         self.equalizerManager = equalizerManager
-        self.resetOperation = resetOperation ?? profileManager.resetProfile(deviceUID:)
-        self.forgetOperation = forgetOperation ?? profileManager.forgetProfile(deviceUID:)
         rebuildRows()
         observation = profileManager.objectWillChange
             .merge(with: hrirManager.objectWillChange, equalizerManager.objectWillChange)
@@ -134,9 +128,9 @@ final class DeviceManagementCoordinator: ObservableObject {
         defer { rebuildRows() }
         switch confirmation.action {
         case .reset:
-            return resetOperation(confirmation.deviceUID)
+            return profileManager.resetProfile(deviceUID: confirmation.deviceUID)
         case .forget:
-            return forgetOperation(confirmation.deviceUID)
+            return profileManager.forgetProfile(deviceUID: confirmation.deviceUID)
         }
     }
 }

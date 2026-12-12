@@ -6,23 +6,12 @@ import Foundation
 /// explicit Cancel, successful Save, row removal, and parent teardown discard it.
 @MainActor
 final class ConfigureOutputPopoverCoordinator: ObservableObject {
-    typealias EditorFactory = (String, String) -> ConfigureOutputCoordinator
-
     @Published private(set) var presentedDeviceUID: String?
 
     private let profiles: DeviceProfileManager
-    private let makeEditor: EditorFactory
     private var drafts: [String: ConfigureOutputCoordinator] = [:]
 
-    init(
-        profiles: DeviceProfileManager,
-        makeEditor: EditorFactory? = nil
-    ) {
-        self.profiles = profiles
-        self.makeEditor = makeEditor ?? { uid, name in
-            ConfigureOutputCoordinator(deviceUID: uid, deviceName: name, profiles: profiles)
-        }
-    }
+    init(profiles: DeviceProfileManager) { self.profiles = profiles }
 
     var presentedEditor: ConfigureOutputCoordinator? {
         guard let presentedDeviceUID else { return nil }
@@ -38,7 +27,7 @@ final class ConfigureOutputPopoverCoordinator: ObservableObject {
         }) else { return }
 
         if drafts[deviceUID] == nil {
-            drafts[deviceUID] = makeEditor(deviceUID, deviceName)
+            drafts[deviceUID] = ConfigureOutputCoordinator(deviceUID: deviceUID, deviceName: deviceName, profiles: profiles)
         }
         presentedDeviceUID = deviceUID
     }
@@ -75,13 +64,7 @@ final class ConfigureOutputPopoverCoordinator: ObservableObject {
 
     /// Remove drafts for devices that no longer have a Registered Devices row.
     func pruneDrafts(retaining deviceUIDs: Set<String>) {
-        let removedUIDs = drafts.keys.filter { !deviceUIDs.contains($0) }
-        for uid in removedUIDs {
-            drafts.removeValue(forKey: uid)?.cancel()
-        }
-        if let presentedDeviceUID, !deviceUIDs.contains(presentedDeviceUID) {
-            self.presentedDeviceUID = nil
-        }
+        for uid in drafts.keys where !deviceUIDs.contains(uid) { discardDraft(for: uid) }
     }
 
     /// A parent navigation/settings teardown bounds draft lifetime to this surface.

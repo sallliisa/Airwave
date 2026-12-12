@@ -38,7 +38,6 @@ nonisolated enum DeviceProfileEffect: Equatable, Sendable {
 }
 
 nonisolated struct DeviceProfileChange: Equatable, Sendable {
-    let revision: UInt64
     let deviceUID: String
     let effect: DeviceProfileEffect
 }
@@ -53,11 +52,9 @@ final class DeviceProfileManager: ObservableObject {
     @Published private(set) var availableOutputs: [OutputDeviceDescriptor] = []
     @Published private(set) var currentDeviceUID: String?
     @Published private(set) var editingDeviceUID: String?
-    @Published private(set) var revision: UInt64 = 0
     let changes = PassthroughSubject<DeviceProfileChange, Never>()
 
     private let defaults: UserDefaults
-    private let now: () -> Date
     private var inventoryOutputs: [OutputDeviceDescriptor] = []
     private var currentOutput: OutputDeviceDescriptor?
 
@@ -83,9 +80,8 @@ final class DeviceProfileManager: ObservableObject {
         return (live + offline).sorted { precedes($0.deviceUID, $0.deviceName, $1.deviceUID, $1.deviceName) }
     }
 
-    init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
+    init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.now = now
         if let data = defaults.data(forKey: Self.storageKey) {
             do {
                 let envelope = try JSONDecoder().decode(DeviceProfileEnvelope.self, from: data)
@@ -184,7 +180,7 @@ final class DeviceProfileManager: ObservableObject {
         } else {
             guard let value, let output = availableOutputs.first(where: { $0.uid == uid }) else { return false }
             var profile = DeviceAudioProfile(deviceUID: uid, deviceName: output.name,
-                                             transport: output.transport, lastSeenAt: now())
+                                             transport: output.transport, lastSeenAt: Date())
             profile[keyPath: field] = value
             profiles.append(profile)
         }
@@ -259,7 +255,7 @@ final class DeviceProfileManager: ObservableObject {
             guard materiallyChanged else { continue }
             profiles[index].deviceName = output.name
             profiles[index].transport = output.transport
-            if updateLastSeen { profiles[index].lastSeenAt = now() }
+            if updateLastSeen { profiles[index].lastSeenAt = Date() }
             changed = true
         }
         guard changed else { return }
@@ -294,8 +290,7 @@ final class DeviceProfileManager: ObservableObject {
     }
 
     private func emit(uid: String, effect: DeviceProfileEffect) {
-        revision &+= 1
-        changes.send(.init(revision: revision, deviceUID: uid, effect: effect))
+        changes.send(.init(deviceUID: uid, effect: effect))
     }
 
     private func persist() {
