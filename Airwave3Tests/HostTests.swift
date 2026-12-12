@@ -128,14 +128,15 @@ class HostTestCase: XCTestCase {
             }
             return result
         }
+        let phones = OutputDevice(id: 2, uid: pin.uid, name: pin.name, sampleRate: 48_000)
         for connected in [true, false, true] {
-            let plan = mixer.routing(to: connected ? [pin.uid] : [], systemOutputUID: speakers.uid)
+            let plan = mixer.routing(to: speakers) { _ in connected ? phones : nil }
             XCTAssertEqual(plan.adjustedProcessIDs, [1])
-            XCTAssertEqual(levels(plan.system), connected ? [2: 1] : [1: 0.25, 2: 1])
-            XCTAssertEqual(levels(plan.pinned[pin.uid] ?? []), connected ? [1: 0.25] : [:])
+            XCTAssertEqual(levels(plan.system.sources), connected ? [2: 1] : [1: 0.25, 2: 1])
+            XCTAssertEqual(levels(plan.pinned[pin.uid]?.sources ?? []), connected ? [1: 0.25] : [:])
         }
         mixer.setMuted(true, for: "music")
-        XCTAssertEqual(levels(mixer.sources), [1: 0, 2: 1])
+        XCTAssertEqual(levels(mixer.routing(to: speakers) { _ in nil }.system.sources), [1: 0, 2: 1])
         XCTAssertEqual(AppMixer(defaults: defaults).rows.first?.output, pin)
     }
 

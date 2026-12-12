@@ -35,10 +35,9 @@ struct HostProcessingNotice {
     @Published private(set) var outputVolumes: [String: Double] = [:]
     @Published private var profiles: [String: DeviceProfile] = [:]
     @Published private var connected: [OutputDevice] = []
-    @Published private var effectIssues: [String: [UUID: String]] = [:]
     private enum Playback {
-        case native, startingCheck, processing, failed
-        case checking(SystemAudioRoute, CaptureSignal, Date)
+        case native, processing, failed
+        case checking(SystemAudioRoute, CaptureSignal, Date, NSSound?)
     }
 
     private let store: ProfileStore, defaults: UserDefaults
@@ -68,16 +67,23 @@ struct HostProcessingNotice {
     private var suspendedForSleep = false
     @Published private var storageError: String?
     private var storageReadOnly = false
-    private var effectsByOutput: [String: OutputEffects] = [:]
+    private var effectsByOutput: [String: (plan: PlaybackRouteConfiguration, chain: RenderChain)] = [:]
     private var playback: Playback = .native
     private var verificationStartup: Task<Void, Never>?
     @Published private var pendingCleanup: [SystemAudioRoute] = []
     private var captureVerified = false, recoveryAttempted = false
     private var heartbeat: Timer?
-    private typealias Editor = (deviceUID: String, effect: LiveEffect, spatialLayout: InputLayout?, window: NSWindow)
-    private var editors: [UUID: Editor] = [:]
-    private var openingEditors: [UUID: UUID] = [:]
-    private var probeSound: NSSound?
+    private struct SlotKey: Hashable { let uid: String, id: UUID }
+    private struct Session {
+        let layout: InputLayout?
+        var effect: LiveEffect?
+        var task: Task<Void, Never>?
+        var window: NSWindow?
+        var issue: String?
+        var failed: Bool { task == nil && effect == nil }
+        var renderStatus: OSStatus { effect?.stage.failure.load(ordering: .relaxed) ?? noErr }
+    }
+    @Published private var sessions: [SlotKey: Session] = [:]
 
     init(store: ProfileStore = ProfileStore(), defaults: UserDefaults = .standard,
         presetLibrary: PresetMigrationStore? = nil, migrationWarning: String? = nil,
@@ -123,8 +129,10 @@ struct HostProcessingNotice {
     func rescan() {
         components = effectCatalog.list()
         startPresetUpgrade()
-        effectIssues.removeAll()
-        for runtime in effectsByOutput.values { runtime.slots = runtime.slots.filter { !$0.value.failed } }
+        for (id, session) in sessions {
+            if session.failed { sessions[id] = nil }
+            else if session.issue != nil { sessions[id]?.issue = nil }
+        }
         rejectedOutputs.removeAll()
         if rejectedSystemRoute != nil { rejectedSystemRoute = nil }
         if case .failed = playback {
@@ -167,8 +175,10 @@ struct HostProcessingNotice {
     var editingSlots: [EffectSlot] { editingDeviceUID.flatMap { profiles[$0]?.slots } ?? [] }
     func effectSlot(_ id: UUID, for deviceUID: String) -> EffectSlot? { profiles[deviceUID]?.slots.first { $0.id == id } }
     var editingSlotIssues: [UUID: String] {
-        var issues = editingDeviceUID.flatMap { effectIssues[$0] } ?? [:]
+        guard let uid = editingDeviceUID else { return [:] }
+        var issues: [UUID: String] = [:]
         for slot in editingSlots {
+            issues[slot.id] = sessions[SlotKey(uid: uid, id: slot.id)]?.issue
             if let issue = slot.migrationIssue {
                 issues[slot.id] = issues[slot.id].map { "\(issue) \($0)" } ?? issue
             } else if issues[slot.id] == nil, !components.contains(where: { $0.id == slot.component }) {
@@ -217,8 +227,7 @@ struct HostProcessingNotice {
 
     func removeEditing(_ id: UUID) {
         guard let uid = editingDeviceUID, effectSlot(id, for: uid) != nil else { return }
-        closeEditor(id)
-        setEffectIssue(nil, slot: id, deviceUID: uid)
+        discard(SlotKey(uid: uid, id: id))
         editProfile(uid) { $0.removeAll { $0.id == id } }
     }
 
@@ -234,26 +243,21 @@ struct HostProcessingNotice {
     func setBypass(_ id: UUID, _ bypassed: Bool, for deviceUID: String) {
         guard let deviceSlots = profiles[deviceUID]?.slots, let index = deviceSlots.firstIndex(where: { $0.id == id }),
               deviceSlots[index].migrationIssue == nil else { return }
-        if !bypassed, let runtime = effectsByOutput[deviceUID], let slot = runtime.slots[id],
-           slot.failed || slot.renderStatus != noErr {
-            closeEditor(id)
-            runtime.slots[id] = nil
-        }
+        let key = SlotKey(uid: deviceUID, id: id)
+        if !bypassed, let session = sessions[key], session.failed || session.renderStatus != noErr { discard(key) }
         editProfile(deviceUID) { $0[index].isBypassed = bypassed }
     }
 
     func resetEffects(for uid: String) {
         guard uid == output?.uid || connectedDevice(uid) != nil,
               let profile = profiles[uid], !profile.slots.isEmpty else { return }
-        closeEditors(for: [uid])
-        effectIssues[uid] = nil
+        discardSessions(for: uid)
         editProfile(uid) { $0.removeAll() }
     }
 
     func removeSavedProfile(for uid: String) {
         guard uid != output?.uid, connectedDevice(uid) == nil, profiles[uid] != nil else { return }
-        closeEditors(for: [uid])
-        effectIssues[uid] = nil
+        discardSessions(for: uid)
         profiles[uid] = nil
         repairEditingDevice()
         persistProfiles()
@@ -301,44 +305,46 @@ struct HostProcessingNotice {
 
     func openEditingEditor(_ id: UUID) {
         guard let uid = editingDeviceUID, let slot = effectSlot(id, for: uid) else { return }
-        if let editor = editors[id] { return editor.window.makeKeyAndOrderFront(nil) }
-        guard openingEditors[id] == nil else { return }
-        let runtime = effectsByOutput[uid], choosingReplacement = slot.migrationIssue != nil
-        if let runtime, runtime.slots[id]?.unit == nil, !choosingReplacement { return }
-        let token = UUID()
-        openingEditors[id] = token
-        let device = connectedDevice(uid), profile = profiles[uid]
-        Task { [weak self] in
-            guard let self else { return }
-            defer { if self.openingEditors[id] == token { self.openingEditors[id] = nil } }
-            if slot.component.isBuiltIn { await self.presetUpgrade?.value }
-            guard self.openingEditors[id] == token else { return }
+        let key = SlotKey(uid: uid, id: id)
+        if let window = sessions[key]?.window { return window.makeKeyAndOrderFront(nil) }
+        let runtime = effectsByOutput[uid]?.plan, session = sessions[key]
+        guard session?.task == nil, runtime == nil || slot.migrationIssue != nil || session?.effect != nil else { return }
+        load(slot, for: uid, layout: session?.effect == nil ? runtime?.surroundLayout : session?.layout, editing: true)
+    }
+
+    private func load(_ slot: EffectSlot, for uid: String, layout: InputLayout?, editing: Bool) {
+        let runtime = effectsByOutput[uid]?.plan, device = runtime?.output ?? connectedDevice(uid)
+        let key = SlotKey(uid: uid, id: slot.id)
+        let live = sessions[key]?.effect, profile = profiles[uid]
+        let channels = !editing && runtime?.includeRemainder == false ? 2 : device?.capturedChannelCount
+        let task = Task { [weak self, instantiate = effectCatalog.instantiate] in
+            if editing && slot.component.isBuiltIn { await self?.presetUpgrade?.value }
+            guard !Task.isCancelled else { return }
             do {
-                let prepared = runtime?.slots[id]
-                let layout = prepared?.unit == nil ? runtime?.surroundLayout : prepared?.layout
-                let effect = if let live = prepared?.unit { live } else {
+                let effect = if let live { live } else {
                     try await LiveEffect.load(slot, sampleRate: device?.sampleRate ?? profile?.sampleRate ?? 48_000,
                         maximumFrames: SystemAudioRoute.maximumFrames, spatialLayout: layout,
-                        equalizerOutput: (uid, device?.name ?? profile?.name ?? uid, device?.capturedChannelCount),
-                        instantiate: self.effectCatalog.instantiate)
+                        equalizerOutput: (uid, device?.name ?? profile?.name ?? uid, channels), instantiate: instantiate)
                 }
-                let custom = await effect.unit.requestViewController()
-                guard self.openingEditors[id] == token, self.effectSlot(id, for: uid) != nil,
-                      self.effectsByOutput[uid] === runtime else { return }
-                if let runtime, !choosingReplacement, runtime.slots[id]?.unit !== effect { return }
-                let controller = custom ?? NSHostingController(rootView: ParameterEditor(unit: effect.unit))
-                let window = self.makeEditorWindow(controller, slot: slot, deviceUID: uid)
-                window.delegate = self
-                window.center()
-                self.editors[id] = Editor(deviceUID: uid, effect: effect, spatialLayout: layout, window: window)
-                self.setEffectIssue(nil, slot: id, deviceUID: uid)
-                window.makeKeyAndOrderFront(nil)
+                let custom = editing ? await effect.unit.requestViewController() : nil
+                guard let self, !Task.isCancelled else { return }
+                self.sessions[key]?.effect = effect
+                if editing {
+                    let controller = custom ?? NSHostingController(rootView: ParameterEditor(unit: effect.unit))
+                    let window = self.makeEditorWindow(controller, slot: slot, deviceUID: uid)
+                    window.delegate = self
+                    window.center()
+                    self.sessions[key]?.window = window
+                    window.makeKeyAndOrderFront(nil)
+                }
             } catch {
-                if self.openingEditors[id] == token, self.effectSlot(id, for: uid) != nil {
-                    self.setEffectIssue(error.localizedDescription, slot: id, deviceUID: uid)
-                }
+                guard !Task.isCancelled else { return }
+                self?.sessions[key]?.issue = error.localizedDescription
             }
+            self?.sessions[key]?.task = nil
+            if !editing { self?.updatePlayback() }
         }
+        sessions[key] = Session(layout: layout, effect: live, task: task)
     }
 
     private func makeEditorWindow(_ editor: NSViewController, slot: EffectSlot, deviceUID: String) -> NSWindow {
@@ -371,9 +377,13 @@ struct HostProcessingNotice {
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
-              let id = editors.first(where: { $0.value.window === window })?.key else { return }
-        stashEditorState(for: [id])
-        editors[id] = nil
+              let key = sessions.first(where: { $0.value.window === window })?.key else { return }
+        stashEditorState(for: key)
+        sessions[key]?.window = nil
+        if effectsByOutput[key.uid] == nil || effectSlot(key.id, for: key.uid)?.migrationIssue != nil {
+            if sessions[key]?.issue == nil { sessions[key] = nil }
+            else { sessions[key]?.effect = nil }
+        }
     }
 
     func checkCapturePermission() {
@@ -414,27 +424,22 @@ struct HostProcessingNotice {
         presetUpgrade?.cancel()
         processObservation = nil
         outputObservation = nil
-        stashEditorState(for: Array(editors.keys))
+        stashEditorState()
         heartbeat?.invalidate()
         heartbeat = nil
         setPlayback(.native)
-        clearEffects()
+        synchronizeEffects([])
         if !pendingCleanup.isEmpty { pendingCleanup.removeAll { $0.stop() } }
-    }
-
-    private func clearEffects() {
-        for runtime in effectsByOutput.values { runtime.invalidate() }
-        effectsByOutput.removeAll()
     }
 
     private func tick() {
         guard !suspendedForSleep else { return }
         if !pendingCleanup.isEmpty { pendingCleanup.removeAll { $0.stop() } }
         refreshHardware(scanDevices: Date().timeIntervalSince(lastDeviceScan) >= 2)
-        stashEditorState(for: Array(editors.keys))
+        stashEditorState()
         for runtime in effectsByOutput.values { runtime.chain.reclaim() }
         switch playback {
-        case .checking(let route, let signal, let started):
+        case .checking(let route, let signal, let started, _):
             if route.hasIOFailure {
                 failPlayback("Core Audio changed the capture format.")
             } else if signal.received.load(ordering: .relaxed) {
@@ -446,7 +451,7 @@ struct HostProcessingNotice {
                 failPlayback("No audio captured. Play something or check System Audio Recording permission.")
             }
         case .processing: checkRunningRoutes()
-        case .native, .startingCheck, .failed: break
+        case .native, .failed: break
         }
     }
 
@@ -455,7 +460,7 @@ struct HostProcessingNotice {
         let next = try? currentOutput(), changed = next != output
         if changed {
             let followsOutput = editingDeviceUID == nil || editingDeviceUID == output?.uid
-            closeEditors(for: Set([output?.uid, next?.uid].compactMap { $0 }))
+            for uid in [output?.uid, next?.uid].compactMap({ $0 }) { discardSessions(for: uid) }
             setPlayback(.native, keepAppPlaybackMuted: next != nil && isEnabled && captureVerified)
             output = next
             if followsOutput { editingDeviceUID = next?.uid }
@@ -475,87 +480,54 @@ struct HostProcessingNotice {
         }
     }
 
-    private func synchronizeEffects(system: OutputDevice, pinned: Set<String>) {
-        var devices = Dictionary(uniqueKeysWithValues: connected.lazy
-            .filter { pinned.contains($0.uid) }
-            .map { ($0.uid, $0) })
-        devices[system.uid] = system
-        for (uid, old) in effectsByOutput where devices[uid] != old.output || old.isSystemOutput != (uid == system.uid) {
-            closeEditors(for: [uid])
-            effectsByOutput.removeValue(forKey: uid)?.invalidate()
-            effectIssues[uid] = nil
+    private func synchronizeEffects(_ plans: [PlaybackRouteConfiguration]) {
+        for (uid, old) in effectsByOutput where !plans.contains(where: {
+            $0.output == old.plan.output && $0.includeRemainder == old.plan.includeRemainder
+        }) {
+            discardSessions(for: uid)
+            effectsByOutput.removeValue(forKey: uid)?.chain.replace(with: [])
         }
-        for (uid, device) in devices where effectsByOutput[uid] == nil {
-            closeEditors(for: [uid])
-            let isSystem = uid == system.uid
-            effectsByOutput[uid] = OutputEffects(output: device, isSystemOutput: isSystem,
-                                                 chain: isSystem ? systemChain : RenderChain())
+        for plan in plans {
+            let uid = plan.output.uid
+            if effectsByOutput[uid] == nil { discardSessions(for: uid) }
+            let chain = effectsByOutput[uid]?.chain ?? (plan.includeRemainder ? systemChain : RenderChain())
+            effectsByOutput[uid] = (plan, chain)
+            reconcileEffects(plan, chain: chain)
         }
-        for runtime in effectsByOutput.values { reconcileEffects(runtime) }
     }
 
-    private func reconcileEffects(_ runtime: OutputEffects) {
+    private func reconcileEffects(_ runtime: PlaybackRouteConfiguration, chain: RenderChain) {
         let uid = runtime.output.uid, slots = profiles[uid]?.slots ?? []
-        let runnable = slots.enumerated().lazy.filter { $0.element.migrationIssue == nil }
-        let ids = Set(runnable.map { $0.element.id })
-        for id in runtime.slots.keys where !ids.contains(id) { runtime.slots[id] = nil }
         var active: [LiveEffect] = []
-        for (index, slot) in runnable {
+        for (index, slot) in slots.enumerated() where slot.migrationIssue == nil {
             let layout = active.isEmpty && !slot.isBypassed && slot.component == .airwaveSpatial ? runtime.surroundLayout : nil
-            if let prepared = runtime.slots[slot.id] {
+            let key = SlotKey(uid: uid, id: slot.id)
+            if let prepared = sessions[key] {
                 let failure = prepared.renderStatus
-                if failure != noErr, prepared.unit?.reportedRenderFailure == false {
-                    prepared.unit?.reportedRenderFailure = true
-                    setEffectIssue("Render failed (\(failure)). Toggle bypass to retry.", slot: slot.id, deviceUID: uid)
+                if failure != noErr, prepared.effect?.reportedRenderFailure == false {
+                    prepared.effect?.reportedRenderFailure = true
+                    sessions[key]?.issue = "Render failed (\(failure)). Toggle bypass to retry."
                 }
                 guard !slot.isBypassed else { continue }
                 if prepared.layout == layout {
-                    if let live = prepared.unit, failure == noErr { active.append(live) }
+                    if let live = prepared.effect, failure == noErr { active.append(live) }
                     continue
                 }
                 do {
-                    if let state = try prepared.unit?.changedState(for: slot) {
+                    if let state = try prepared.effect?.changedState(for: slot) {
                         profiles[uid]?.slots[index].state = state
                         persistProfiles()
                     }
                 } catch {
-                    setEffectIssue("Audio Unit settings could not be saved.", slot: slot.id, deviceUID: uid)
+                    sessions[key]?.issue = "Audio Unit settings could not be saved."
                     continue
                 }
-                closeEditor(slot.id)
+                discard(key)
             }
-            prepareEffect(effectSlot(slot.id, for: uid) ?? slot, layout: layout, runtime: runtime)
+            guard components.contains(where: { $0.id == slot.component }) else { continue }
+            load(effectSlot(slot.id, for: uid) ?? slot, for: uid, layout: layout, editing: false)
         }
-        runtime.chain.replace(with: active)
-    }
-
-    private func prepareEffect(_ slot: EffectSlot, layout: InputLayout?, runtime: OutputEffects) {
-        let device = runtime.output, prepared = OutputEffects.Slot(layout: layout)
-        runtime.slots[slot.id] = prepared
-        guard components.contains(where: { $0.id == slot.component }) else {
-            setEffectIssue("Audio Unit unavailable. Install it and rescan.", slot: slot.id, deviceUID: device.uid)
-            return
-        }
-        setEffectIssue(nil, slot: slot.id, deviceUID: device.uid)
-        let channels = runtime.isSystemOutput ? device.capturedChannelCount : 2
-        prepared.task = Task { [weak self, weak prepared, instantiate = effectCatalog.instantiate] in
-            do {
-                let live = try await LiveEffect.load(
-                    slot, sampleRate: device.sampleRate, maximumFrames: SystemAudioRoute.maximumFrames,
-                    spatialLayout: layout, equalizerOutput: (device.uid, device.name, channels), instantiate: instantiate)
-                prepared?.unit = live
-            } catch {
-                guard prepared != nil else { return }
-                self?.setEffectIssue(error.localizedDescription, slot: slot.id, deviceUID: device.uid)
-            }
-            prepared?.task = nil
-            self?.updatePlayback()
-        }
-    }
-
-    private func setEffectIssue(_ issue: String?, slot: UUID, deviceUID: String) {
-        guard effectIssues[deviceUID]?[slot] != issue else { return }
-        effectIssues[deviceUID, default: [:]][slot] = issue
+        chain.replace(with: active)
     }
 
     func updateMixer(_ change: (AppMixer) -> Void) {
@@ -575,16 +547,19 @@ struct HostProcessingNotice {
         guard !suspendedForSleep, pendingCleanup.isEmpty else { return }
         guard let output else {
             setPlayback(.native)
-            clearEffects()
+            synchronizeEffects([])
             return
         }
-        let unavailable = rejectedOutputs.compactMap { $0.value.shouldRetry ? nil : $0.key }
-        let available = Set(connected.lazy.filter(\.canRouteApps).map(\.uid)).subtracting(unavailable)
-        let routing = mixer.routing(to: available, systemOutputUID: output.uid)
-        synchronizeEffects(system: output, pinned: Set(routing.pinned.keys))
-        guard let systemEffects = effectsByOutput[output.uid] else { return }
-        let outputChannels = profiles[output.uid]?.outputChannels
-        guard isEnabled, systemEffects.chain.hasEffects || mixer.requiresRouting || outputChannels != nil else {
+        let previous = appPlaybackMute.processIDs
+        let routing = mixer.routing(to: output, previouslyMuted: previous) { uid in
+            guard rejectedOutputs[uid]?.shouldRetry != false, let device = connectedDevice(uid), device.canRouteApps else { return nil }
+            return device
+        }
+        var plans = [routing.system] + routing.pinned.values.sorted { $0.output.uid < $1.output.uid }
+        for i in plans.indices { plans[i].outputChannels = profiles[plans[i].output.uid]?.outputChannels }
+        synchronizeEffects(plans)
+        let primary = plans[0]
+        guard isEnabled, systemChain.hasEffects || mixer.requiresRouting || primary.outputChannels != nil else {
             if captureCheck == .checking { return }
             setPlayback(.native)
             return
@@ -593,36 +568,26 @@ struct HostProcessingNotice {
         if case .checking = playback { return }
         if case .failed = playback { return }
         guard captureVerified else { return startCheck(output, explicit: false) }
-        let pinnedRoutes = routing.pinned, previouslyMuted = appPlaybackMute.processIDs
-        let localProcesses = Set(routing.system.flatMap(\.processIDs))
-        let exclusions = Set(pinnedRoutes.values.flatMap { $0.flatMap(\.processIDs) })
-            .union(previouslyMuted.subtracting(localProcesses))
-        let primary = PlaybackRouteConfiguration(output: output, sources: routing.system,
-                                                 excludedProcessIDs: exclusions, outputChannels: outputChannels)
-        appPlaybackMute.update(previouslyMuted.union(routing.adjustedProcessIDs))
+        appPlaybackMute.update(previous.union(routing.adjustedProcessIDs))
         defer {
             let renderedProcesses = Set(routes.values.flatMap(\.configuration.processIDs))
             appPlaybackMute.update(routing.adjustedProcessIDs.intersection(renderedProcesses))
         }
         for (uid, running) in routes where uid != output.uid {
-            if let sources = pinnedRoutes[uid],
-               Set(sources.flatMap(\.processIDs)).isSuperset(of: running.configuration.processIDs) { continue }
+            if let pin = routing.pinned[uid], Set(pin.processIDs).isSuperset(of: running.configuration.processIDs) { continue }
             retireRoute(uid)
         }
         guard pendingCleanup.isEmpty, primary != rejectedSystemRoute?.configuration else { return }
-        for uid in [output.uid] + pinnedRoutes.keys.sorted() {
-            guard let runtime = effectsByOutput[uid] else { continue }
-            let configuration = uid == output.uid ? primary : PlaybackRouteConfiguration(
-                output: runtime.output, sources: pinnedRoutes[uid, default: []], includeRemainder: false,
-                outputChannels: profiles[uid]?.outputChannels)
+        for plan in plans {
+            let uid = plan.output.uid
             do {
-                try applyRoute(configuration, effects: runtime)
+                try applyRoute(plan)
                 guard pendingCleanup.isEmpty else { return }
                 if rejectedSystemRoute != nil { rejectedSystemRoute = nil }
                 if rejectedOutputs[uid] != nil { rejectedOutputs[uid] = nil }
             } catch {
                 if uid != output.uid {
-                    rejectPinnedRoute(runtime.output)
+                    rejectPinnedRoute(plan.output)
                 } else if routes[uid] != nil {
                     rejectedSystemRoute = (primary, "Mixer couldn’t update. \(error.localizedDescription)")
                 } else { failPlayback(error.localizedDescription) }
@@ -633,8 +598,9 @@ struct HostProcessingNotice {
         if captureCheck != .verified { captureCheck = .verified }
     }
 
-    private func applyRoute(_ configuration: PlaybackRouteConfiguration, effects runtime: OutputEffects) throws {
+    private func applyRoute(_ configuration: PlaybackRouteConfiguration) throws {
         let uid = configuration.output.uid
+        guard let chain = effectsByOutput[uid]?.chain else { return }
         if let previous = routes[uid] {
             if previous.configuration == configuration { return }
             do {
@@ -647,7 +613,7 @@ struct HostProcessingNotice {
                 guard pendingCleanup.isEmpty else { return }
             }
         }
-        let route = try SystemAudioRoute(configuration, render: runtime.chain.render)
+        let route = try SystemAudioRoute(configuration, render: chain.render)
         retireRoute(uid)
         guard pendingCleanup.isEmpty else { return }
         do {
@@ -657,7 +623,7 @@ struct HostProcessingNotice {
             throw error
         }
         routes[uid] = LiveRoute(route: route, configuration: configuration,
-                                lastCallbacks: runtime.chain.callbacks.load(ordering: .relaxed), lastCallbackTime: .now)
+                                lastCallbacks: chain.callbacks.load(ordering: .relaxed), lastCallbackTime: .now)
     }
 
     private func retireRoute(_ uid: String) {
@@ -692,7 +658,7 @@ struct HostProcessingNotice {
     }
 
     private func startCheck(_ output: OutputDevice, explicit: Bool) {
-        if case .startingCheck = playback {
+        if verificationStartup?.isCancelled == false {
             captureCheck = .checking
             return
         }
@@ -702,7 +668,6 @@ struct HostProcessingNotice {
             return
         }
         if explicit { captureCheck = .checking }
-        playback = .startingCheck
         let config = PlaybackRouteConfiguration(output: output, outputChannels: profiles[output.uid]?.outputChannels)
         verificationStartup = Task.detached(priority: .userInitiated) { [weak self] in
             let signal = CaptureSignal()
@@ -723,22 +688,20 @@ struct HostProcessingNotice {
 
     // The worker relinquishes the route only if this check is still current.
     private func acceptCheck(_ route: SystemAudioRoute, signal: CaptureSignal) -> Bool {
-        guard case .startingCheck = playback, !Task.isCancelled else { return false }
+        guard !Task.isCancelled else { return false }
         verificationStartup = nil
-        playback = .checking(route, signal, Date())
-        if captureCheck == .checking {
-            probeSound = NSSound(contentsOfFile: "/System/Library/Sounds/Pop.aiff", byReference: true)
-            probeSound?.volume = 0.18
-            probeSound?.play()
-        }
+        let sound = captureCheck == .checking ? NSSound(contentsOfFile: "/System/Library/Sounds/Pop.aiff", byReference: true) : nil
+        playback = .checking(route, signal, Date(), sound)
+        sound?.volume = 0.18
+        sound?.play()
         return true
     }
 
     private func finishStartup(_ reason: String, cleanup: SystemAudioRoute?) {
         verificationStartup = nil
         if let cleanup { pendingCleanup.append(cleanup) }
-        if case .startingCheck = playback { failPlayback(reason) }
-        else { updatePlayback() }
+        if Task.isCancelled { updatePlayback() }
+        else { failPlayback(reason) }
     }
 
     private func restartInterruptedRoute() {
@@ -755,14 +718,15 @@ struct HostProcessingNotice {
     }
 
     private func setPlayback(_ next: Playback, keepAppPlaybackMuted: Bool = false) {
-        if case .startingCheck = playback { verificationStartup?.cancel() }
+        verificationStartup?.cancel()
         if captureCheck == .checking { captureCheck = .idle }
-        if case .checking(let route, _, _) = playback { stop(route) }
+        if case .checking(let route, _, _, let sound) = playback {
+            stop(route)
+            sound?.stop()
+        }
         for running in routes.values { stop(running.route) }
         routes.removeAll()
         if !keepAppPlaybackMuted || !pendingCleanup.isEmpty { appPlaybackMute.update([]) }
-        probeSound?.stop()
-        probeSound = nil
         playback = next
         if rejectedSystemRoute != nil { rejectedSystemRoute = nil }
     }
@@ -804,37 +768,34 @@ struct HostProcessingNotice {
         updatePlayback()
     }
 
-    private func closeEditor(_ id: UUID) {
-        openingEditors[id] = nil
-        editors[id]?.window.close()
+    private func discard(_ key: SlotKey) {
+        sessions[key]?.window?.close()
+        sessions.removeValue(forKey: key)?.task?.cancel()
     }
 
-    private func closeEditors(for devices: Set<String>) {
-        for uid in devices { profiles[uid]?.slots.forEach { closeEditor($0.id) } }
+    private func discardSessions(for uid: String) {
+        for key in sessions.keys where key.uid == uid { discard(key) }
     }
-    private func stashEditorState(for ids: [UUID]) {
-        var updated = profiles, recoveredActiveEffect = false
-        for id in ids {
-            guard let editor = editors[id], let slots = updated[editor.deviceUID]?.slots,
-                  let index = slots.firstIndex(where: { $0.id == id }) else { continue }
-            var slot = slots[index]
+
+    private func stashEditorState(for selected: SlotKey? = nil) {
+        var updated = profiles, recovered = false
+        for (key, session) in sessions where session.window != nil && (selected == nil || key == selected) {
+            guard let index = updated[key.uid]?.slots.firstIndex(where: { $0.id == key.id }),
+                  var slot = updated[key.uid]?.slots[index] else { continue }
             do {
-                guard let state = try editor.effect.changedState(for: slot) else { continue }
+                guard let state = try session.effect?.changedState(for: slot) else { continue }
                 if slot.migrationIssue != nil {
                     slot.migrationIssue = nil
                     slot.isBypassed = false
-                    if let runtime = effectsByOutput[editor.deviceUID] {
-                        runtime.slots[id] = OutputEffects.Slot(layout: editor.spatialLayout, unit: editor.effect)
-                        setEffectIssue(nil, slot: id, deviceUID: editor.deviceUID)
-                        recoveredActiveEffect = true
-                    }
+                    sessions[key]?.issue = nil
+                    recovered = true
                 }
                 slot.state = state
-                updated[editor.deviceUID]?.slots[index] = slot
-            } catch { setEffectIssue("Audio Unit settings could not be saved.", slot: id, deviceUID: editor.deviceUID) }
+                updated[key.uid]?.slots[index] = slot
+            } catch { sessions[key]?.issue = "Audio Unit settings could not be saved." }
         }
         saveIfChanged(updated)
-        if recoveredActiveEffect { Task { [weak self] in self?.updatePlayback() } }
+        if recovered { Task { [weak self] in self?.updatePlayback() } }
     }
 
     private func saveIfChanged(_ updated: [String: DeviceProfile]) {

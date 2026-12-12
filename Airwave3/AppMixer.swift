@@ -5,12 +5,6 @@ struct AppMixerOutput: Codable, Equatable {
     let uid, name: String
 }
 
-struct AppMixerRouting {
-    var system: [AppMixerSource] = []
-    var pinned: [String: [AppMixerSource]] = [:]
-    var adjustedProcessIDs: Set<AudioObjectID> = []
-}
-
 struct AppMixerRow: Identifiable, Equatable {
     let id, name: String
     let icon: NSImage?
@@ -82,28 +76,32 @@ struct AppMixerApplication {
         }
     }
     var requiresRouting: Bool { !recent.isEmpty || !adjustments.isEmpty }
-    var sources: [AppMixerSource] { routing(to: [], systemOutputUID: nil).system }
-    func routing(to availablePins: Set<String>, systemOutputUID: String?) -> AppMixerRouting {
-        var routing = AppMixerRouting()
+    func routing(to output: OutputDevice, previouslyMuted: Set<AudioObjectID> = [],
+                 destination: (String) -> OutputDevice?) -> (system: PlaybackRouteConfiguration,
+                 pinned: [String: PlaybackRouteConfiguration], adjustedProcessIDs: Set<AudioObjectID>) {
+        var system = PlaybackRouteConfiguration(output: output), pinned: [String: PlaybackRouteConfiguration] = [:]
+        var adjusted = Set<AudioObjectID>()
         for (index, slot) in tapSlots.enumerated() {
             let id = "Mixer slot \(index + 1)"
             let application = slot.applicationID.flatMap { applications[$0] }
             let adjustment = slot.applicationID.flatMap { adjustments[$0] }
             let pin = adjustment?.output, processes = application?.processIDs.sorted() ?? []
-            if let pin, pin.uid != systemOutputUID, availablePins.contains(pin.uid), !processes.isEmpty {
-                routing.pinned[pin.uid, default: []].append(
+            if let pin, pin.uid != output.uid, !processes.isEmpty, let device = destination(pin.uid) {
+                pinned[pin.uid, default: .init(output: device, includeRemainder: false)].sources.append(
                     AppMixerSource(id: id, processIDs: processes, gain: slot.gain, capture: .processStereo))
-                routing.adjustedProcessIDs.formUnion(processes)
-                routing.system.append(AppMixerSource(id: id, processIDs: [], gain: slot.gain))
+                system.excludedProcessIDs.formUnion(processes)
+                adjusted.formUnion(processes)
+                system.sources.append(AppMixerSource(id: id, processIDs: [], gain: slot.gain))
             } else {
                 let nonSystem = application?.nonSystemProcessIDs ?? [], captureAll = pin != nil && !nonSystem.isEmpty
                 let local = captureAll ? processes : processes.filter { !nonSystem.contains($0) }
-                routing.system.append(AppMixerSource(id: id, processIDs: local, gain: slot.gain,
+                system.sources.append(AppMixerSource(id: id, processIDs: local, gain: slot.gain,
                                                      capture: captureAll ? .processStereo : .output))
-                if adjustment != nil { routing.adjustedProcessIDs.formUnion(local) }
+                if adjustment != nil { adjusted.formUnion(local) }
             }
         }
-        return routing
+        system.excludedProcessIDs.formUnion(previouslyMuted.subtracting(system.processIDs))
+        return (system, pinned, adjusted)
     }
 
     func setVolume(_ volume: Double, for id: String) {

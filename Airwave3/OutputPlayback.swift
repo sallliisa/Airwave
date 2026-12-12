@@ -1,6 +1,4 @@
 import CoreAudio
-import Foundation
-import Synchronization
 
 struct PlaybackRouteConfiguration: Equatable {
     let output: OutputDevice
@@ -15,38 +13,9 @@ struct PlaybackRouteConfiguration: Equatable {
         }
         return local.union(excludedProcessIDs)
     }
-}
-
-@MainActor final class OutputEffects {
-    final class Slot {
-        let layout: InputLayout?
-        var task: Task<Void, Never>?
-        var unit: LiveEffect?
-        init(layout: InputLayout?, unit: LiveEffect? = nil) {
-            self.layout = layout
-            self.unit = unit
-        }
-        deinit { task?.cancel() }
-        var failed: Bool { task == nil && unit == nil }
-        var renderStatus: OSStatus { unit?.stage.failure.load(ordering: .relaxed) ?? noErr }
-    }
-
-    let output: OutputDevice, isSystemOutput: Bool
-    let chain: RenderChain
-    var slots: [UUID: Slot] = [:]
-    init(output: OutputDevice, isSystemOutput: Bool, chain: RenderChain) {
-        self.output = output
-        self.isSystemOutput = isSystemOutput
-        self.chain = chain
-    }
 
     var surroundLayout: InputLayout? {
-        guard isSystemOutput, let layout = output.captureLayout, layout.channels.count > 2 else { return nil }
+        guard includeRemainder, let layout = output.captureLayout, layout.channels.count > 2 else { return nil }
         return layout
-    }
-
-    func invalidate() {
-        slots.removeAll()
-        chain.replace(with: [])
     }
 }
