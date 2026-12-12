@@ -35,10 +35,6 @@ struct HostProcessingNotice {
     @Published private(set) var outputVolumes: [String: Double] = [:]
     @Published private var profiles: [String: DeviceProfile] = [:]
     @Published private var connected: [OutputDevice] = []
-    private enum Playback {
-        case native, processing, failed
-        case checking(SystemAudioRoute, Date, NSSound?)
-    }
 
     private let store: ProfileStore, defaults: UserDefaults
     private let presetLibrary: PresetMigrationStore?, migrationWarning: String?
@@ -46,15 +42,13 @@ struct HostProcessingNotice {
     private var presetUpgrade: Task<Void, Never>?
     private let currentOutput: () throws -> OutputDevice
     private let availableOutputs: () -> [OutputDevice]
-    private let systemChain = RenderChain()
     private let effectCatalog: EffectCatalog
     private let mixer: AppMixer
     private let appPlaybackMute = SystemAudioRoute.AppPlaybackMute()
-    private typealias LiveRoute = (route: SystemAudioRoute, configuration: PlaybackRouteConfiguration,
-                                   lastCallbacks: UInt64, lastCallbackTime: Date)
     private typealias RouteRejection = (output: OutputDevice, failures: Int, retryAfter: Date)
 
-    private var routes: [String: LiveRoute] = [:]
+    private let systemChain = RenderChain()
+    private var outputs: [String: OutputRuntime] = [:]
     @Published private var rejectedOutputs: [String: RouteRejection] = [:]
     @Published private var rejectedSystemRoute: (configuration: PlaybackRouteConfiguration, reason: String)?
     private var lastDeviceScan = Date.distantPast
@@ -62,9 +56,12 @@ struct HostProcessingNotice {
     private var suspendedForSleep = false
     @Published private var storageError: String?
     private var storageReadOnly = false
-    private var effectsByOutput: [String: (plan: PlaybackRouteConfiguration, chain: RenderChain)] = [:]
+    private enum Playback {
+        case native, processing, failed
+        case starting(Task<Void, Never>)
+        case checking(SystemAudioRoute, Date, NSSound?)
+    }
     private var playback: Playback = .native
-    private var verificationStartup: Task<Void, Never>?
     @Published private var pendingCleanup: [SystemAudioRoute] = []
     private var captureVerified = false, recoveryAttempted = false
     private var heartbeat: Timer?
@@ -128,11 +125,7 @@ struct HostProcessingNotice {
         }
         rejectedOutputs.removeAll()
         if rejectedSystemRoute != nil { rejectedSystemRoute = nil }
-        if case .failed = playback {
-            setPlayback(.native)
-            captureVerified = false
-            recoveryAttempted = false
-        }
+        if case .failed = playback { resetCapture() }
         updatePlayback()
     }
 
@@ -203,7 +196,7 @@ struct HostProcessingNotice {
         rejectedOutputs[uid] = nil
         if rejectedSystemRoute != nil { rejectedSystemRoute = nil }
         recoveryAttempted = false
-        if uid == output?.uid, case .failed = playback { setPlayback(.native) }
+        if uid == output?.uid, case .failed = playback { stopPlayback() }
         updatePlayback()
     }
 
@@ -261,7 +254,7 @@ struct HostProcessingNotice {
         if !enabled, case .failed = captureCheck { captureCheck = .idle }
         rejectedOutputs.removeAll()
         recoveryAttempted = false
-        setPlayback(.native)
+        stopPlayback()
         updatePlayback()
     }
 
@@ -296,18 +289,17 @@ struct HostProcessingNotice {
 
     func openEditingEditor(_ id: UUID) {
         guard let uid = editingDeviceUID, let slot = effectSlot(id, for: uid) else { return }
-        let key = SlotKey(uid: uid, id: id)
-        let session = sessions[key], runtime = effectsByOutput[uid]?.plan
+        let key = SlotKey(uid: uid, id: id), session = sessions[key], plan = outputs[uid]?.plan
         if let window = session?.window { return window.makeKeyAndOrderFront(nil) }
-        guard session?.task == nil, runtime == nil || slot.migrationIssue != nil || session?.effect != nil else { return }
-        load(slot, for: uid, layout: session?.effect == nil ? runtime?.surroundLayout : session?.layout, editing: true)
+        guard session?.task == nil, plan == nil || slot.migrationIssue != nil || session?.effect != nil else { return }
+        load(key, layout: session?.effect == nil ? plan?.surroundLayout : session?.layout, editing: true)
     }
 
-    private func load(_ slot: EffectSlot, for uid: String, layout: InputLayout?, editing: Bool) {
-        let runtime = effectsByOutput[uid]?.plan, device = runtime?.output ?? connectedDevice(uid)
-        let key = SlotKey(uid: uid, id: slot.id)
-        let live = sessions[key]?.effect, profile = profiles[uid]
-        let channels = !editing && runtime?.includeRemainder == false ? 2 : device?.capturedChannelCount
+    private func load(_ key: SlotKey, layout: InputLayout?, editing: Bool = false) {
+        let uid = key.uid, plan = outputs[uid]?.plan
+        guard let slot = effectSlot(key.id, for: uid) else { return }
+        let device = plan?.output ?? connectedDevice(uid), profile = profiles[uid], live = sessions[key]?.effect
+        let channels = !editing && plan?.includeRemainder == false ? 2 : device?.capturedChannelCount
         let task = Task(priority: .userInitiated) { [weak self, instantiate = effectCatalog.instantiate] in
             if editing && slot.component.isBuiltIn { await self?.presetUpgrade?.value }
             guard !Task.isCancelled else { return }
@@ -370,7 +362,7 @@ struct HostProcessingNotice {
               let key = sessions.first(where: { $0.value.window === window })?.key else { return }
         stashEditorState(for: key)
         sessions[key]?.window = nil
-        if effectsByOutput[key.uid] == nil || effectSlot(key.id, for: key.uid)?.migrationIssue != nil {
+        if outputs[key.uid] == nil || effectSlot(key.id, for: key.uid)?.migrationIssue != nil {
             if sessions[key]?.issue == nil { sessions[key] = nil }
             else { sessions[key]?.effect = nil }
         }
@@ -397,15 +389,19 @@ struct HostProcessingNotice {
     func suspendForSleep() {
         guard !suspendedForSleep else { return }
         suspendedForSleep = true
-        captureVerified = false
         captureCheck = .idle
-        setPlayback(.native)
+        resetCapture()
+    }
+
+    private func resetCapture(recovering: Bool = false) {
+        recoveryAttempted = recovering
+        captureVerified = false
+        stopPlayback()
     }
 
     func resumeAfterWake() {
         guard suspendedForSleep else { return }
         suspendedForSleep = false
-        recoveryAttempted = false
         refreshHardware()
     }
 
@@ -416,8 +412,7 @@ struct HostProcessingNotice {
         stashEditorState()
         heartbeat?.invalidate()
         heartbeat = nil
-        setPlayback(.native)
-        synchronizeEffects([])
+        clearOutputs()
         if !pendingCleanup.isEmpty { pendingCleanup.removeAll { $0.stop() } }
     }
 
@@ -426,7 +421,7 @@ struct HostProcessingNotice {
         if !pendingCleanup.isEmpty { pendingCleanup.removeAll { $0.stop() } }
         refreshHardware(scanDevices: Date().timeIntervalSince(lastDeviceScan) >= 2)
         stashEditorState()
-        for runtime in effectsByOutput.values { runtime.chain.reclaim() }
+        for runtime in outputs.values { runtime.chain.reclaim() }
         switch playback {
         case .checking(let route, let started, _):
             if route.hasIOFailure {
@@ -434,13 +429,18 @@ struct HostProcessingNotice {
             } else if route.receivedSignal {
                 captureVerified = true
                 captureCheck = .verified
-                setPlayback(.native)
+                stopPlayback()
                 updatePlayback()
             } else if captureCheck == .checking, Date().timeIntervalSince(started) > 5 {
                 failPlayback("No audio captured. Play something or check System Audio Recording permission.")
             }
-        case .processing: checkRunningRoutes()
-        case .native, .failed: break
+        case .processing:
+            guard let stalled = outputs.values.first(where: { $0.stalled() }) else { return }
+            if !stalled.plan.includeRemainder { return rejectPin(stalled) }
+            if recoveryAttempted { return failPlayback("System audio stopped reaching the host.") }
+            resetCapture(recovering: true)
+            updatePlayback()
+        case .native, .starting, .failed: break
         }
     }
 
@@ -449,8 +449,9 @@ struct HostProcessingNotice {
         let next = try? currentOutput(), changed = next != output
         if changed {
             let followsOutput = editingDeviceUID == nil || editingDeviceUID == output?.uid
-            for uid in [output?.uid, next?.uid].compactMap({ $0 }) { discardSessions(for: uid) }
-            setPlayback(.native, keepAppPlaybackMuted: next != nil && isEnabled && captureVerified)
+            stopPlayback(keepAppPlaybackMuted: next != nil && isEnabled && captureVerified)
+            if let uid = output?.uid { removeOutput(uid) }
+            if let uid = next?.uid { discardSessions(for: uid) }
             output = next
             if followsOutput { editingDeviceUID = next?.uid }
             rejectedOutputs.removeAll()
@@ -467,27 +468,22 @@ struct HostProcessingNotice {
         updateMixer { $0.scan(output: output) }
     }
 
-    private func synchronizeEffects(_ plans: [PlaybackRouteConfiguration]) {
-        for (uid, old) in effectsByOutput where !plans.contains(where: {
-            $0.output == old.plan.output && $0.includeRemainder == old.plan.includeRemainder
-        }) {
+    private func prepare(_ plan: PlaybackRouteConfiguration) -> OutputRuntime {
+        let uid = plan.output.uid
+        let runtime: OutputRuntime
+        if let old = outputs[uid], old.plan.output == plan.output, old.plan.includeRemainder == plan.includeRemainder {
+            runtime = old
+            runtime.plan = plan
+        } else {
             discardSessions(for: uid)
-            effectsByOutput.removeValue(forKey: uid)?.chain.replace(with: [])
+            runtime = OutputRuntime(plan, chain: plan.includeRemainder ? systemChain : RenderChain(), replacing: outputs[uid])
+            outputs[uid] = runtime
         }
-        for plan in plans {
-            let uid = plan.output.uid
-            if effectsByOutput[uid] == nil { discardSessions(for: uid) }
-            let chain = effectsByOutput[uid]?.chain ?? (plan.includeRemainder ? systemChain : RenderChain())
-            effectsByOutput[uid] = (plan, chain)
-            reconcileEffects(plan, chain: chain)
-        }
-    }
-
-    private func reconcileEffects(_ runtime: PlaybackRouteConfiguration, chain: RenderChain) {
-        let uid = runtime.output.uid, slots = profiles[uid]?.slots ?? []
+        runtime.plan.outputChannels = profiles[uid]?.outputChannels
+        let slots = profiles[uid]?.slots ?? []
         var active: [LiveEffect] = []
         for slot in slots where slot.migrationIssue == nil {
-            let layout = active.isEmpty && !slot.isBypassed && slot.component == .airwaveSpatial ? runtime.surroundLayout : nil
+            let layout = active.isEmpty && !slot.isBypassed && slot.component == .airwaveSpatial ? plan.surroundLayout : nil
             let key = SlotKey(uid: uid, id: slot.id)
             if let prepared = sessions[key] {
                 let failure = prepared.renderStatus
@@ -504,9 +500,10 @@ struct HostProcessingNotice {
                 discard(key)
             }
             guard components.contains(where: { $0.id == slot.component }) else { continue }
-            load(effectSlot(slot.id, for: uid) ?? slot, for: uid, layout: layout, editing: false)
+            load(key, layout: layout)
         }
-        chain.replace(with: active)
+        runtime.chain.replace(with: active)
+        return runtime
     }
 
     func updateMixer(_ change: (AppMixer) -> Void) {
@@ -523,52 +520,39 @@ struct HostProcessingNotice {
 
     private func updatePlayback() {
         guard !suspendedForSleep, pendingCleanup.isEmpty else { return }
-        guard let output else {
-            setPlayback(.native)
-            synchronizeEffects([])
-            return
-        }
+        guard let output else { return clearOutputs() }
         let previous = appPlaybackMute.processIDs
         let routing = mixer.routing(to: output, previouslyMuted: previous) { uid in
             if let rejection = rejectedOutputs[uid], rejection.retryAfter > .now { return nil }
             guard let device = connectedDevice(uid), device.canRouteApps else { return nil }
             return device
         }
-        var plans = [routing.system] + routing.pinned.values.sorted { $0.output.uid < $1.output.uid }
-        for i in plans.indices { plans[i].outputChannels = profiles[plans[i].output.uid]?.outputChannels }
-        synchronizeEffects(plans)
-        let primary = plans[0]
-        guard isEnabled, systemChain.hasEffects || mixer.requiresRouting || primary.outputChannels != nil else {
-            if captureCheck == .checking { return }
-            setPlayback(.native)
-            return
-        }
-        guard verificationStartup == nil else { return }
-        if case .checking = playback { return }
-        if case .failed = playback { return }
-        guard captureVerified else { return startCheck(output, explicit: false) }
-        appPlaybackMute.update(previous.union(routing.adjustedProcessIDs))
+        let primary = prepare(routing.system)
+        let pins = routing.pinned.values.sorted { $0.output.uid < $1.output.uid }.map(prepare)
+        let ready = readyToRoute(primary)
+        if ready { appPlaybackMute.update(previous.union(routing.adjustedProcessIDs)) }
+        for uid in outputs.keys where uid != output.uid && routing.pinned[uid] == nil { removeOutput(uid) }
+        guard ready else { return }
         defer {
-            let renderedProcesses = Set(routes.values.flatMap(\.configuration.processIDs))
-            appPlaybackMute.update(routing.adjustedProcessIDs.intersection(renderedProcesses))
+            let rendered = outputs.values.flatMap { $0.applied?.processIDs ?? [] }
+            appPlaybackMute.update(routing.adjustedProcessIDs.intersection(rendered))
         }
-        for (uid, running) in routes where uid != output.uid {
-            if let pin = routing.pinned[uid], Set(pin.processIDs).isSuperset(of: running.configuration.processIDs) { continue }
-            retireRoute(uid)
+        for pin in pins {
+            if let old = pin.applied, !Set(pin.plan.processIDs).isSuperset(of: old.processIDs) { pin.retire(stop) }
         }
-        guard pendingCleanup.isEmpty, primary != rejectedSystemRoute?.configuration else { return }
-        for plan in plans {
-            let uid = plan.output.uid
+        guard pendingCleanup.isEmpty, primary.plan != rejectedSystemRoute?.configuration else { return }
+        for runtime in [primary] + pins {
+            let uid = runtime.plan.output.uid
             do {
-                try applyRoute(plan)
+                try runtime.apply(stop: stop)
                 guard pendingCleanup.isEmpty else { return }
                 if rejectedSystemRoute != nil { rejectedSystemRoute = nil }
                 if rejectedOutputs[uid] != nil { rejectedOutputs[uid] = nil }
             } catch {
-                if uid != output.uid {
-                    rejectPinnedRoute(plan.output)
-                } else if routes[uid] != nil {
-                    rejectedSystemRoute = (primary, "Mixer couldn’t update. \(error.localizedDescription)")
+                if runtime !== primary {
+                    rejectPin(runtime)
+                } else if runtime.applied != nil {
+                    rejectedSystemRoute = (primary.plan, "Mixer couldn’t update. \(error.localizedDescription)")
                 } else { failPlayback(error.localizedDescription) }
                 return
             }
@@ -577,77 +561,54 @@ struct HostProcessingNotice {
         if captureCheck != .verified { captureCheck = .verified }
     }
 
-    private func applyRoute(_ configuration: PlaybackRouteConfiguration) throws {
-        let uid = configuration.output.uid
-        guard let chain = effectsByOutput[uid]?.chain else { return }
-        if let previous = routes[uid] {
-            if previous.configuration == configuration { return }
-            do {
-                if try previous.route.retarget(from: previous.configuration, to: configuration) {
-                    routes[uid]?.configuration = configuration
-                    return
-                }
-            } catch {
-                retireRoute(uid)
-                guard pendingCleanup.isEmpty else { return }
-            }
+    private func readyToRoute(_ primary: OutputRuntime) -> Bool {
+        guard isEnabled, primary.chain.hasEffects || mixer.requiresRouting || primary.plan.outputChannels != nil else {
+            if captureCheck != .checking { stopPlayback() }
+            return false
         }
-        let route = try SystemAudioRoute(configuration, render: chain.render)
-        retireRoute(uid)
-        guard pendingCleanup.isEmpty else { return }
-        do { try route.start() }
-        catch {
-            stop(route)
-            throw error
+        switch playback {
+        case .native where !captureVerified: startCheck(primary.plan.output, explicit: false)
+        case .native, .processing: return true
+        case .starting, .checking, .failed: break
         }
-        routes[uid] = LiveRoute(route: route, configuration: configuration,
-                                lastCallbacks: chain.callbacks.load(ordering: .relaxed), lastCallbackTime: .now)
+        return false
     }
 
-    private func retireRoute(_ uid: String) {
-        if let running = routes.removeValue(forKey: uid) { stop(running.route) }
+    private func removeOutput(_ uid: String) {
+        discardSessions(for: uid)
+        guard let runtime = outputs.removeValue(forKey: uid) else { return }
+        runtime.chain.replace(with: [])
+        runtime.retire(stop)
     }
-    private func stop(_ route: SystemAudioRoute) {
-        if !route.stop() { pendingCleanup.append(route) }
+
+    @discardableResult private func stop(_ route: SystemAudioRoute) -> Bool {
+        if route.stop() { return true }
+        pendingCleanup.append(route)
+        return false
     }
-    private func rejectPinnedRoute(_ output: OutputDevice) {
-        let uid = output.uid
-        retireRoute(uid)
+    private func rejectPin(_ runtime: OutputRuntime) {
+        let output = runtime.plan.output, uid = output.uid
+        runtime.retire(stop)
         let failures = (rejectedOutputs[uid]?.failures ?? 0) + 1
         let retryAfter = failures < 3 ? Date().addingTimeInterval(failures == 1 ? 2 : 6) : .distantFuture
         rejectedOutputs[uid] = (output, failures, retryAfter)
         updatePlayback()
     }
 
-    private func checkRunningRoutes() {
-        for (uid, running) in routes {
-            guard let runtime = effectsByOutput[uid] else { continue }
-            let callbacks = runtime.chain.callbacks.load(ordering: .relaxed)
-            if running.route.hasIOFailure ||
-                (callbacks == running.lastCallbacks && Date().timeIntervalSince(running.lastCallbackTime) > 3) {
-                if running.configuration.includeRemainder { return restartInterruptedRoute() }
-                return rejectPinnedRoute(running.configuration.output)
-            }
-            if callbacks != running.lastCallbacks {
-                routes[uid]?.lastCallbacks = callbacks
-                routes[uid]?.lastCallbackTime = Date()
-            }
-        }
-    }
-
     private func startCheck(_ output: OutputDevice, explicit: Bool) {
-        if verificationStartup?.isCancelled == false {
-            captureCheck = .checking
+        let busy = CaptureCheckStatus.failed("Wait for the audio route to recover, then test again.")
+        if case .starting(let task) = playback {
+            captureCheck = task.isCancelled ? busy : .checking
             return
         }
-        if verificationStartup == nil { setPlayback(.native) }
-        guard verificationStartup == nil, pendingCleanup.isEmpty else {
-            if explicit { captureCheck = .failed("Wait for the audio route to recover, then test again.") }
+        stopPlayback()
+        guard pendingCleanup.isEmpty else {
+            if explicit { captureCheck = busy }
             return
         }
         if explicit { captureCheck = .checking }
         let config = PlaybackRouteConfiguration(output: output, outputChannels: profiles[output.uid]?.outputChannels)
-        verificationStartup = Task.detached(priority: .userInitiated) { [weak self] in
+        playback = .starting(Task.detached(priority: .userInitiated) { [weak self] in
             var route: SystemAudioRoute?
             do {
                 try Task.checkCancellation()
@@ -655,18 +616,16 @@ struct HostProcessingNotice {
                 route = created
                 try Task.checkCancellation()
                 try created.start()
-                guard await self?.acceptCheck(created) == true else { throw CancellationError() }
+                guard await self?.acceptCurrentCheck(created) == true else { throw CancellationError() }
             } catch {
                 let cleanup = route.flatMap { $0.stop() ? nil : $0 }
                 await self?.finishStartup(error.localizedDescription, cleanup: cleanup)
             }
-        }
+        })
     }
 
-    // The worker relinquishes the route only if this check is still current.
-    private func acceptCheck(_ route: SystemAudioRoute) -> Bool {
+    private func acceptCurrentCheck(_ route: SystemAudioRoute) -> Bool {
         guard !Task.isCancelled else { return false }
-        verificationStartup = nil
         let sound = captureCheck == .checking ? NSSound(contentsOfFile: "/System/Library/Sounds/Pop.aiff", byReference: true) : nil
         playback = .checking(route, Date(), sound)
         sound?.volume = 0.18
@@ -675,36 +634,35 @@ struct HostProcessingNotice {
     }
 
     private func finishStartup(_ reason: String, cleanup: SystemAudioRoute?) {
-        verificationStartup = nil
+        playback = .native
         if let cleanup { pendingCleanup.append(cleanup) }
         if Task.isCancelled { updatePlayback() }
         else { failPlayback(reason) }
     }
 
-    private func restartInterruptedRoute() {
-        if recoveryAttempted { return failPlayback("System audio stopped reaching the host.") }
-        recoveryAttempted = true
-        captureVerified = false
-        setPlayback(.native)
-        updatePlayback()
-    }
-
     private func failPlayback(_ reason: String) {
         captureCheck = .failed(reason)
-        setPlayback(.failed)
+        stopPlayback()
+        playback = .failed
     }
 
-    private func setPlayback(_ next: Playback, keepAppPlaybackMuted: Bool = false) {
-        verificationStartup?.cancel()
+    private func clearOutputs() {
+        stopPlayback()
+        outputs.keys.forEach(removeOutput)
+    }
+
+    private func stopPlayback(keepAppPlaybackMuted: Bool = false) {
         if captureCheck == .checking { captureCheck = .idle }
-        if case .checking(let route, _, let sound) = playback {
+        switch playback {
+        case .starting(let task): return task.cancel()
+        case .checking(let route, _, let sound):
             stop(route)
             sound?.stop()
+        case .native, .processing, .failed: break
         }
-        for running in routes.values { stop(running.route) }
-        routes.removeAll()
+        playback = .native
+        for runtime in outputs.values { runtime.retire(stop) }
         if !keepAppPlaybackMuted || !pendingCleanup.isEmpty { appPlaybackMute.update([]) }
-        playback = next
         if rejectedSystemRoute != nil { rejectedSystemRoute = nil }
     }
 
