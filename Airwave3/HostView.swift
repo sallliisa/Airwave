@@ -893,13 +893,13 @@ struct EffectChain: View {
                 .lineLimit(1).padding(.leading, 12).padding(.trailing, actionsWidth + 20)
                 .frame(maxWidth: .infinity, minHeight: height, alignment: .leading).contentShape(.rect)
             }
-            .buttonStyle(.plain).modifier(FocusRing(radius: 8))
-            .modifier(HoverFill(opacity: drag == nil ? 0.044 : 0)).controlTitle("Open \(slot.name) controls")
+            .buttonStyle(.plain).modifier(FocusRing(radius: 8)).controlTitle("Open \(slot.name) controls")
             .accessibilityValue(slot.isBypassed ? "Bypassed" : "Enabled").accessibilityIdentifier("open-editor")
             .overlay {
                 CardPointer(click: openEditor, start: { start(slot.id, $0, $1) }, move: { drag?.pointer = $0 }, end: endDrag)
                     .accessibilityHidden(true)
             }
+            .modifier(HoverFill(opacity: drag == nil ? 0.044 : 0))
             HStack(spacing: 2) {
                 if let issue {
                     NoticeButton(notice: .init(message: issue)).frame(width: 32)
