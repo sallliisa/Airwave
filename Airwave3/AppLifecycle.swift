@@ -3,8 +3,16 @@ import Combine
 import ServiceManagement
 
 enum ShellPage: Equatable {
-    case setup, effects, mixer, settings
-    static func initial(_ complete: Bool) -> Self { complete ? .effects : .setup }
+    case setup, mixer, effects, settings, outputChannels
+
+    static let tabs: [(page: Self, title: String, icon: String, id: String)] = [
+        (.mixer, "Mixer", "slider.vertical.3", "app-mixer"),
+        (.effects, "Effects", "slider.horizontal.3", "effects"),
+        (.settings, "Settings", "gearshape", "application-settings")
+    ]
+    static let firstTab = tabs[0].page
+    static func initial(_ complete: Bool) -> Self { complete ? firstTab : .setup }
+    var selectedTab: Self { self == .outputChannels ? .settings : self }
 }
 
 @MainActor protocol HostLoginItem: AnyObject {
@@ -29,7 +37,7 @@ extension SMAppService: HostLoginItem {}
     private static let menuBarKey = "Host.Application.ShowInMenuBar"
     private static let initialLoginPreferenceKey = "Host.Application.InitialLoginPreferenceApplied"
     private let defaults: UserDefaults, loginItem: any HostLoginItem
-    private var setupReturnPage: ShellPage = .effects
+    private var setupReturnPage: ShellPage = .firstTab
     init(defaults: UserDefaults, loginItem: any HostLoginItem, initialSetupCompleted: Bool = false) {
         self.defaults = defaults
         self.loginItem = loginItem
@@ -44,7 +52,7 @@ extension SMAppService: HostLoginItem {}
 
     func showSetup() {
         if setupCompleted, page != .setup {
-            setupReturnPage = page
+            setupReturnPage = page.selectedTab
             setupCheckpoint = .welcome
         }
         page = .setup
@@ -55,7 +63,7 @@ extension SMAppService: HostLoginItem {}
         defaults.set(showsMenuBar, forKey: Self.menuBarKey)
         setupCompleted = true
         defaults.set(true, forKey: Self.setupCompletedKey)
-        page = .effects
+        page = .firstTab
     }
 
     static func applyUpgradePreferences(to defaults: UserDefaults, completed: Bool?, showsMenuBar: Bool?) {

@@ -23,6 +23,8 @@ import XCTest
         let preset = editor.descendants(matching: .any)["eq-presets"]
         func openEditor() {
             app.launch()
+            XCTAssertTrue(app.scrollViews["app-mixer-list"].waitForExistence(timeout: 8))
+            app.buttons["effects"].click()
             let output = app.descendants(matching: .any)["current-output"]
             XCTAssertTrue(output.waitForExistence(timeout: 8))
             if output.value as? String != "Test Headphones" {

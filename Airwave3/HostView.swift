@@ -56,6 +56,7 @@ struct HostWindow: View {
     let requestQuit: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmsQuit = false
+    @State private var configuring: HostDeviceTarget?
     var pageFade: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.16) }
     private var setup: Bool { shell.page == .setup }
     private var reveal: AnyTransition {
@@ -69,7 +70,12 @@ struct HostWindow: View {
                 if setup {
                     setupView.transition(reveal)
                 } else {
-                    workspace.transition(reveal)
+                    ZStack(alignment: .topLeading) {
+                        pageContent.padding([.top, .horizontal], 24).id(shell.page).transition(.opacity)
+                    }
+                    .animation(pageFade, value: shell.page)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .transition(reveal)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -84,26 +90,15 @@ struct HostWindow: View {
         } message: { Text("Audio processing will stop.") }
     }
 
-    private var workspace: some View {
-        // Keep each tab's layout inside its fade, separate from the whole workspace's setup transition.
-        let selected = setup ? ShellPage.effects : shell.page
-        return ZStack(alignment: .topLeading) {
-            pageContent(selected).id(selected).transition(.opacity)
-        }
-        .animation(setup ? nil : pageFade, value: selected)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    @ViewBuilder private func pageContent(_ page: ShellPage) -> some View {
-        switch page {
+    @ViewBuilder private var pageContent: some View {
+        switch shell.page {
         case .setup: EmptyView()
-        case .effects: EffectsPage(host: host).padding([.top, .horizontal], 24)
+        case .effects: EffectsPage(host: host)
         case .mixer:
             hostPage(title: "Mixer", subtitle: "Set volume and output for individual apps.") {
                 ScrollView { Mixer(host: host, compact: false) }.audioScroll().accessibilityIdentifier("app-mixer-list")
             }
-            .padding([.top, .horizontal], 24)
-        case .settings: settings.padding(24)
+        case .settings, .outputChannels: settings.padding(.bottom, 24)
         }
     }
 
@@ -126,9 +121,7 @@ struct HostWindow: View {
                     setupProgress.transition(reveal)
                 } else {
                     HStack(spacing: 4) {
-                        tab(.mixer, "Mixer", "slider.vertical.3", "app-mixer")
-                        tab(.effects, "Effects", "slider.horizontal.3", "effects")
-                        tab(.settings, "Settings", "gearshape", "application-settings")
+                        ForEach(ShellPage.tabs, id: \.page) { tab($0.page, $0.title, $0.icon, $0.id) }
                     }
                     .transition(reveal)
                 }
@@ -162,8 +155,8 @@ struct HostWindow: View {
     }
 
     private func tab(_ page: ShellPage, _ title: String, _ icon: String, _ id: String) -> some View {
-        let selected = shell.page == page
-        return Button { shell.page = page } label: {
+        let selected = shell.page.selectedTab == page
+        return Button { if !selected { shell.page = page } } label: {
             Label(title, systemImage: icon).font(.subheadline.weight(.semibold))
                 .foregroundStyle(selected ? Color.primary : .secondary)
                 .padding(.horizontal, 12).frame(height: 34).modifier(HoverFill(selected: selected, opacity: 0.036))
@@ -172,66 +165,119 @@ struct HostWindow: View {
     }
 
     var preferences: some View {
-        VStack(spacing: 0) {
+        settingsGroup {
             hostSettingsRow(icon: "play.circle.fill", title: "Launch at Login", subtitle: shell.loginItemError,
                             iconColor: shell.loginItemError == nil ? .secondary : .orange) {
                 Toggle("Launch at Login", isOn: Binding(get: { shell.launchesAtLogin }, set: shell.setLaunchAtLogin))
                     .accessibilityIdentifier("launch-at-login")
             }
-            Divider().padding(.leading, 42)
             hostSettingsRow(icon: "menubar.rectangle", title: "Show in Menu Bar") {
                 Toggle("Show in Menu Bar", isOn: $shell.showsMenuBar).accessibilityIdentifier("show-in-menu-bar")
             }
+            if shell.page == .settings {
+                settingsLink("speaker.wave.2", "Output Channels") { shell.page = .outputChannels }
+                    .accessibilityIdentifier("output-channels")
+            }
         }
-        .labelsHidden().toggleStyle(.switch).hostPanel()
+        .labelsHidden().toggleStyle(.switch)
     }
 
     private var settings: some View {
-        hostPage(title: "Settings", subtitle: "Manage startup, menu bar access, and updates.") {
-            ScrollView {
-                VStack(spacing: 16) {
-                    preferences
-                    VStack(spacing: 0) {
-                        Button(action: shell.showSetup) {
-                            hostSettingsRow(icon: "wrench.and.screwdriver", title: "Setup & Troubleshooting") {
-                                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary).accessibilityHidden(true)
+        let showsChannels = shell.page == .outputChannels
+        return hostPage(title: showsChannels ? "Output Channels" : "Settings",
+                        backToSettings: showsChannels ? { shell.page = .settings } : nil) {
+            if showsChannels {
+                let devices = host.outputDevices
+                if devices.isEmpty {
+                    emptyState("speaker.slash", "No audio output")
+                } else {
+                    settingsScroll { settingsGroup { ForEach(devices, content: outputRow) } }.audioScroll()
+                }
+            } else {
+                settingsScroll {
+                    VStack(spacing: 16) {
+                        preferences
+                        settingsGroup {
+                            settingsLink("wrench.and.screwdriver", "Setup & Troubleshooting", action: shell.showSetup)
+                                .accessibilityIdentifier("setup-troubleshooting")
+                            hostSettingsRow(icon: "arrow.trianglehead.clockwise.rotate.90", title: "Software Update",
+                                            subtitle: updates.statusLabel, trailing: updateControl)
+                            hostSettingsRow(icon: "info", title: "Version") {
+                                Text(updates.installedVersion).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                             }
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain).accessibilityLabel("Setup & Troubleshooting")
-                        .accessibilityIdentifier("setup-troubleshooting")
-                        Divider().padding(.leading, 42)
-                        hostSettingsRow(icon: "arrow.trianglehead.clockwise.rotate.90", title: "Software Update",
-                                        subtitle: updates.statusLabel) {
-                            if !updates.isAvailable {
-                                Text("Unavailable in this build").font(.callout).foregroundStyle(.secondary)
-                            } else if updates.isChecking {
-                                ProgressView().controlSize(.small).accessibilityLabel("Checking for updates")
-                            } else {
-                                Button(updates.actionTitle) { updates.checkForUpdates(background: false) }
-                                    .controlSize(.small).disabled(!updates.canCheck).accessibilityIdentifier("check-for-updates")
-                            }
-                        }
-                        Divider().padding(.leading, 42)
-                        hostSettingsRow(icon: "info", title: "Version") {
-                            Text(updates.installedVersion).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
-                    .hostPanel()
                 }
-                .frame(maxWidth: 520).frame(maxWidth: .infinity).padding(.top, 4)
             }
         }
+        .sheet(item: $configuring) { target in
+            let pair = target.outputChannels ?? target.preferredOutputChannels ?? .firstPair
+            OutputConfiguration(host: host, target: target, left: pair.left, right: pair.right)
+        }
+        .onDisappear { configuring = nil }
+    }
+
+    @ViewBuilder private func updateControl() -> some View {
+        if !updates.isAvailable {
+            Text("Unavailable in this build").font(.callout).foregroundStyle(.secondary)
+        } else if updates.isChecking {
+            ProgressView().controlSize(.small).accessibilityLabel("Checking for updates")
+        } else {
+            Button(updates.actionTitle) { updates.checkForUpdates(background: false) }
+                .controlSize(.small).disabled(!updates.canCheck).accessibilityIdentifier("check-for-updates")
+        }
+    }
+
+    private func outputRow(_ device: HostDeviceTarget) -> some View {
+        let (icon, status): (String, String?) = if !device.isConnected { ("cable.connector.slash", "Disconnected") }
+            else if device.isCurrent { ("speaker.wave.2.fill", "Current output") }
+            else { ("speaker", nil) }
+        return hostSettingsRow(icon: icon, title: device.name, iconStatus: status) {
+            if !device.assignableOutputChannels.isEmpty || device.outputChannels != nil {
+                Button("Configure…") { configuring = device }
+                    .controlSize(.small).accessibilityLabel("Configure \(device.name)")
+                    .accessibilityIdentifier("configure-output.\(device.id)")
+            }
+        }
+    }
+
+    private func settingsScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView { content().frame(maxWidth: 520).frame(maxWidth: .infinity).padding(.top, 4) }
+    }
+
+    private func settingsGroup(@ViewBuilder rows: () -> some View) -> some View {
+        VStack(spacing: 0) {
+            Group(subviews: rows()) { views in
+                ForEach(views) { row in
+                    if row.id != views.first?.id { Divider().padding(.leading, 42) }
+                    row
+                }
+            }
+        }
+        .hostPanel()
+    }
+
+    private func settingsLink(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            hostSettingsRow(icon: icon, title: title) {
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 }
 
 func hostSettingsRow(icon: String, title: String, subtitle: String? = nil, iconColor: Color = .secondary,
+                     iconStatus: String? = nil,
                      @ViewBuilder trailing: () -> some View) -> some View {
     HStack(spacing: 10) {
-        Image(systemName: icon).font(.system(size: 13)).foregroundStyle(iconColor).frame(width: 20).accessibilityHidden(true)
+        Image(systemName: icon).font(.system(size: 13)).foregroundStyle(iconColor).frame(width: 20)
+            .help(iconStatus ?? "").accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 1) {
             Text(title).font(.system(size: 12))
+                .accessibilityLabel(iconStatus.map { "\(title), \($0)" } ?? title)
             if let subtitle {
                 Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -249,11 +295,23 @@ private func hostBrand(size: CGFloat = 24) -> some View {
     }
 }
 
-func hostPage(title: String, subtitle: String, spacing: CGFloat = 14, @ViewBuilder content: () -> some View) -> some View {
+func hostPage(title: String, subtitle: String? = nil, spacing: CGFloat = 14,
+              backToSettings: (() -> Void)? = nil, @ViewBuilder content: () -> some View) -> some View {
     VStack(alignment: .leading, spacing: spacing) {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                if let backToSettings {
+                    Button(action: backToSettings) {
+                        Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
+                            .frame(width: 24, height: 24).modifier(HoverFill(radius: 6))
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).controlTitle("Back to Settings")
+                }
+                Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            }
+            if let subtitle {
+                Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
         content()
     }
@@ -295,14 +353,19 @@ private struct NoticeButton: View {
 
 private extension HostDeviceTarget {
     var resetTitle: String { isConnected ? "Reset Effects" : "Remove Saved Profile" }
+    var assignableOutputChannels: Range<Int> {
+        (2...16).contains(outputChannelCount) ? 1..<(outputChannelCount + 1) : 1..<1
+    }
 }
 
-private func emptyState(_ icon: String, _ title: String, _ detail: String, action: Button<Text>? = nil) -> some View {
+private func emptyState(_ icon: String, _ title: String, _ detail: String? = nil, action: Button<Text>? = nil) -> some View {
     VStack(spacing: 12) {
         Image(systemName: icon).font(.system(size: 30)).foregroundStyle(.secondary).accessibilityHidden(true)
         VStack(spacing: 5) {
             Text(title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let detail {
+                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .multilineTextAlignment(.center).frame(maxWidth: 290)
         if let action { action.buttonStyle(.bordered).padding(.top, 2) }
@@ -313,7 +376,6 @@ private func emptyState(_ icon: String, _ title: String, _ detail: String, actio
 private struct EffectsPage: View {
     @ObservedObject var host: HostController
     @State private var liveHovered = false
-    @State private var configuring: HostDeviceTarget?
     @State private var pending: HostDeviceTarget?
     var body: some View {
         let devices = host.outputDevices
@@ -322,16 +384,14 @@ private struct EffectsPage: View {
         let bar = deviceBar(devices, editing, live)
         hostPage(title: "Effects", subtitle: "Build an effect chain for each audio output.") {
             if host.editingSlots.isEmpty {
-                Group {
-                    if editing != nil {
-                        emptyState("slider.horizontal.3", "No effects yet", "Add an Audio Unit to process audio for this output.")
-                    } else if devices.isEmpty {
-                        emptyState("speaker.slash", "No audio output", "Connect a supported output to add effects.")
-                    } else {
-                        emptyState("speaker.wave.2", "Choose a device", "Pick an output to edit its effect chain.")
-                    }
+                let (icon, title, detail) = if editing != nil {
+                    ("slider.horizontal.3", "No effects yet", "Add an Audio Unit to process audio for this output.")
+                } else if devices.isEmpty {
+                    ("speaker.slash", "No audio output", "Connect a supported output to add effects.")
+                } else {
+                    ("speaker.wave.2", "Choose a device", "Pick an output to edit its effect chain.")
                 }
-                .overlay(alignment: .topLeading) { if !devices.isEmpty { bar } }
+                emptyState(icon, title, detail).overlay(alignment: .topLeading) { if !devices.isEmpty { bar } }
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     if !devices.isEmpty { bar }
@@ -340,10 +400,6 @@ private struct EffectsPage: View {
             }
         }
         .onChange(of: host.editingDeviceUID) { liveHovered = false }
-        .sheet(item: $configuring) { target in
-            let pair = target.outputChannels ?? target.preferredOutputChannels ?? .firstPair
-            OutputConfiguration(host: host, target: target, left: pair.left, right: pair.right)
-        }
         .confirmationDialog(pending?.resetTitle ?? "", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), titleVisibility: .visible, presenting: pending) { device in
@@ -402,9 +458,6 @@ private struct EffectsPage: View {
 
     private func deviceActions(_ device: HostDeviceTarget) -> some View {
         Actions(name: device.name, compact: true) {
-            Button("Configure Output…") { configuring = device }
-                .disabled(!(2...16).contains(device.outputChannelCount) && device.outputChannels == nil)
-            Divider()
             Button("\(device.resetTitle)…", role: .destructive) { pending = device }
                 .disabled(device.isConnected && host.editingSlots.isEmpty)
         }
@@ -421,11 +474,12 @@ private struct OutputConfiguration: View {
     @State private var error: String?
     var body: some View {
         let current = host.outputDevices.first { $0.id == target.id }
-        let count = current?.outputChannelCount ?? 0, channels = (2...16).contains(count) ? 1..<(count + 1) : 1..<1
+        let channels = current?.assignableOutputChannels ?? 1..<1
         let pair = StereoOutputChannels(left: left, right: right)
-        let validation: String? = if channels.isEmpty { "Reconnect this output to choose its channels." }
+        let validation: String? = if current?.isConnected != true { "Reconnect this output to choose its channels." }
+            else if channels.isEmpty { "This output does not support channel assignment." }
             else if left == right { "Choose different channels for left and right." }
-            else if !pair.isInRange(channelCount: count) { "The saved channel pair is unavailable on this output." }
+            else if !pair.isInRange(channelCount: channels.count) { "The saved channel pair is unavailable on this output." }
             else { nil }
         VStack(alignment: .leading, spacing: 16) {
             Text("Configure Output").font(.title2.weight(.semibold))
@@ -839,13 +893,13 @@ struct EffectChain: View {
                 .lineLimit(1).padding(.leading, 12).padding(.trailing, actionsWidth + 20)
                 .frame(maxWidth: .infinity, minHeight: height, alignment: .leading).contentShape(.rect)
             }
-            .buttonStyle(.plain).modifier(FocusRing(radius: 8))
-            .modifier(HoverFill(opacity: drag == nil ? 0.044 : 0)).controlTitle("Open \(slot.name) controls")
+            .buttonStyle(.plain).modifier(FocusRing(radius: 8)).controlTitle("Open \(slot.name) controls")
             .accessibilityValue(slot.isBypassed ? "Bypassed" : "Enabled").accessibilityIdentifier("open-editor")
             .overlay {
                 CardPointer(click: openEditor, start: { start(slot.id, $0, $1) }, move: { drag?.pointer = $0 }, end: endDrag)
                     .accessibilityHidden(true)
             }
+            .modifier(HoverFill(opacity: drag == nil ? 0.044 : 0))
             HStack(spacing: 2) {
                 if let issue {
                     NoticeButton(notice: .init(message: issue)).frame(width: 32)
