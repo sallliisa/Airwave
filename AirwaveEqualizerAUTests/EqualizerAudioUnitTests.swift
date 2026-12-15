@@ -115,4 +115,20 @@ final class EqualizerAudioUnitTests: AudioUnitTestCase {
             for (actual, value) in zip(samples, expected) { XCTAssertEqual(actual, value, accuracy: 2e-6, filter) }
         }
     }
+
+    func testExpressionEvaluationAndInlineExpansion() throws {
+        var expr = EqualizerConfigExpression(.init(sampleRate: 48_000, inputChannelCount: 6, deviceName: "Studio", deviceUID: "uid-1"))
+        XCTAssertEqual(try expr.evaluate("x = 2 + 3 * 4 ^ 2; x += 1; (int)(x / 2)"), .number(25))
+        XCTAssertEqual(try expr.evaluate("false and missingVar"), .bool(false))
+        XCTAssertEqual(try expr.evaluate("true or missingVar"), .bool(true))
+        XCTAssertEqual(try expr.evaluate("inputChannelCount == 6 ? sum({1, 2, 3}) : missingVar"), .number(6))
+        XCTAssertEqual(try expr.evaluate("a = {10, 20, 30}; sizeof(a) + a[1]"), .number(23))
+        XCTAssertEqual(try expr.evaluate("regexReplace(\"o+\", tolower(deviceName), \"0\")"), .string("studi0"))
+        XCTAssertEqual(try expr.evaluate("regexSearch(\"([a-z]+)-([0-9]+)\", deviceUID)[2]"), .string("1"))
+        XCTAssertEqual(try expr.evaluate("str2dbl(\" 3.5 \") + strlen(\"ab\") + (1 << 3)"), .number(13.5))
+        XCTAssertEqual(try expr.expandInline("Preamp: `x == 51 ? -6 : 0` dB"), "Preamp: -6 dB")
+        XCTAssertNoThrow(try EqualizerConfigExpression.validateSyntax("a = 1; false and unknownVar ? readRegString(\"k\") : {1, 2}[0]"))
+        XCTAssertThrowsError(try EqualizerConfigExpression.validateSyntax("1 = 2"))
+        XCTAssertThrowsError(try expr.evaluate("readRegString(\"k\")"))
+    }
 }

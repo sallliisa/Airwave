@@ -4,6 +4,13 @@ import AVFoundation
 nonisolated struct SpatialInputLayout {
     static let maximumChannelCount = 16
     let channelCount: Int, layout: InputLayout
+    var downmix: RenderResources<SpatialProcessor>.Downmix? {
+        if channelCount == 2 && layout.channels == [.FL, .FR] { return nil }
+        return { input, output, stride, frames in
+            StereoDownmixGains.downmix(input: input, channelCount: channelCount, speakers: layout.channels,
+                                       output: output, channelStride: stride, frameCount: frames)
+        }
+    }
     init?(format: AVAudioFormat) {
         let count = Int(format.channelCount)
         guard (1...Self.maximumChannelCount).contains(count) else { return nil }
@@ -20,7 +27,8 @@ nonisolated struct SpatialInputLayout {
     }
 }
 
-nonisolated final class SpatialProcessor {
+nonisolated final class SpatialProcessor: RenderProcessor {
+    typealias Layout = SpatialInputLayout
     private enum SpeakerFilter {
         case convolve(StereoConvolutionEngine)
         case downmix(left: Float, right: Float)
@@ -35,7 +43,7 @@ nonisolated final class SpatialProcessor {
     let tailFrames: Int
     private let filters: FilterBank, scratch: UnsafeMutablePointer<Float>
     init(wav: WAVData, sampleRate: Double, layout: SpatialInputLayout) throws {
-        let responses = try wav.responses(for: layout.layout, at: sampleRate)
+        let responses = try Self.responses(from: wav, for: layout.layout, at: sampleRate)
         let longestResponse = responses.values.map { max($0.left.count, $0.right.count) }.max() ?? 0
         // Longer responses use larger partitions to bound spectral work per block.
         let size = longestResponse <= 8192 ? 128 : 512
@@ -44,7 +52,7 @@ nonisolated final class SpatialProcessor {
         tailFrames = max(0, longestResponse - 1)
         func filter(_ left: [Float], _ right: [Float]) throws -> StereoConvolutionEngine {
             guard let engine = StereoConvolutionEngine(leftEarHRIR: left, rightEarHRIR: right, blockSize: size) else {
-                throw HRIRError("Failed to set up convolution: Could not prepare the stereo filters.")
+                throw EffectError.preset("Failed to set up convolution: Could not prepare the stereo filters.")
             }
             return engine
         }
@@ -61,6 +69,22 @@ nonisolated final class SpatialProcessor {
             })
         }
         scratch = .allocate(capacity: size * 2)
+    }
+
+    private static func responses(from wav: WAVData, for layout: InputLayout, at rate: Double) throws -> [VirtualSpeaker: (left: [Float], right: [Float])] {
+        func samples(_ index: Int) throws -> [Float] {
+            guard abs(wav.sampleRate - rate) > 0.01 else { return wav.audioData[index] }
+            return try Resampler.resampleHighQuality(input: wav.audioData[index], fromRate: wav.sampleRate, toRate: rate)
+        }
+        var result = [VirtualSpeaker: (left: [Float], right: [Float])]()
+        for speaker in layout.channels where result[speaker] == nil {
+            guard let (left, right) = speaker.hesuviChannels(count: wav.channelCount) else { continue }
+            guard left < wav.channelCount, right < wav.channelCount else {
+                throw EffectError.preset("Invalid channel mapping: HRIR indices (\(left), \(right)) out of range for \(wav.channelCount) channels")
+            }
+            result[speaker] = try (samples(left), samples(right))
+        }
+        return result
     }
     deinit { scratch.deallocate() }
     func reset() {

@@ -5,42 +5,39 @@ nonisolated struct EqualizerConfigExpression {
         case number(Double), bool(Bool), string(String), array([Value])
         var boolValue: Bool {
             switch self {
-            case let .number(value): return value != 0
-            case let .bool(value): return value
-            case let .string(value): return !value.isEmpty && value != "false" && value != "0"
-            case let .array(items): return !items.isEmpty
+            case .number(let value): value != 0
+            case .bool(let value): value
+            case .string(let value): !value.isEmpty && value != "false" && value != "0"
+            case .array(let items): !items.isEmpty
             }
         }
         var rendered: String {
             switch self {
-            case let .number(value):
-                if let integer = Int64(exactly: value) { return String(integer) }
-                return String(value)
-            case let .bool(value): return String(value)
-            case let .string(value): return value
-            case let .array(items): return "{" + items.map(\.rendered).joined(separator: ",") + "}"
+            case .number(let value): Int64(exactly: value).map(String.init) ?? String(value)
+            case .bool(let value): String(value)
+            case .string(let value): value
+            case .array(let items): "{" + items.map(\.rendered).joined(separator: ",") + "}"
             }
         }
         fileprivate func arraySize(depth: Int = 1) throws -> Int {
             switch self {
-            case let .string(value): return value.utf8.count + 1
-            case let .array(items):
+            case .string(let value): return value.utf8.count + 1
+            case .array(let items):
                 try requireEQ(depth < 32, "expression array exceeds the size limit")
                 return try items.reduce(1) { try $0 + $1.arraySize(depth: depth + 1) }
             default: return 1
             }
         }
         fileprivate func number() throws -> Double {
-            guard case let .number(value) = self else { throw EqualizerProblem("expected a number") }
+            guard case .number(let value) = self else { throw EqualizerProblem("expected a number") }
             return value
         }
         fileprivate func string() throws -> String {
-            guard case let .string(value) = self else { throw EqualizerProblem("expected a string") }
+            guard case .string(let value) = self else { throw EqualizerProblem("expected a string") }
             return value
         }
         fileprivate func integer() throws -> Int64 {
-            let value = try number()
-            guard let integer = Int64(exactly: value) else { throw EqualizerProblem("expected an integer") }
+            guard let integer = Int64(exactly: try number()) else { throw EqualizerProblem("expected an integer") }
             return integer
         }
     }
@@ -55,20 +52,23 @@ nonisolated struct EqualizerConfigExpression {
             "deviceName": .string(context.deviceName), "connectionName": .string(context.deviceName),
             "deviceGuid": .string(context.deviceUID), "deviceUID": .string(context.deviceUID), "stage": .string("post-mix")]
     }
-    mutating func evaluate(_ source: String) throws -> Value { try Self.parse(source) { try run($0) } }
-    static func validateSyntax(_ source: String) throws { try parse(source) { _ in } }
-    private static func parse<T>(_ source: String, perform: (Expression) throws -> T) throws -> T {
+    mutating func evaluate(_ source: String) throws -> Value { try run(source, active: true) }
+    static func validateSyntax(_ source: String) throws {
+        var dummy = Self(.init(sampleRate: 48_000, inputChannelCount: 2, deviceName: "", deviceUID: ""))
+        _ = try dummy.run(source, active: false)
+    }
+
+    private mutating func run(_ source: String, active: Bool) throws -> Value {
         var parser = try Parser(source)
-        var result = try perform(parser.parse())
-        while parser.consume(";"), !parser.tokens.isEmpty { result = try perform(parser.parse()) }
+        var result = try parser.eval(env: &self, active: active)
+        while parser.consume(";"), !parser.tokens.isEmpty { result = try parser.eval(env: &self, active: active) }
         try requireEQ(parser.tokens.isEmpty, "unexpected token in expression")
         return result
     }
 
     mutating func expandInline(_ argument: String) throws -> String {
         guard argument.contains("`") else { return argument }
-        var text = argument[...], part = "", output = ""
-        var inline = false
+        var text = argument[...], part = "", output = "", inline = false
         while let char = text.popFirst() {
             if char == "`" {
                 output += inline ? try evaluate(part).rendered : part
@@ -80,59 +80,20 @@ nonisolated struct EqualizerConfigExpression {
         }
         try requireEQ(!inline, "unterminated inline expression")
         try requireEQ(output.utf8.count + part.utf8.count <= Self.maximumSize, "expanded expression exceeds the size limit")
-        output += part
-        return output
-    }
-
-    private mutating func run(_ expression: Expression) throws -> Value {
-        switch expression {
-        case let .literal(value): return value
-        case let .variable(name): return try value(for: name)
-        case let .unary(op, operand):
-            let value = try run(operand)
-            switch op {
-            case "-": return try Self.finite(-value.number())
-            case "+", "float": return try Self.finite(value.number())
-            case "int": return try Self.finite(value.number().rounded(.towardZero))
-            default: return .bool(!value.boolValue)
-            }
-        case let .binary(op, lhs, rhs):
-            let left = try run(lhs)
-            if op == "and" { return try .bool(left.boolValue && run(rhs).boolValue) }
-            if op == "or" { return try .bool(left.boolValue || run(rhs).boolValue) }
-            return try Self.apply(op, left, run(rhs))
-        case let .assignment(op, name, expression):
-            try requireEQ(constants[name] == nil, "cannot assign to \(name)")
-            try requireEQ(variables[name] != nil || variables.count < 128, "expression has too many variables")
-            let assigned = try run(expression)
-            let result = op == "=" ? assigned : try Self.apply(String(op.dropLast()), value(for: name), assigned)
-            variables[name] = result
-            return result
-        case let .conditional(predicate, yes, no): return try run(run(predicate).boolValue ? yes : no)
-        case let .call(name, arguments):
-            if name == "readRegString" || name == "readRegDWORD" {
-                throw EqualizerProblem("\(name) requires the Windows registry")
-            }
-            return try Self.call(name, arguments.map { try run($0) })
-        case let .array(items):
-            var size = 1
-            return try .array(items.map { item in
-                let value = try run(item)
-                size += try value.arraySize()
-                try requireEQ(size <= Self.maximumSize, "expression array exceeds the size limit")
-                return value
-            })
-        case let .element(array, index):
-            let value = try run(array), position = try run(index).integer()
-            guard case let .array(items) = value else { throw EqualizerProblem("expected an array") }
-            try requireEQ(position >= 0 && position < items.count, "array index is out of range")
-            return items[Int(position)]
-        }
+        return output + part
     }
 
     private func value(for name: String) throws -> Value {
         guard let value = variables[name] ?? constants[name] else { throw EqualizerProblem("unknown variable \(name)") }
         return value
+    }
+
+    private mutating func assign(_ op: String, _ name: String, _ assigned: Value) throws -> Value {
+        try requireEQ(constants[name] == nil, "cannot assign to \(name)")
+        try requireEQ(variables[name] != nil || variables.count < 128, "expression has too many variables")
+        let result = op == "=" ? assigned : try Self.apply(String(op.dropLast()), value(for: name), assigned)
+        variables[name] = result
+        return result
     }
 
     private static func apply(_ op: String, _ lhs: Value, _ rhs: Value) throws -> Value {
@@ -141,13 +102,12 @@ nonisolated struct EqualizerConfigExpression {
         case "==": return .bool(lhs == rhs)
         case "!=": return .bool(lhs != rhs)
         case "<", ">", "<=", ">=":
-            if case let .string(left) = lhs, case let .string(right) = rhs { return .bool(compare(op, left, right)) }
+            if case .string(let left) = lhs, case .string(let right) = rhs { return .bool(compare(op, left, right)) }
             return try .bool(compare(op, lhs.number(), rhs.number()))
         case "+":
-            switch (lhs, rhs) {
-            case (.string, _), (_, .string): return try checkedString(lhs.rendered + rhs.rendered)
-            default: return try finite(lhs.number() + rhs.number())
-            }
+            if case .string = lhs { return try checkedString(lhs.rendered + rhs.rendered) }
+            if case .string = rhs { return try checkedString(lhs.rendered + rhs.rendered) }
+            return try finite(lhs.number() + rhs.number())
         case "-": return try finite(lhs.number() - rhs.number())
         case "*": return try finite(lhs.number() * rhs.number())
         case "/": return try finite(lhs.number() / rhs.number())
@@ -164,10 +124,10 @@ nonisolated struct EqualizerConfigExpression {
 
     private static func compare<T: Comparable>(_ op: String, _ lhs: T, _ rhs: T) -> Bool {
         switch op {
-        case "<": return lhs < rhs
-        case ">": return lhs > rhs
-        case "<=": return lhs <= rhs
-        default: return lhs >= rhs
+        case "<": lhs < rhs
+        case ">": lhs > rhs
+        case "<=": lhs <= rhs
+        default: lhs >= rhs
         }
     }
 
@@ -176,27 +136,38 @@ nonisolated struct EqualizerConfigExpression {
         return .string(text)
     }
 
-    private static let math: [String: @Sendable (Double) -> Double] = [
-        "abs": { abs($0) }, "sin": { sin($0) }, "cos": { cos($0) }, "tan": { tan($0) },
-        "sinh": { sinh($0) }, "cosh": { cosh($0) }, "tanh": { tanh($0) },
-        "ln": { log($0) }, "log": { log($0) }, "log10": { log10($0) }, "exp": { exp($0) }, "sqrt": { sqrt($0) }]
     private static func call(_ name: String, _ arguments: [Value]) throws -> Value {
-        if let function = math[name] {
+        if name == "readRegString" || name == "readRegDWORD" {
+            throw EqualizerProblem("\(name) requires the Windows registry")
+        }
+        let unary: ((Double) -> Double)? = switch name {
+        case "abs": abs
+        case "sin": sin
+        case "cos": cos
+        case "tan": tan
+        case "sinh": sinh
+        case "cosh": cosh
+        case "tanh": tanh
+        case "ln", "log": log
+        case "log10": log10
+        case "exp": exp
+        case "sqrt": sqrt
+        default: nil
+        }
+        if let function = unary {
             try requireEQ(arguments.count == 1, "\(name) expects one argument")
             return try finite(function(arguments[0].number()))
         }
         switch name {
         case "min", "max", "sum":
             guard let first = arguments.first else { throw EqualizerProblem("\(name) expects at least one argument") }
-            let values: [Value]
-            if arguments.count == 1, case let .array(items) = first { values = items }
-            else { values = arguments }
+            let values: [Value] = if arguments.count == 1, case .array(let items) = first { items } else { arguments }
             let numbers = try values.map { try $0.number() }
-            guard let first = numbers.first else { throw EqualizerProblem("\(name) expects at least one number") }
-            switch name {
-            case "min": return .number(numbers.min() ?? first)
-            case "max": return .number(numbers.max() ?? first)
-            default: return try finite(numbers.reduce(0, +))
+            guard let head = numbers.first else { throw EqualizerProblem("\(name) expects at least one number") }
+            return switch name {
+            case "min": .number(numbers.min() ?? head)
+            case "max": .number(numbers.max() ?? head)
+            default: try finite(numbers.reduce(0, +))
             }
         case "str2dbl", "strlen", "tolower", "toupper":
             try requireEQ(arguments.count == 1, "\(name) expects one string")
@@ -208,12 +179,10 @@ nonisolated struct EqualizerConfigExpression {
                 }
                 return try finite(result)
             case "strlen": return .number(Double(value.utf16.count))
-            default:
-                let text = name == "tolower" ? value.lowercased() : value.uppercased()
-                return try checkedString(text)
+            default: return try checkedString(name == "tolower" ? value.lowercased() : value.uppercased())
             }
         case "sizeof":
-            guard arguments.count == 1, case let .array(items) = arguments[0] else {
+            guard arguments.count == 1, case .array(let items) = arguments[0] else {
                 throw EqualizerProblem("sizeof expects one array")
             }
             return .number(Double(items.count))
@@ -231,8 +200,7 @@ nonisolated struct EqualizerConfigExpression {
                       "regular expression exceeds the size limit")
         guard let regex = try? NSRegularExpression(pattern: pattern) else { throw EqualizerProblem("invalid regular expression") }
         let source = input as NSString
-        var matches: [NSTextCheckingResult] = [], progress = 0
-        var stopped = false
+        var matches: [NSTextCheckingResult] = [], progress = 0, stopped = false
         regex.enumerateMatches(in: input, options: .reportProgress, range: NSRange(location: 0, length: source.length)) {
             match, flags, stop in
             if flags.contains(.progress) { progress += 1 }
@@ -263,19 +231,12 @@ nonisolated struct EqualizerConfigExpression {
             previousEnd = NSMaxRange(match.range)
             try requireEQ(result.utf8.count <= maximumSize, "regular expression result exceeds the size limit")
         }
-        result += source.substring(from: previousEnd)
-        return try checkedString(result)
+        return try checkedString(result + source.substring(from: previousEnd))
     }
 
     private static func finite(_ value: Double) throws -> Value {
         try requireEQ(value.isFinite, "expression result is not finite")
         return .number(value)
-    }
-
-    private indirect enum Expression {
-        case literal(Value), variable(String), unary(String, Expression), binary(String, Expression, Expression)
-        case assignment(String, String, Expression), conditional(Expression, Expression, Expression)
-        case call(String, [Expression]), array([Expression]), element(Expression, Expression)
     }
 
     private struct Parser {
@@ -309,59 +270,102 @@ nonisolated struct EqualizerConfigExpression {
                 rest = rest[token.endIndex...].drop(while: \.isWhitespace)
             }
         }
-        mutating func parse(minimum: Int = 1) throws -> Expression {
-            var lhs = try primary()
+        private func resolve(_ item: (value: Value, variable: String?), env: EqualizerConfigExpression, active: Bool) throws -> Value {
+            guard active else { return .number(0) }
+            return try item.variable.map(env.value(for:)) ?? item.value
+        }
+        mutating func eval(env: inout EqualizerConfigExpression, active: Bool, minimum: Int = 1) throws -> Value {
+            try resolve(parse(env: &env, active: active, minimum: minimum), env: env, active: active)
+        }
+        mutating func parse(env: inout EqualizerConfigExpression, active: Bool, minimum: Int = 1) throws -> (value: Value, variable: String?) {
+            var lhs = try primary(env: &env, active: active)
             while let op = tokens.first, let priority = Self.precedence[op], priority >= minimum {
                 tokens.removeFirst()
                 switch priority {
                 case 1:
-                    guard case let .variable(name) = lhs else { throw EqualizerProblem("expected an assignment variable") }
-                    lhs = try .assignment(op, name, parse())
+                    guard let name = lhs.variable else { throw EqualizerProblem("expected an assignment variable") }
+                    let rhs = try eval(env: &env, active: active)
+                    lhs = (active ? try env.assign(op, name, rhs) : .number(0), nil)
                 case 2:
-                    let yes = try parse()
+                    let takeYes = try active && resolve(lhs, env: env, active: active).boolValue
+                    let yes = try eval(env: &env, active: takeYes)
                     try expect(":")
-                    lhs = try .conditional(lhs, yes, parse(minimum: priority))
+                    let no = try eval(env: &env, active: active && !takeYes, minimum: priority)
+                    lhs = (takeYes ? yes : no, nil)
                 default:
-                    lhs = try .binary(op, lhs, parse(minimum: op == "^" ? priority : priority + 1))
+                    let left = try resolve(lhs, env: env, active: active), next = op == "^" ? priority : priority + 1
+                    if op == "and" || op == "or" {
+                        let shortCircuit = op == "and" ? !left.boolValue : left.boolValue
+                        let rhs = try eval(env: &env, active: active && !shortCircuit, minimum: next)
+                        lhs = (.bool(active ? (shortCircuit ? op == "or" : rhs.boolValue) : false), nil)
+                    } else {
+                        let rhs = try eval(env: &env, active: active, minimum: next)
+                        lhs = (active ? try EqualizerConfigExpression.apply(op, left, rhs) : .number(0), nil)
+                    }
                 }
             }
             return lhs
         }
-        private mutating func primary() throws -> Expression {
+        private mutating func primary(env: inout EqualizerConfigExpression, active: Bool) throws -> (value: Value, variable: String?) {
             guard let token = tokens.popFirst() else { throw EqualizerProblem("expected an expression") }
-            var result: Expression
+            var result: (value: Value, variable: String?)
             switch token {
             case "(":
                 if let type = tokens.first, type == "int" || type == "float", tokens.dropFirst().first == ")" {
                     tokens.removeFirst(2)
-                    return try .unary(type, parse(minimum: 13))
+                    let value = try eval(env: &env, active: active, minimum: 13)
+                    let converted = active ? try EqualizerConfigExpression.finite(type == "int" ? value.number().rounded(.towardZero) : value.number()) : .number(0)
+                    return (converted, nil)
                 }
-                result = try parse()
+                result = try parse(env: &env, active: active)
                 try expect(")")
-            case "{": result = try .array(list(ending: "}"))
-            case "+", "-", "not": return try .unary(token, parse(minimum: 13))
-            case "true", "false": result = .literal(.bool(token == "true"))
+            case "{":
+                let items = try list(ending: "}", env: &env, active: active)
+                if active {
+                    var size = 1
+                    for item in items {
+                        size += try item.arraySize()
+                        try requireEQ(size <= maximumSize, "expression array exceeds the size limit")
+                    }
+                }
+                result = (.array(items), nil)
+            case "+", "-", "not":
+                let value = try eval(env: &env, active: active, minimum: 13)
+                let applied: Value = if !active { .number(0) }
+                    else if token == "not" { .bool(!value.boolValue) }
+                    else { try EqualizerConfigExpression.finite(token == "-" ? -value.number() : value.number()) }
+                return (applied, nil)
+            case "true", "false": result = (.bool(token == "true"), nil)
             case "and", "or", "xor": throw EqualizerProblem("expected an expression")
             default:
                 if token.first == "\"" {
-                    let value = token.dropFirst().dropLast().replacing(#/\\(["\\])/#) { String($0.1) }
-                    result = .literal(.string(String(value)))
+                    result = (.string(String(token.dropFirst().dropLast().replacing(#/\\(["\\])/#) { String($0.1) })), nil)
                 } else if let first = token.first, first.isLetter || first == "_" {
-                    result = try consume("(") ? .call(token, list(ending: ")")) : .variable(token)
+                    if consume("(") {
+                        let args = try list(ending: ")", env: &env, active: active)
+                        result = (active ? try EqualizerConfigExpression.call(token, args) : .number(0), nil)
+                    } else { result = (.number(0), token) }
                 } else if let number = Double(token) {
-                    result = .literal(.number(number))
+                    result = (.number(number), nil)
                 } else { throw EqualizerProblem("expected an expression") }
             }
             while consume("[") {
-                result = try .element(result, parse())
+                let container = try resolve(result, env: env, active: active)
+                let index = try eval(env: &env, active: active)
                 try expect("]")
+                if active {
+                    let position = try index.integer()
+                    guard case .array(let items) = container else { throw EqualizerProblem("expected an array") }
+                    try requireEQ(position >= 0 && position < items.count, "array index is out of range")
+                    result = (items[Int(position)], nil)
+                } else { result = (.number(0), nil) }
             }
             return result
         }
-        private mutating func list(ending: String) throws -> [Expression] {
+        private mutating func list(ending: String, env: inout EqualizerConfigExpression, active: Bool) throws -> [Value] {
             if consume(ending) { return [] }
-            var values = [try parse()]
-            while consume(",") { values.append(try parse()) }
+            var values = [try eval(env: &env, active: active)]
+            while consume(",") { values.append(try eval(env: &env, active: active)) }
             try expect(ending)
             return values
         }

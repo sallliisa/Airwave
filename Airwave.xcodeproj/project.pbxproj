@@ -19,11 +19,8 @@
 		A0200000000000000000004B /* StageSH1.0.wav in Resources */ = {isa = PBXBuildFile; fileRef = A0200000000000000000005B /* StageSH1.0.wav */; };
 		A0200000000000000000004A /* RoomSH1.0.wav in Resources */ = {isa = PBXBuildFile; fileRef = A0200000000000000000005A /* RoomSH1.0.wav */; };
 		A02000000000000000000030 /* ConvolutionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000020 /* ConvolutionEngine.swift */; };
-		A02000000000000000000032 /* HRIRRenderPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000022 /* HRIRRenderPlan.swift */; };
 		A02000000000000000000033 /* InputLayoutResolution.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000023 /* InputLayoutResolution.swift */; };
-		A02000000000000000000034 /* Logger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000024 /* Logger.swift */; };
 		A02000000000000000000036 /* Resampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000026 /* Resampler.swift */; };
-		A02000000000000000000037 /* VirtualSpeaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000027 /* VirtualSpeaker.swift */; };
 		A02000000000000000000038 /* WAVLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02000000000000000000028 /* WAVLoader.swift */; };
 		A03000000000000000000001 /* Sparkle in Frameworks */ = { isa = PBXBuildFile; productRef = A00200000000000000000003; };
 		A03000000000000000000004 /* AirwaveSpatialAU.appex in Embed App Extensions */ = { isa = PBXBuildFile; fileRef = A02000000000000000000002; settings = { ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -31,54 +28,38 @@
 		A04000000000000000000070 /* EqualizerAPOParser.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000040; };
 		A04000000000000000000071 /* EqualizerConfigFiles.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000041; };
 		A04000000000000000000072 /* EqualizerConfigExpression.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000042; };
-		A04000000000000000000073 /* EqualizerConfigProgram.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000043; };
 		A04000000000000000000075 /* EqualizerCustomIIR.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000045; };
-		A04000000000000000000076 /* EqualizerPreset.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000046; };
 		A04000000000000000000077 /* EqualizerStereoOperations.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000047; };
 		A04000000000000000000078 /* ParametricEqualizerProcessor.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000048; };
-		A04000000000000000000079 /* BiquadCoefficientBuilder.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000049; };
 		A0400000000000000000007A /* GraphicEqualizer.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004A; };
-		A0400000000000000000007B /* ConvolutionEngine.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004B; };
-		A0400000000000000000007C /* WAVLoader.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004C; };
-		A0400000000000000000007D /* Logger.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004D; };
+		A0400000000000000000007B /* ConvolutionEngine.swift in Sources */ = { isa = PBXBuildFile; fileRef = A02000000000000000000020; };
+		A0400000000000000000007C /* WAVLoader.swift in Sources */ = { isa = PBXBuildFile; fileRef = A02000000000000000000028; };
 		A04000000000000000000090 /* EqualizerAPOParser.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000040; };
 		A04000000000000000000091 /* EqualizerConfigFiles.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000041; };
 		A04000000000000000000092 /* EqualizerConfigExpression.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000042; };
-		A04000000000000000000093 /* EqualizerConfigProgram.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000043; };
 		A04000000000000000000095 /* EqualizerCustomIIR.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000045; };
-		A04000000000000000000096 /* EqualizerPreset.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000046; };
 		A04000000000000000000097 /* EqualizerStereoOperations.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000047; };
 		A04000000000000000000098 /* ParametricEqualizerProcessor.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000048; };
-		A04000000000000000000099 /* BiquadCoefficientBuilder.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000049; };
 		A0400000000000000000009A /* GraphicEqualizer.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004A; };
-		A0400000000000000000009B /* ConvolutionEngine.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004B; };
-		A0400000000000000000009C /* WAVLoader.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004C; };
-		A0400000000000000000009D /* Logger.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004D; };
+		A0400000000000000000009B /* ConvolutionEngine.swift in Sources */ = { isa = PBXBuildFile; fileRef = A02000000000000000000020; };
+		A0400000000000000000009C /* WAVLoader.swift in Sources */ = { isa = PBXBuildFile; fileRef = A02000000000000000000028; };
 		A0400000000000000000009E /* EqualizerAudioUnit.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000060; };
-		A0400000000000000000009F /* EqualizerRenderResources.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000061; };
 		A040000000000000000000A0 /* EqualizerAUState.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000062; };
 		A040000000000000000000A1 /* EqualizerViewController.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000063; };
-		A040000000000000000000C2 /* VirtualSpeaker.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000050; };
-		A040000000000000000000C3 /* InputLayoutResolution.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000051; };
+		A040000000000000000000C3 /* InputLayoutResolution.swift in Sources */ = { isa = PBXBuildFile; fileRef = A02000000000000000000023; };
 		A040000000000000000000C4 /* EqualizerAUState.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000062; };
 		A040000000000000000000C5 /* EqualizerAPOParser.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000040; };
 		A040000000000000000000C6 /* EqualizerConfigFiles.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000041; };
 		A040000000000000000000C7 /* EqualizerConfigExpression.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000042; };
-		A040000000000000000000C8 /* EqualizerConfigProgram.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000043; };
 		A040000000000000000000CA /* EqualizerCustomIIR.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000045; };
-		A040000000000000000000CB /* EqualizerPreset.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000046; };
 		A040000000000000000000CC /* EqualizerStereoOperations.swift in Sources */ = { isa = PBXBuildFile; fileRef = A04000000000000000000047; };
-		A040000000000000000000CD /* WAVLoader.swift in Sources */ = { isa = PBXBuildFile; fileRef = A0400000000000000000004C; };
+		A040000000000000000000CD /* WAVLoader.swift in Sources */ = { isa = PBXBuildFile; fileRef = A02000000000000000000028; };
 		A05000000000000000000040 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000020; };
-		A05000000000000000000042 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000022; };
 		A05000000000000000000043 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000023; };
-		A05000000000000000000044 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000024; };
 		A05000000000000000000046 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000026; };
-		A05000000000000000000047 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000027; };
 		A05000000000000000000048 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A02000000000000000000028; };
 		A05000000000000000000049 /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A05000000000000000000020; };
 		A0500000000000000000004A /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A05000000000000000000021; };
-		A0500000000000000000004B /* Spatial AU test source */ = { isa = PBXBuildFile; fileRef = A05000000000000000000022; };
 		A05000000000000000000060 /* Spatial AU test preset */ = { isa = PBXBuildFile; fileRef = A02000000000000000000004; };
 		A05000000000000000000061 /* Spatial AU test preset */ = { isa = PBXBuildFile; fileRef = A0200000000000000000005A; };
 		A05000000000000000000062 /* Spatial AU test preset */ = { isa = PBXBuildFile; fileRef = A0200000000000000000005B; };
@@ -113,11 +94,8 @@
 		A0200000000000000000005B /* StageSH1.0.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = StageSH1.0.wav; path = assets/hrtf/StageSH1.0.wav; sourceTree = SOURCE_ROOT; };
 		A0200000000000000000005A /* RoomSH1.0.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = RoomSH1.0.wav; path = assets/hrtf/RoomSH1.0.wav; sourceTree = SOURCE_ROOT; };
 		A02000000000000000000020 /* ConvolutionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ConvolutionEngine.swift; path = AudioUnitSupport/ConvolutionEngine.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000022 /* HRIRRenderPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HRIRRenderPlan.swift; path = AudioUnitSupport/HRIRRenderPlan.swift; sourceTree = SOURCE_ROOT; };
 		A02000000000000000000023 /* InputLayoutResolution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InputLayoutResolution.swift; path = AudioUnitSupport/InputLayoutResolution.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000024 /* Logger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Logger.swift; path = AudioUnitSupport/Logger.swift; sourceTree = SOURCE_ROOT; };
 		A02000000000000000000026 /* Resampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Resampler.swift; path = AudioUnitSupport/Resampler.swift; sourceTree = SOURCE_ROOT; };
-		A02000000000000000000027 /* VirtualSpeaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VirtualSpeaker.swift; path = AudioUnitSupport/VirtualSpeaker.swift; sourceTree = SOURCE_ROOT; };
 		A02000000000000000000028 /* WAVLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WAVLoader.swift; path = AudioUnitSupport/WAVLoader.swift; sourceTree = SOURCE_ROOT; };
 		A03000000000000000000007 /* Airwave 3.app */ = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Airwave.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A03000000000000000000008 /* Airwave3Tests.xctest */ = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Airwave3Tests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -126,26 +104,16 @@
 		A04000000000000000000040 /* EqualizerAPOParser.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerAPOParser.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000041 /* EqualizerConfigFiles.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerConfigFiles.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000042 /* EqualizerConfigExpression.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerConfigExpression.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000043 /* EqualizerConfigProgram.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerConfigProgram.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000045 /* EqualizerCustomIIR.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerCustomIIR.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000046 /* EqualizerPreset.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerPreset.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000047 /* EqualizerStereoOperations.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/EqualizerStereoOperations.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000048 /* ParametricEqualizerProcessor.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/ParametricEqualizerProcessor.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000049 /* BiquadCoefficientBuilder.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/BiquadCoefficientBuilder.swift; sourceTree = SOURCE_ROOT; };
 		A0400000000000000000004A /* GraphicEqualizer.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/GraphicEqualizer.swift; sourceTree = SOURCE_ROOT; };
-		A0400000000000000000004B /* ConvolutionEngine.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/ConvolutionEngine.swift; sourceTree = SOURCE_ROOT; };
-		A0400000000000000000004C /* WAVLoader.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/WAVLoader.swift; sourceTree = SOURCE_ROOT; };
-		A0400000000000000000004D /* Logger.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/Logger.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000050 /* VirtualSpeaker.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/VirtualSpeaker.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000051 /* InputLayoutResolution.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioUnitSupport/InputLayoutResolution.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000060 /* EqualizerAudioUnit.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveEqualizerAU/EqualizerAudioUnit.swift; sourceTree = SOURCE_ROOT; };
-		A04000000000000000000061 /* EqualizerRenderResources.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveEqualizerAU/EqualizerRenderResources.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000062 /* EqualizerAUState.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveEqualizerAU/EqualizerAUState.swift; sourceTree = SOURCE_ROOT; };
 		A04000000000000000000063 /* EqualizerViewController.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveEqualizerAU/EqualizerViewController.swift; sourceTree = SOURCE_ROOT; };
 		A05000000000000000000001 /* AirwaveSpatialAUTests.xctest */ = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AirwaveSpatialAUTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A05000000000000000000020 /* AirwaveSpatialAudioUnit.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveSpatialAU/AirwaveSpatialAudioUnit.swift; sourceTree = SOURCE_ROOT; };
 		A05000000000000000000021 /* SpatialProcessor.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveSpatialAU/SpatialProcessor.swift; sourceTree = SOURCE_ROOT; };
-		A05000000000000000000022 /* SpatialRenderResources.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirwaveSpatialAU/SpatialRenderResources.swift; sourceTree = SOURCE_ROOT; };
 		A06000000000000000000001 /* Bass Booster.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Bass Booster.txt"; path = "assets/eq/Bass Booster.txt"; sourceTree = SOURCE_ROOT; };
 		A06000000000000000000002 /* Bass Reducer.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Bass Reducer.txt"; path = "assets/eq/Bass Reducer.txt"; sourceTree = SOURCE_ROOT; };
 		A06000000000000000000003 /* Treble Booster.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Treble Booster.txt"; path = "assets/eq/Treble Booster.txt"; sourceTree = SOURCE_ROOT; };
@@ -193,11 +161,8 @@
 			isa = PBXGroup;
 			children = (
 				A02000000000000000000020 /* ConvolutionEngine.swift */,
-				A02000000000000000000022 /* HRIRRenderPlan.swift */,
 				A02000000000000000000023 /* InputLayoutResolution.swift */,
-				A02000000000000000000024 /* Logger.swift */,
 				A02000000000000000000026 /* Resampler.swift */,
-				A02000000000000000000027 /* VirtualSpeaker.swift */,
 				A02000000000000000000028 /* WAVLoader.swift */,
 				A02000000000000000000004 /* NeutralSH1.0.wav */,
 				A0200000000000000000005A /* RoomSH1.0.wav */,
@@ -239,7 +204,7 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
-		A04000000000000000000018 /* Shared effect sources */ = { isa = PBXGroup; children = (A04000000000000000000040, A04000000000000000000041, A04000000000000000000042, A04000000000000000000043, A04000000000000000000045, A04000000000000000000046, A04000000000000000000047, A04000000000000000000048, A04000000000000000000049, A0400000000000000000004A, A0400000000000000000004B, A0400000000000000000004C, A0400000000000000000004D, A04000000000000000000050, A04000000000000000000051, A04000000000000000000060, A04000000000000000000061, A04000000000000000000062, A04000000000000000000063, ); name = "Shared effect sources"; sourceTree = "<group>"; };
+		A04000000000000000000018 /* Shared effect sources */ = { isa = PBXGroup; children = (A04000000000000000000040, A04000000000000000000041, A04000000000000000000042, A04000000000000000000045, A04000000000000000000047, A04000000000000000000048, A0400000000000000000004A, A04000000000000000000060, A04000000000000000000062, A04000000000000000000063, ); name = "Shared effect sources"; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -331,20 +296,17 @@
 				A09200000000000000000002 /* RenderResources.swift in Sources */,
 				A09000000000000000000002 /* NativeUserPresetStore.swift in Sources */,
 				A02000000000000000000030 /* ConvolutionEngine.swift in Sources */,
-				A02000000000000000000032 /* HRIRRenderPlan.swift in Sources */,
 				A02000000000000000000033 /* InputLayoutResolution.swift in Sources */,
-				A02000000000000000000034 /* Logger.swift in Sources */,
 				A02000000000000000000036 /* Resampler.swift in Sources */,
-				A02000000000000000000037 /* VirtualSpeaker.swift in Sources */,
 				A02000000000000000000038 /* WAVLoader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		A03000000000000000000012 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A040000000000000000000C2, A040000000000000000000C3, A040000000000000000000C4, A040000000000000000000C5, A040000000000000000000C6, A040000000000000000000C7, A040000000000000000000C8, A040000000000000000000CA, A040000000000000000000CB, A040000000000000000000CC, A040000000000000000000CD, ); runOnlyForDeploymentPostprocessing = 0; };
+		A03000000000000000000012 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A040000000000000000000C3, A040000000000000000000C4, A040000000000000000000C5, A040000000000000000000C6, A040000000000000000000C7, A040000000000000000000CA, A040000000000000000000CC, A040000000000000000000CD, ); runOnlyForDeploymentPostprocessing = 0; };
 		A03000000000000000000016 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		A0400000000000000000000B /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09000000000000000000003, A09200000000000000000003, A04000000000000000000070, A04000000000000000000071, A04000000000000000000072, A04000000000000000000073, A04000000000000000000075, A04000000000000000000076, A04000000000000000000077, A04000000000000000000078, A04000000000000000000079, A0400000000000000000007A, A0400000000000000000007B, A0400000000000000000007C, A0400000000000000000007D, ); runOnlyForDeploymentPostprocessing = 0; };
-		A0400000000000000000000D /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09000000000000000000004, A09200000000000000000004, A04000000000000000000090, A04000000000000000000091, A04000000000000000000092, A04000000000000000000093, A04000000000000000000095, A04000000000000000000096, A04000000000000000000097, A04000000000000000000098, A04000000000000000000099, A0400000000000000000009A, A0400000000000000000009B, A0400000000000000000009C, A0400000000000000000009D, A0400000000000000000009E, A0400000000000000000009F, A040000000000000000000A0, A040000000000000000000A1, ); runOnlyForDeploymentPostprocessing = 0; };
-		A05000000000000000000004 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09000000000000000000005, A09200000000000000000005, A05000000000000000000040, A05000000000000000000042, A05000000000000000000043, A05000000000000000000044, A05000000000000000000046, A05000000000000000000047, A05000000000000000000048, A05000000000000000000049, A0500000000000000000004A, A0500000000000000000004B, ); runOnlyForDeploymentPostprocessing = 0; };
+		A0400000000000000000000B /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09000000000000000000003, A09200000000000000000003, A04000000000000000000070, A04000000000000000000071, A04000000000000000000072, A04000000000000000000075, A04000000000000000000077, A04000000000000000000078, A0400000000000000000007A, A0400000000000000000007B, A0400000000000000000007C, ); runOnlyForDeploymentPostprocessing = 0; };
+		A0400000000000000000000D /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09000000000000000000004, A09200000000000000000004, A04000000000000000000090, A04000000000000000000091, A04000000000000000000092, A04000000000000000000095, A04000000000000000000097, A04000000000000000000098, A0400000000000000000009A, A0400000000000000000009B, A0400000000000000000009C, A0400000000000000000009E, A040000000000000000000A0, A040000000000000000000A1, ); runOnlyForDeploymentPostprocessing = 0; };
+		A05000000000000000000004 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A09000000000000000000005, A09200000000000000000005, A05000000000000000000040, A05000000000000000000043, A05000000000000000000046, A05000000000000000000048, A05000000000000000000049, A0500000000000000000004A, ); runOnlyForDeploymentPostprocessing = 0; };
 		A08000000000000000000007 /* Sources */ = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 

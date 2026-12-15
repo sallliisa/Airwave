@@ -55,18 +55,15 @@ nonisolated enum EqualizerConfigFiles {
         let title = (isFolder ? source : source.deletingPathExtension()).lastPathComponent, encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(Snapshot(rootFilename: rootFilename, files: files))
-        try checkArchiveSize(data)
+        try requireEQ(data.count <= maximumArchiveSize, "the managed config exceeds the archive size limit")
         return try Import(filename: "\(title).\(archiveExtension)", data: data, definition: parser.parse())
     }
 
-    private static func checkArchiveSize(_ data: Data) throws {
-        try requireEQ(data.count <= maximumArchiveSize, "the managed config exceeds the archive size limit")
-    }
     static func parseManagedDefinition(data: Data, filename: String) throws -> EqualizerDefinition {
         guard (filename as NSString).pathExtension.lowercased() == archiveExtension else {
             return try EqualizerAPOParser.parse(data: data, filename: filename)
         }
-        try checkArchiveSize(data)
+        try requireEQ(data.count <= maximumArchiveSize, "the managed config exceeds the archive size limit")
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
         return try expand(snapshot.rootFilename) { path, _ in
             guard let bytes = snapshot.files[path] else { throw EqualizerProblem("\(path) is missing from the managed config") }
@@ -151,9 +148,7 @@ nonisolated enum EqualizerConfigFiles {
             let bytes = try contents(of: path, limit: maximumImpulseSize)
             assetBytes += bytes.count
             try requireEQ(assetBytes <= maximumImpulseTotal, "config impulse responses exceed 16 MiB")
-            try requireEQ(bytes.starts(with: "RIFF".utf8) && bytes.dropFirst(8).starts(with: "WAVE".utf8),
-                          "Convolution requires a WAV impulse response.")
-            let wav = try WAVLoader.load(data: bytes)
+            let wav = try WAVLoader.load(data: bytes, checkHeader: true)
             assetCount += 1
             return .init(sourceLine: parser.locations.count + 1, filename: path, sampleRate: wav.sampleRate, channels: wav.audioData)
         }

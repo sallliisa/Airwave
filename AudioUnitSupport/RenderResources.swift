@@ -218,14 +218,11 @@ nonisolated final class RenderResources<Processor: RenderProcessor> {
     }
 }
 
-nonisolated protocol EffectState {
-    associatedtype Processor: RenderProcessor
-    var resources: RenderResources<Processor>? { get set }
-}
-
-nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
+nonisolated class EffectAudioUnit<Processor: RenderProcessor, State>: AUAudioUnit {
+    typealias LockedState = (value: State, resources: RenderResources<Processor>?)
     let inputBus, outputBus: AUAudioUnitBus
     let presetStore: NativeUserPresetStore
+    let state: OSAllocatedUnfairLock<LockedState>
     private let presetEvent: Notification.Name
     private let formatError: EffectError
     private let inputLayout: (AVAudioFormat) -> Processor.Layout?
@@ -233,12 +230,14 @@ nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
     private var inputs: AUAudioUnitBusArray!
     private var outputs: AUAudioUnitBusArray!
     init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions,
-         store: NativeUserPresetStore, event: Notification.Name, formatError: EffectError, maximumInputChannels: Int? = nil,
+         store: NativeUserPresetStore, event: Notification.Name, formatError: EffectError,
+         initialState: State, maximumInputChannels: Int? = nil,
          inputLayout: @escaping (AVAudioFormat) -> Processor.Layout?) throws {
         presetEvent = event
         self.formatError = formatError
         self.inputLayout = inputLayout
         presetStore = store
+        state = OSAllocatedUnfairLock(uncheckedState: (initialState, nil))
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2) else { throw formatError }
         inputBus = try AUAudioUnitBus(format: format)
         outputBus = try AUAudioUnitBus(format: format)
@@ -281,10 +280,10 @@ nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
             && super.shouldChange(to: format, for: bus)
     }
 
-    final func allocateResources<State: EffectState>(
-        _ state: OSAllocatedUnfairLock<State>, fadeFrames: (Double) -> Int, warmupFrames: Int = 0,
+    final func allocateResources(
+        fadeFrames: (Double) -> Int, warmupFrames: Int = 0,
         downmix: (Processor.Layout) -> RenderResources<Processor>.Downmix? = { _ in nil },
-        prepare: (inout State, Processor.Layout, Double) throws -> Processor?) throws where State.Processor == Processor {
+        prepare: (inout State, Processor.Layout, Double) throws -> Processor?) throws {
         let input = inputBus.format, output = outputBus.format
         guard Self.supportsPCM(input), Self.supportsPCM(output), output.channelCount == 2,
               input.sampleRate == output.sampleRate, let layout = inputLayout(input) else { throw formatError }
@@ -293,7 +292,7 @@ nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
         try super.allocateRenderResources()
         do {
             try state.withLockUnchecked { current in
-                let processor = try prepare(&current, layout, output.sampleRate)
+                let processor = try prepare(&current.value, layout, output.sampleRate)
                 let resources = RenderResources(
                     processor: processor, layout: layout, inputFormat: input, outputFormat: output,
                     maxFrames: frames, fadeFrames: fadeFrames(output.sampleRate),
@@ -308,7 +307,7 @@ nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
     }
 
     // The host stops rendering before deallocation.
-    final func releaseResources<State: EffectState>(_ state: OSAllocatedUnfairLock<State>) where State.Processor == Processor {
+    override func deallocateRenderResources() {
         state.withLockUnchecked {
             renderAccess.resources.store(nil, ordering: .releasing)
             $0.resources = nil
@@ -324,30 +323,18 @@ nonisolated class EffectAudioUnit<Processor: RenderProcessor>: AUAudioUnit {
     }
 }
 
-nonisolated enum EffectError: LocalizedError, CustomNSError {
-    case spatialFormat, equalizerFormat
-    case preset(String)
-    case unsupportedFrameCount
-    case missingPreset(String)
-    case invalidPreset
+nonisolated struct EffectError: LocalizedError, CustomNSError {
     static let errorDomain = NSOSStatusErrorDomain
-    var errorCode: Int {
-        switch self {
-        case .spatialFormat, .equalizerFormat: Int(kAudioUnitErr_FormatNotSupported)
-        case .unsupportedFrameCount: Int(kAudioUnitErr_TooManyFramesToProcess)
-        case .missingPreset: Int(kAudioUnitErr_FailedInitialization)
-        case .invalidPreset, .preset: Int(kAudioUnitErr_InvalidPropertyValue)
-        }
+    let errorCode: Int
+    let errorDescription: String?
+    private init(_ code: OSStatus, _ message: String) {
+        errorCode = Int(code)
+        errorDescription = message
     }
-
-    var errorDescription: String? {
-        switch self {
-        case .equalizerFormat: "Equalizer requires stereo 32-bit floating-point audio at a matching sample rate."
-        case .preset(let reason): reason
-        case .spatialFormat: "Airwave Spatial requires 32-bit floating-point input and stereo output at the same sample rate."
-        case .unsupportedFrameCount: "The host requested an unsupported render buffer size."
-        case .missingPreset(let name): "The bundled \(name) preset is missing."
-        case .invalidPreset: "This preset does not contain a Spatial impulse response."
-        }
-    }
+    static let spatialFormat = EffectError(kAudioUnitErr_FormatNotSupported, "Airwave Spatial requires 32-bit floating-point input and stereo output at the same sample rate.")
+    static let equalizerFormat = EffectError(kAudioUnitErr_FormatNotSupported, "Equalizer requires stereo 32-bit floating-point audio at a matching sample rate.")
+    static let unsupportedFrameCount = EffectError(kAudioUnitErr_TooManyFramesToProcess, "The host requested an unsupported render buffer size.")
+    static let invalidPreset = EffectError(kAudioUnitErr_InvalidPropertyValue, "This preset does not contain a Spatial impulse response.")
+    static func missingPreset(_ name: String) -> EffectError { EffectError(kAudioUnitErr_FailedInitialization, "The bundled \(name) preset is missing.") }
+    static func preset(_ reason: String) -> EffectError { EffectError(kAudioUnitErr_InvalidPropertyValue, reason) }
 }
