@@ -91,7 +91,6 @@ import SwiftUI
     }
 
     private func present(_ page: ShellPage) {
-        if page == .effects, settingsWindow?.isVisible != true { host.selectCurrentOutputForEditing() }
         shell.page = page
         if settingsWindow == nil {
             let content = HostWindow(host: host, shell: shell, updates: updates) { [weak self] in self?.quit() }

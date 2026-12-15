@@ -2,9 +2,18 @@ import AppKit
 import Combine
 import ServiceManagement
 
+enum WorkspacePage: CaseIterable, Identifiable {
+    case mixer, effects, settings
+
+    static let first = allCases[0]
+    var id: Self { self }
+}
+
 enum ShellPage: Equatable {
-    case setup, effects, mixer, settings
-    static func initial(_ complete: Bool) -> Self { complete ? .effects : .setup }
+    case setup
+    case workspace(WorkspacePage)
+
+    static func initial(_ complete: Bool) -> Self { complete ? .workspace(.first) : .setup }
 }
 
 @MainActor protocol HostLoginItem: AnyObject {
@@ -29,7 +38,7 @@ extension SMAppService: HostLoginItem {}
     private static let menuBarKey = "Host.Application.ShowInMenuBar"
     private static let initialLoginPreferenceKey = "Host.Application.InitialLoginPreferenceApplied"
     private let defaults: UserDefaults, loginItem: any HostLoginItem
-    private var setupReturnPage: ShellPage = .effects
+    private var setupReturnPage: WorkspacePage = .first
     init(defaults: UserDefaults, loginItem: any HostLoginItem, initialSetupCompleted: Bool = false) {
         self.defaults = defaults
         self.loginItem = loginItem
@@ -43,19 +52,19 @@ extension SMAppService: HostLoginItem {}
     }
 
     func showSetup() {
-        if setupCompleted, page != .setup {
-            setupReturnPage = page
+        if setupCompleted, case .workspace(let workspacePage) = page {
+            setupReturnPage = workspacePage
             setupCheckpoint = .welcome
         }
         page = .setup
     }
 
-    func returnFromSetup() { if setupCompleted { page = setupReturnPage } }
+    func returnFromSetup() { if setupCompleted { page = .workspace(setupReturnPage) } }
     func finishSetup() {
         defaults.set(showsMenuBar, forKey: Self.menuBarKey)
         setupCompleted = true
         defaults.set(true, forKey: Self.setupCompletedKey)
-        page = .effects
+        page = .workspace(.first)
     }
 
     static func applyUpgradePreferences(to defaults: UserDefaults, completed: Bool?, showsMenuBar: Bool?) {

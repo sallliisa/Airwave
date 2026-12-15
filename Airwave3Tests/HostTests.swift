@@ -1,4 +1,5 @@
 import AVFoundation
+import ServiceManagement
 import XCTest
 @testable import Airwave3
 
@@ -16,6 +17,19 @@ class HostTestCase: XCTestCase {
     override func tearDownWithError() throws {
         defaults.removePersistentDomain(forName: domain)
         try FileManager.default.removeItem(at: root)
+    }
+}
+
+@MainActor final class ShellTests: HostTestCase {
+    func testFinishingFirstRunSetupOpensMixerAndPersistsCompletion() {
+        let shell = ShellModel(defaults: defaults, loginItem: SMAppService.mainApp)
+        XCTAssertEqual(shell.page, .setup)
+
+        shell.finishSetup()
+        XCTAssertEqual(shell.page, .workspace(.mixer))
+
+        let nextLaunch = ShellModel(defaults: defaults, loginItem: SMAppService.mainApp)
+        XCTAssertEqual(nextLaunch.page, .workspace(.mixer))
     }
 }
 
