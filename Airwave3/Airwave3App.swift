@@ -73,8 +73,7 @@ import SwiftUI
     func openWindow(setup: Bool) {
         NSApp.windows.first(where: \.isMenuBarPopover)?.close()
         if setup { shell.showSetup() }
-        if let settingsWindow { front(settingsWindow) }
-        else { present(shell.page) }
+        present()
     }
 
     func quit() {
@@ -90,8 +89,8 @@ import SwiftUI
         if launch.open(event, sender: sender) { present(.initial(shell.setupCompleted)) }
     }
 
-    private func present(_ page: ShellPage) {
-        shell.page = page
+    private func present(_ page: ShellPage? = nil) {
+        if let page { shell.page = page }
         if settingsWindow == nil {
             let content = HostWindow(host: host, shell: shell, updates: updates) { [weak self] in self?.quit() }
             let size = HostWindow.contentSize, window = NSWindow(hostTitle: "Airwave", size: size)

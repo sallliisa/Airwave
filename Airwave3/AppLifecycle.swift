@@ -2,18 +2,17 @@ import AppKit
 import Combine
 import ServiceManagement
 
-enum WorkspacePage: CaseIterable, Identifiable {
-    case mixer, effects, settings
-
-    static let first = allCases[0]
-    var id: Self { self }
-}
-
 enum ShellPage: Equatable {
-    case setup
-    case workspace(WorkspacePage)
+    case setup, mixer, effects, settings, outputChannels
 
-    static func initial(_ complete: Bool) -> Self { complete ? .workspace(.first) : .setup }
+    static let tabs: [(page: Self, title: String, icon: String, id: String)] = [
+        (.mixer, "Mixer", "slider.vertical.3", "app-mixer"),
+        (.effects, "Effects", "slider.horizontal.3", "effects"),
+        (.settings, "Settings", "gearshape", "application-settings")
+    ]
+    static let firstTab = tabs[0].page
+    static func initial(_ complete: Bool) -> Self { complete ? firstTab : .setup }
+    var selectedTab: Self { self == .outputChannels ? .settings : self }
 }
 
 @MainActor protocol HostLoginItem: AnyObject {
@@ -38,7 +37,7 @@ extension SMAppService: HostLoginItem {}
     private static let menuBarKey = "Host.Application.ShowInMenuBar"
     private static let initialLoginPreferenceKey = "Host.Application.InitialLoginPreferenceApplied"
     private let defaults: UserDefaults, loginItem: any HostLoginItem
-    private var setupReturnPage: WorkspacePage = .first
+    private var setupReturnPage: ShellPage = .firstTab
     init(defaults: UserDefaults, loginItem: any HostLoginItem, initialSetupCompleted: Bool = false) {
         self.defaults = defaults
         self.loginItem = loginItem
@@ -52,19 +51,19 @@ extension SMAppService: HostLoginItem {}
     }
 
     func showSetup() {
-        if setupCompleted, case .workspace(let workspacePage) = page {
-            setupReturnPage = workspacePage
+        if setupCompleted, page != .setup {
+            setupReturnPage = page.selectedTab
             setupCheckpoint = .welcome
         }
         page = .setup
     }
 
-    func returnFromSetup() { if setupCompleted { page = .workspace(setupReturnPage) } }
+    func returnFromSetup() { if setupCompleted { page = setupReturnPage } }
     func finishSetup() {
         defaults.set(showsMenuBar, forKey: Self.menuBarKey)
         setupCompleted = true
         defaults.set(true, forKey: Self.setupCompletedKey)
-        page = .workspace(.first)
+        page = .firstTab
     }
 
     static func applyUpgradePreferences(to defaults: UserDefaults, completed: Bool?, showsMenuBar: Bool?) {

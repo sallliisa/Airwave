@@ -155,7 +155,7 @@ extension HostWindow {
                 info("Audio access is required", "exclamationmark.triangle.fill", .orange, "Run the audio test to finish setup.")
                 Button("Review Audio Access") { shell.setupCheckpoint = .capture }.buttonStyle(.borderedProminent).controlSize(.small)
             }
-            preferences()
+            preferences
         }
     }
 
