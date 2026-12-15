@@ -1,75 +1,73 @@
 import CoreAudio
 import Foundation
+import Synchronization
 
 struct PlaybackRouteConfiguration: Equatable {
     let output: OutputDevice
-    let sources: [AppMixerSource]
-    let includeRemainder: Bool
-    let excludedProcessIDs: Set<AudioObjectID>
-    let outputChannels: StereoOutputChannels?
+    var sources: [AppMixerSource] = [], includeRemainder = true
+    var excludedProcessIDs: Set<AudioObjectID> = []
+    var outputChannels: StereoOutputChannels?
+    var processIDs: [AudioObjectID] { sources.flatMap(\.processIDs) }
+    func exclusions(host: AudioObjectID) throws -> Set<AudioObjectID> {
+        let ids = processIDs, local = Set(ids).union([host])
+        guard local.count == ids.count + 1, local.isDisjoint(with: excludedProcessIDs) else {
+            throw SystemAudioRouteError.unsupportedOutput("An audio process belongs to more than one app mixer source.")
+        }
+        return local.union(excludedProcessIDs)
+    }
 
-    func makeRoute(capturedRender: @escaping CapturedRender, render: @escaping StereoRender) throws -> SystemAudioRoute {
-        try SystemAudioRoute(output: output, appSources: sources, includeRemainder: includeRemainder,
-                             excludedProcessIDs: excludedProcessIDs, outputChannels: outputChannels,
-                             capturedRender: capturedRender, render: render)
+    var surroundLayout: InputLayout? {
+        guard includeRemainder, let layout = output.captureLayout, layout.channels.count > 2 else { return nil }
+        return layout
     }
 }
 
-@MainActor
-final class OutputEffects {
-    enum Effect {
-        case loading(UUID, Task<Void, Never>)
-        case loaded(LiveEffect)
-        case failed
-
-        var unit: LiveEffect? {
-            if case .loaded(let effect) = self { return effect }
-            return nil
-        }
-
-        func cancel() {
-            if case .loading(_, let task) = self { task.cancel() }
-        }
-    }
-
-    struct Slot {
-        let layout: InputLayout?
-        var effect: Effect
-    }
-
-    let output: OutputDevice
-    let isSystemOutput: Bool
+@MainActor final class OutputRuntime {
+    var plan: PlaybackRouteConfiguration
     let chain: RenderChain
-    var slots: [UUID: Slot] = [:]
-    private var rendered: [ObjectIdentifier] = []
+    private var live: (route: SystemAudioRoute, configuration: PlaybackRouteConfiguration, callbacks: UInt64, lastAudio: Date)?
+    var applied: PlaybackRouteConfiguration? { live?.configuration }
 
-    init(output: OutputDevice, isSystemOutput: Bool, chain: RenderChain) {
-        self.output = output
-        self.isSystemOutput = isSystemOutput
+    init(_ plan: PlaybackRouteConfiguration, chain: RenderChain, replacing old: OutputRuntime?) {
+        self.plan = plan
         self.chain = chain
+        old?.chain.replace(with: [])
+        live = old?.live
+        old?.live = nil
     }
 
-    var hasEffects: Bool { !rendered.isEmpty }
-
-    var surroundLayout: InputLayout? {
-        guard isSystemOutput, let layout = output.captureLayout, layout.channels.count > 2 else { return nil }
-        return layout
+    func stalled() -> Bool {
+        guard let live else { return false }
+        if live.route.hasIOFailure { return true }
+        let count = chain.callbacks.load(ordering: .relaxed)
+        if count == live.callbacks { return Date().timeIntervalSince(live.lastAudio) > 3 }
+        self.live?.callbacks = count
+        self.live?.lastAudio = .now
+        return false
     }
 
-    func replaceChain(with effects: [LiveEffect]) {
-        let next = effects.map(ObjectIdentifier.init)
-        guard next != rendered else { return }
-        rendered = next
-        chain.replace(with: effects)
+    @discardableResult func retire(_ stop: (SystemAudioRoute) -> Bool) -> Bool {
+        defer { live = nil }
+        return live.map { stop($0.route) } ?? true
     }
 
-    func remove(_ id: UUID) {
-        slots.removeValue(forKey: id)?.effect.cancel()
-    }
-
-    func invalidate() {
-        for slot in slots.values { slot.effect.cancel() }
-        slots.removeAll()
-        replaceChain(with: [])
+    func apply(stop: (SystemAudioRoute) -> Bool) throws {
+        guard applied != plan else { return }
+        if let live {
+            do {
+                if try live.route.retarget(from: live.configuration, to: plan) {
+                    self.live?.configuration = plan
+                    return
+                }
+            } catch { guard retire(stop) else { return } }
+        }
+        let next = try SystemAudioRoute(plan, render: chain.render)
+        guard retire(stop) else { return }
+        do { try next.start() }
+        catch {
+            _ = stop(next)
+            throw error
+        }
+        live = (next, plan, chain.callbacks.load(ordering: .relaxed), .now)
     }
 }

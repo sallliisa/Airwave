@@ -10,34 +10,30 @@ struct HostVolumeSlider: NSViewRepresentable {
     var isMuted = false
     @Environment(\.isEnabled) private var isEnabled
 
-    func makeNSView(context: Context) -> Control {
-        Control()
-    }
+    func makeNSView(context: Context) -> Control { Control() }
 
     func updateNSView(_ control: Control, context: Context) {
-        let binding = $value
-        control.onChange = { newValue in
-            binding.wrappedValue = newValue
-            return binding.wrappedValue
-        }
-        control.update(value: value, maximum: maximum, label: label, identifier: identifier,
-                       isEnabled: isEnabled, isMuted: isMuted)
+        control.value = $value
+        control.isMuted = isMuted
+        control.slider.maxValue = maximum
+        control.slider.isEnabled = isEnabled
+        control.slider.setAccessibilityLabel(label)
+        control.slider.setAccessibilityIdentifier(identifier)
+        control.showValue()
     }
 
     final class Control: NSView {
-        private let slider = NSSlider(frame: .zero)
+        let slider = NSSlider(frame: .zero)
+        var value = Binding<Double>.constant(0)
+        var isMuted = false
+        private let cell = DragSliderCell()
         private let bubble = NSView()
         private let percentage = NSTextField(labelWithString: "")
-        private var isMuted = false
-        var onChange: ((Double) -> Double)?
 
         init() {
             super.init(frame: .zero)
             appearance = NSAppearance(named: .darkAqua)
-            let cell = DragSliderCell()
-            cell.onDrag = { [weak self] isDragging in
-                self?.bubble.isHidden = !isDragging
-            }
+            cell.bubble = bubble
             slider.cell = cell
             slider.controlSize = .small
             slider.isContinuous = true
@@ -59,22 +55,12 @@ struct HostVolumeSlider: NSViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
-        func update(value: Double, maximum: Double, label: String, identifier: String, isEnabled: Bool, isMuted: Bool) {
-            slider.maxValue = maximum
-            slider.isEnabled = isEnabled
-            slider.setAccessibilityLabel(label)
-            slider.setAccessibilityIdentifier(identifier)
-            self.isMuted = isMuted
-            showValue(value)
-        }
-
         override func layout() {
             super.layout()
             let sliderHeight = slider.intrinsicContentSize.height
             let horizontalInset: CGFloat = 12
             slider.frame = NSRect(x: horizontalInset, y: (bounds.height - sliderHeight) / 2 - 4,
                                   width: max(0, bounds.width - horizontalInset * 2), height: sliderHeight)
-            guard let cell = slider.cell as? NSSliderCell else { return }
             let thumb = slider.convert(cell.knobRect(flipped: slider.isFlipped), to: self)
             let textSize = percentage.fittingSize
             let bubbleWidth = textSize.width + 6
@@ -84,13 +70,14 @@ struct HostVolumeSlider: NSViewRepresentable {
         }
 
         @objc private func changeVolume() {
-            let value = onChange?(slider.doubleValue) ?? slider.doubleValue
-            showValue(value)
+            value.wrappedValue = slider.doubleValue
+            showValue()
         }
 
-        private func showValue(_ value: Double) {
-            slider.doubleValue = value
-            let text = (value / slider.maxValue).formatted(.percent.precision(.fractionLength(0)))
+        func showValue() {
+            let level = value.wrappedValue
+            slider.doubleValue = level
+            let text = (level / slider.maxValue).formatted(.percent.precision(.fractionLength(0)))
             percentage.stringValue = text
             slider.setAccessibilityValueDescription(isMuted ? "\(text), muted" : text)
             needsLayout = true
@@ -99,16 +86,16 @@ struct HostVolumeSlider: NSViewRepresentable {
     }
 
     private final class DragSliderCell: NSSliderCell {
-        var onDrag: ((Bool) -> Void)?
+        weak var bubble: NSView?
 
         override func continueTracking(last lastPoint: NSPoint, current currentPoint: NSPoint, in controlView: NSView) -> Bool {
-            if currentPoint != lastPoint { onDrag?(true) }
+            if currentPoint != lastPoint { bubble?.isHidden = false }
             return super.continueTracking(last: lastPoint, current: currentPoint, in: controlView)
         }
 
         override func trackMouse(with event: NSEvent, in cellFrame: NSRect, of controlView: NSView,
                                  untilMouseUp: Bool) -> Bool {
-            defer { onDrag?(false) }
+            defer { bubble?.isHidden = true }
             return super.trackMouse(with: event, in: cellFrame, of: controlView, untilMouseUp: untilMouseUp)
         }
     }

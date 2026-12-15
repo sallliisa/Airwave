@@ -12,9 +12,9 @@
 
 ## What Airwave does
 
-Airwave adds system-wide Audio Unit effects and per-app volume control to macOS without installing a virtual audio driver. It captures playback through macOS System Audio Capture, applies your Mixer levels, runs the effect chain saved for your active output, and sends the audio to that output.
+Use **Mixer** to send music to headphones while calls play through your Mac’s speakers. Set the volume of each app independently. Your Mac’s volume keys still control the output selected in macOS.
 
-You keep using the normal macOS volume controls and sound output picker. Each physical output device stores its own effect chain and optional stereo channel pair, so switching between headphones and speakers loads the matching chain.
+Use **Effects** to choose the Audio Units and stereo channels for each output. Airwave applies each app’s volume before running the effects for its destination. It uses macOS System Audio Capture without installing a virtual audio driver.
 
 ## Requirements
 
@@ -47,6 +47,20 @@ The first-run setup takes four steps:
 2. Click **Test Audio Access**. Airwave plays a short test sound to verify capture. Allow System Audio Capture if macOS prompts you, then run the test again if needed.
 3. Click **Add Effects…** to build a starting chain for your current output, or continue with an empty chain if you only want the Mixer. Spatial and Equalizer appear under the **Airwave** publisher.
 4. Choose whether Airwave launches at login and whether it stays in the menu bar, then click **Finish Setup**.
+
+## Mixer
+
+<p align="center">
+  <img src="docs/images/v3-app-mixer.png" alt="Mixer with per-app volume sliders" width="760" />
+</p>
+
+- Start playback in an app to see it under **Applications**. macOS alert effects appear under **System Sounds** after a sound plays.
+- Drag the slider to change an app's volume, or click its speaker button to mute it without losing the slider position.
+- Open the output menu under an app's name to pin it to a connected device. Each destination uses its own saved effect chain and output channels. Choose **Follow System Output** to clear the pin.
+- **Output Devices** lists connected outputs and adjusts each device’s macOS volume when available. The keyboard icon marks the slider controlled by your Mac’s volume keys.
+- When a pinned device is unavailable, the app plays through the system output and the row shows the fallback. Airwave restores the saved route when the device reconnects.
+- Apps stay in **Applications** for about 45 seconds after playback stops. Apps with a saved volume, mute, or output choice move to the **Saved Adjustments** disclosure. To clear all three settings, right-click the app and choose **Clear Saved Adjustment**.
+- In the menu bar, **Applications** is open by default. Expand **Output Devices** to adjust a device. To manage saved app adjustments, click **Settings…** to open the Airwave window, then select **Mixer**.
 
 ## Effect chains
 
@@ -96,6 +110,8 @@ Equalizer loads Equalizer APO presets and plots the live stereo frequency respon
 
 Click **Import…** to load an Equalizer APO text file, a folder, or an Airwave `.apo` archive. Click **Paste Preset** to import Equalizer APO text from the clipboard. When a config uses `Include` or `Convolution`, import the folder containing `config.txt` and its companion files with relative paths preserved.
 
+Airwave saves a copy of the preset. If you edit the original files, import them again. Airwave adds a number to the new copy when the name is already in use.
+
 <details>
 <summary>Supported Equalizer APO syntax and limits</summary>
 
@@ -107,22 +123,6 @@ Click **Import…** to load an Equalizer APO text file, a folder, or an Airwave 
 - `Include` and `Convolution` paths must be literal and present at import, including paths inside conditional branches. Windows registry functions, Windows VST plug-ins, and system-volume loudness correction are unsupported.
 
 </details>
-
-## Mixer
-
-<p align="center">
-  <img src="docs/images/v3-app-mixer.png" alt="Mixer with per-app volume sliders" width="760" />
-</p>
-
-The Mixer sets volume and mute per application before audio reaches your output's effect chain. Those adjustments stay active when you switch headphones or speakers.
-
-- Start playback in an app to see it under **Applications**. macOS alert effects appear under **System Sounds** after a sound plays.
-- Drag the slider to change an app's volume, or click its speaker button to mute it without losing the slider position.
-- Open the output menu under an app's name to pin it to a connected device. Each destination uses its own saved effect chain and output channels. Choose **Follow System Output** to clear the pin.
-- **Output Devices** lists connected outputs and adjusts each device’s macOS volume when available. The volume keys still control the Mac’s selected output.
-- When a pinned device is unavailable, the app plays through the system output and the row shows the fallback. Airwave restores the saved route when the device reconnects.
-- Apps stay in **Applications** for about 45 seconds after playback stops. Apps with a saved volume, mute, or output choice move to the **Saved Adjustments** disclosure. To clear all three settings, right-click the app and choose **Clear Saved Adjustment**.
-- In the menu bar, **Applications** is open by default. Expand **Output Devices** to adjust a device. To manage saved app adjustments, click **Settings…** to open the Airwave window, then select **Mixer**.
 
 ## Running in the background
 
@@ -158,11 +158,13 @@ Airwave only lists supported physical outputs and keeps saved profiles for disco
 
 ### An app does not appear in the Mixer
 
-Start audio playback in that app, then check **Applications**. Short macOS alerts appear as **System Sounds**. If you changed the app's volume earlier, check **Saved Adjustments** in the main window. Reopen the menu bar popover to refresh its list.
+Start audio playback in that app, then check **Applications**. Short macOS alerts appear as **System Sounds**. If you changed the app's volume earlier, check **Saved Adjustments** in the main window. The menu bar shows only recent apps.
 
 ## Build from source
 
-Open `Airwave.xcodeproj` in full Xcode and select the **Airwave3** scheme. That scheme builds the app and embeds both bundled Audio Units. The **Airwave** scheme builds Airwave 2 for upgrade and compatibility testing. See [docs/airwave-3-release.md](docs/airwave-3-release.md) for packaging and release verification steps.
+Open `Airwave.xcodeproj` in full Xcode and select the **Airwave3** scheme. That scheme builds the app and embeds both bundled Audio Units. See [docs/airwave-3-release.md](docs/airwave-3-release.md) for packaging and release verification steps.
+
+Run `scripts/test-offline.sh` for Debug tests of the app, both Audio Units, and the UI. The upgrade tests use saved Airwave 2 data in temporary directories. The runner skips live capture tests so macOS won’t ask for audio access. Use `scripts/test-offline.sh Airwave3` to leave the desktop free during testing.
 
 ## License
 

@@ -2,9 +2,9 @@ name: Airwave v3 CI
 
 on:
   push:
-    branches: [airwave-v3, codex/airwave-v3, 'codex/airwave-v3-*']
+    branches: [main, airwave-v3, codex/airwave-v3, 'codex/airwave-v3-*']
   pull_request:
-    branches: [airwave-v3, codex/airwave-v3, 'codex/airwave-v3-*']
+    branches: [main, airwave-v3, codex/airwave-v3, 'codex/airwave-v3-*']
 
 permissions:
   contents: read
@@ -26,8 +26,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test ${{ matrix.scheme }}
-        run: |
-          xcodebuild -project Airwave.xcodeproj -scheme "${{ matrix.scheme }}" \
-            -configuration Debug -destination 'platform=macOS' \
-            -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/airwave3" \
-            MARKETING_VERSION=3.0.0 CURRENT_PROJECT_VERSION=3000000 test
+        run: scripts/test-offline.sh "${{ matrix.scheme }}"
+      - name: Analyze
+        if: matrix.scheme == 'Airwave3'
+        run: xcodebuild -project Airwave.xcodeproj -scheme Airwave3 -configuration Debug -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO analyze
+      - name: Verify Spatial impulse responses
+        if: matrix.scheme == 'Airwave3'
+        run: scripts/verify-spatial-render.sh assets/hrtf/{Room,Stage}SH1.0.wav

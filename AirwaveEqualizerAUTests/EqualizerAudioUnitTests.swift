@@ -1,309 +1,118 @@
-import AudioToolbox
 import AVFoundation
 import XCTest
 
-final class EqualizerAudioUnitTests: XCTestCase {
-    private static let component = AudioComponentDescription(
-        componentType: kAudioUnitType_Effect,
-        componentSubType: 0x45714150,
-        componentManufacturer: 0x536e6866,
-        componentFlags: 0,
-        componentFlagsMask: 0
-    )
-
-    func testEmptyPresetAndNativeBypassCopySamplesWithoutArithmetic() throws {
-        let unit = try EqualizerAudioUnit(componentDescription: Self.component)
-        try configure(unit)
-        defer { unit.deallocateRenderResources() }
-        let left: [Float] = [1.5, -0.0, -2, Float(bitPattern: 0x7f800001)]
-        let right = Array(left.reversed())
-
-        let output = try render(unit, left: left, right: right)
-        XCTAssertEqual(output.left.map(\.bitPattern), left.map(\.bitPattern))
-        XCTAssertEqual(output.right.map(\.bitPattern), right.map(\.bitPattern))
-
-        try unit.clearPreset()
-        let cleared = try render(unit, left: left, right: right, timestamp: Double(left.count))
-        XCTAssertEqual(cleared.left.map(\.bitPattern), left.map(\.bitPattern))
-        XCTAssertEqual(cleared.right.map(\.bitPattern), right.map(\.bitPattern))
-
-        unit.shouldBypassEffect = true
-        unit.reset()
-        try unit.applyPreset(name: "Boost", text: "Preamp: 6 dB")
-        let bypassed = try render(unit, left: left, right: right, timestamp: Double(2 * left.count))
-        XCTAssertEqual(bypassed.left.map(\.bitPattern), left.map(\.bitPattern))
-        XCTAssertEqual(bypassed.right.map(\.bitPattern), right.map(\.bitPattern))
+final class EqualizerAudioUnitTests: AudioUnitTestCase {
+    private func makeUnit() throws -> EqualizerAudioUnit {
+        let component = AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: 0x45714150,
+            componentManufacturer: 0x536e6866, componentFlags: 0, componentFlagsMask: 0)
+        return try EqualizerAudioUnit(componentDescription: component, userPresetStore: .init(effect: "Equalizer", root: root))
     }
 
-    func testPortableFolderAndOutputContextRenderLikeAirwave2() throws {
-        let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    func testSavedRoomCorrectionSurvivesDeletingSourceAndPreset() throws {
+        let source = root.appending(path: "Studio")
         let filters = source.appendingPathComponent("filters")
         try FileManager.default.createDirectory(at: filters, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: source) }
-        try Data("""
-        Device: Studio
-        If: inputChannelCount == 6
-        Include: filters/Room.txt
-        EndIf:
-        """.utf8).write(to: source.appendingPathComponent("config.txt"))
-        try Data("""
-        Channel: L
-        Preamp: -6.020599913 dB
-        Channel: all
-        Copy: L=R R=L
-        Delay: 1 samples
-        Convolution: "Room IR.wav"
-        """.utf8).write(to: filters.appendingPathComponent("Room.txt"))
-        try impulseWAV().write(to: filters.appendingPathComponent("Room IR.wav"))
-
-        let first = try EqualizerAudioUnit(componentDescription: Self.component)
-        try first.importPreset(from: source)
-        let context = EqualizerAUState.OutputContext(deviceName: "Studio", deviceUID: "interface", inputChannelCount: 6)
-        let state = EqualizerAUState.settingOutputContext(context, in: first.fullStateForDocument)
-        let savedState = try roundtrip(state)
+        let config = "Device: Studio\nIf: inputChannelCount == 6\nInclude: filters/Room.txt\nEndIf:"
+        try Data(config.utf8).write(to: source.appending(path: "config.txt"))
+        let room = "Channel: L\nPreamp: -6.020599913 dB\nChannel: all\nCopy: L=R R=L\nDelay: 1 samples\nConvolution: Room.wav"
+        try Data(room.utf8).write(to: filters.appending(path: "Room.txt"))
+        try wave([[0, 0.5, 0, 0], [0.25, 0, 0, 0]]).write(to: filters.appending(path: "Room.wav"))
+        try makeUnit().importPreset(from: source, remember: true)
+        let reader = try makeUnit()
+        let imported = try XCTUnwrap(reader.userPresets.first)
+        reader.currentPreset = imported
+        let saved = try XCTUnwrap(reader.fullStateForDocument)
+        try reader.deleteUserPreset(imported)
         try FileManager.default.removeItem(at: source)
-
-        let restored = try EqualizerAudioUnit(componentDescription: Self.component)
-        restored.fullStateForDocument = savedState
-        try configure(restored)
-        defer { restored.deallocateRenderResources() }
-        let inputLeft: [Float] = [0.75, 0, 0, 0]
-        let inputRight: [Float] = [0.25, 0, 0, 0]
-        let output = try render(restored, left: inputLeft, right: inputRight)
-        XCTAssertEqual(output.left, [0, 0, 0.125, 0])
-        XCTAssertEqual(output.right, [0, 0.09375, 0, 0])
-
-        let otherOutput = try EqualizerAudioUnit(componentDescription: Self.component)
-        let otherContext = EqualizerAUState.OutputContext(deviceName: "Speakers", deviceUID: "speakers", inputChannelCount: 6)
-        otherOutput.fullStateForDocument = EqualizerAUState.settingOutputContext(otherContext, in: savedState)
-        try configure(otherOutput)
-        defer { otherOutput.deallocateRenderResources() }
-        let unaffected = try render(otherOutput, left: inputLeft, right: inputRight)
-        XCTAssertEqual(unaffected.left, inputLeft)
-        XCTAssertEqual(unaffected.right, inputRight)
-        XCTAssertEqual(try render(restored, left: inputLeft, right: inputRight, timestamp: 4).left, output.left)
-    }
-
-    func testRestoresStandaloneVersionOneTextWithInlineComments() throws {
-        let text = "Preamp: -6.020599913 dB # Existing standalone Equalizer preset"
-        let restored = try EqualizerAudioUnit(componentDescription: Self.component)
-        restored.fullStateForDocument = try roundtrip([
-            "Equalizer.version": 1,
-            "Equalizer.presetName": "Earlier preset",
-            "Equalizer.presetText": text,
-            "Equalizer.bypass": true
-        ])
-        XCTAssertEqual(restored.preset?.name, "Earlier preset")
-        let state = try XCTUnwrap(restored.fullStateForDocument)
-        XCTAssertEqual(state["Equalizer.presetText"] as? String, text)
-        try configure(restored)
-        defer { restored.deallocateRenderResources() }
-        let samples = [Float](repeating: 1, count: 1_024)
-        XCTAssertEqual(try render(restored, left: samples, right: samples).left.last, 1)
-        restored.shouldBypassEffect = false
-        XCTAssertEqual(try render(restored, left: samples, right: samples, timestamp: 1_024).left.last, 0.5)
-
-        let fresh = try EqualizerAudioUnit(componentDescription: Self.component)
-        try fresh.applyPreset(name: "Pasted", text: text)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
-        defer { try? FileManager.default.removeItem(at: file) }
-        try Data("Preamp: 0 dB # Unity is a usable preset".utf8).write(to: file)
-        try fresh.importPreset(from: file)
-        XCTAssertEqual(fresh.preset?.name, file.deletingPathExtension().lastPathComponent)
+        let input: [[Float]] = [[0.75, 0, 0, 0], [0.25, 0, 0, 0]]
+        func restoredAudio(on name: String) throws -> [[Float]] {
+            let unit = try makeUnit()
+            let context = EqualizerAUState.OutputContext(deviceName: name, deviceUID: "interface", inputChannelCount: 6)
+            unit.fullStateForDocument = EqualizerAUState.settingOutputContext(context, in: saved)
+            try configure(unit)
+            let audio = try render(unit, channels: input)
+            return [audio.left, audio.right]
+        }
+        XCTAssertEqual(try restoredAudio(on: "Studio"), [[0, 0, 0.125, 0], [0, 0.09375, 0, 0]])
+        XCTAssertEqual(try restoredAudio(on: "Speakers"), input)
     }
 
     func testCustomIIRAndTimedChannelDelayFollowTheHostRate() throws {
-        let config = """
-        Channel: R
-        Filter: ON IIR Order 1 Coefficients 0.25 0 0.5 -0.25
-        Delay: 0.03125 ms
-        """
+        let config = "Channel: L\nFilter: ON IIR Order 1 Coefficients 0.25 0 0.5 -0.25\nDelay: 0.03125 ms"
         for (rate, delay) in [(48_000.0, 2), (96_000.0, 3)] {
-            let unit = try EqualizerAudioUnit(componentDescription: Self.component)
-            try unit.applyPreset(name: "Right channel", text: config)
-            try configure(unit, sampleRate: rate)
-            defer { unit.deallocateRenderResources() }
-            let start = try render(unit, left: [0.25, 0], right: [1, 0])
-            let remainder = try render(unit, left: [0, 0, 0, 0, 0], right: [0, 0, 0, 0, 0], timestamp: 2)
-            XCTAssertEqual(start.left + remainder.left, [0.25, 0, 0, 0, 0, 0, 0])
-            let right = start.right + remainder.right
-            XCTAssertEqual(Array(right.prefix(delay)), Array(repeating: 0, count: delay))
-            XCTAssertEqual(Array(right[delay..<(delay + 4)]), [0.5, 0.25, 0.125, 0.0625])
+            let samples = try impulse(config, rate: rate, blocks: [2, delay + 2])
+            XCTAssertEqual(samples, Array(repeating: 0, count: delay) + [0.5, 0.25, 0.125, 0.0625])
         }
     }
 
-    func testInvalidReplacementKeepsWorkingPresetAndResponse() throws {
-        let unit = try EqualizerAudioUnit(componentDescription: Self.component)
-        try unit.applyPreset(name: "Good", text: "Preamp: -6 dB\nFilter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1")
+    func testBadImportLeavesRoomEQWizardResponseIntact() throws {
+        let unit = try makeUnit()
+        try unit.applyPreset(name: "Room", text: """
+        Preamp: -6,0 dB
+        Filter 1: ON Modal Fc 1000 Hz Gain 6 dB Q 1 T60 target 100 ms
+        Filter 2: OFF None
+        """)
         try configure(unit)
-        defer { unit.deallocateRenderResources() }
-
-        XCTAssertThrowsError(try unit.applyPreset(name: "Bad", text: "Convolution: missing.wav"))
-        XCTAssertEqual(unit.preset?.name, "Good")
+        XCTAssertThrowsError(try unit.applyPreset(name: "Bad", text: "Preamp: NaN dB\nGraphicEQ: 20 0; 2e1 -3")) { error in
+            XCTAssertEqual((error as? EqualizerParseError)?.issues.map(\.lineNumber), [1, 2])
+        }
+        XCTAssertThrowsError(try unit.applyPreset(name: "Missing IR", text: "Convolution: missing.wav"))
         let response = try unit.responseDB(frequencies: [20, 1_000, 20_000])
         XCTAssertEqual(response[0], -6, accuracy: 0.1)
         XCTAssertEqual(response[1], 0, accuracy: 0.1)
         XCTAssertEqual(response[2], -6, accuracy: 0.1)
     }
 
-    func testFactoryPresetsUseAirwave2CurvesAndRestoreFromDocument() throws {
-        let original = try EqualizerAudioUnit(componentDescription: Self.component)
-        let presets = try XCTUnwrap(original.factoryPresets)
-        XCTAssertEqual(presets.map(\.name), ["Bass Booster", "Bass Reducer", "Treble Booster", "Treble Reducer", "Vocal Booster"])
-        XCTAssertEqual(Set(presets.map(\.number)).count, presets.count)
-        for preset in presets {
-            original.currentPreset = preset
-            XCTAssertEqual(original.currentPreset?.number, preset.number)
-            XCTAssertEqual(original.preset?.name, preset.name)
+    private func impulse(_ source: String, rate: Double, blocks: [Int]) throws -> [Float] {
+        let unit = try makeUnit()
+        try unit.applyPreset(name: "Reference", text: source)
+        try configure(unit, sampleRate: rate)
+        var result: [Float] = []
+        for size in blocks {
+            let silence = [Float](repeating: 0, count: size)
+            var input = silence
+            if result.isEmpty { input[0] = 1 }
+            let output = try render(unit, channels: [input, silence], timestamp: Double(result.count))
+            XCTAssertEqual(output.right, silence)
+            result += output.left
         }
-
-        original.currentPreset = try XCTUnwrap(presets.first { $0.name == "Bass Reducer" })
-        let state = try roundtrip(XCTUnwrap(original.fullStateForDocument))
-        let restored = try EqualizerAudioUnit(componentDescription: Self.component)
-        restored.fullStateForDocument = state
-        XCTAssertEqual(restored.currentPreset?.name, "Bass Reducer")
-        try configure(restored)
-        defer { restored.deallocateRenderResources() }
-        let response = try restored.responseDB(frequencies: [50, 10_000])
-        XCTAssertLessThan(response[0], -5)
-        XCTAssertEqual(response[1], 0, accuracy: 0.1)
-
-        // An older project must keep the bytes it saved even when a later build changes a factory curve.
-        var previousRevision = state
-        previousRevision["Equalizer.presetData"] = Data("Preamp: -6.020599913 dB".utf8)
-        let oldInstance = try EqualizerAudioUnit(componentDescription: Self.component)
-        oldInstance.fullStateForDocument = previousRevision
-        try configure(oldInstance)
-        defer { oldInstance.deallocateRenderResources() }
-        let output = try render(oldInstance, left: [1, 0], right: [0, 1])
-        XCTAssertEqual(output.left, [0.5, 0])
-        XCTAssertEqual(output.right, [0, 0.5])
+        return result
     }
 
-    func testNativeUserPresetIsPortableAcrossInstancesAndDocuments() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let library = NativeUserPresetStore(effect: "Equalizer", root: root)
-        let writer = try EqualizerAudioUnit(componentDescription: Self.component, userPresetStore: library)
-        let source = EqualizerAUState.Preset(name: "Desk", filename: "Desk.txt", data: Data("Preamp: -6 dB".utf8))
-        let sourceContext = EqualizerAUState.OutputContext(deviceName: "Desk", deviceUID: "desk", inputChannelCount: 2)
-        writer.fullStateForDocument = EqualizerAUState.document(preset: source, context: sourceContext, bypass: true)
-        let reference = AUAudioUnitPreset()
-        reference.name = "Desk"
-        reference.number = -1
-        XCTAssertTrue(writer.supportsUserPresets)
-        try writer.saveUserPreset(reference)
-
-        let reader = try EqualizerAudioUnit(componentDescription: Self.component, userPresetStore: library)
-        let saved = try XCTUnwrap(reader.userPresets.first)
-        XCTAssertEqual(saved.name, "Desk")
-        let portable = try EqualizerAUState(reader.presetState(for: saved))
-        XCTAssertEqual(portable.preset?.data, source.data)
-        XCTAssertNil(portable.context)
-        XCTAssertFalse(portable.bypass)
-
-        let targetContext = EqualizerAUState.OutputContext(deviceName: "Studio", deviceUID: "studio", inputChannelCount: 6)
-        reader.fullStateForDocument = EqualizerAUState.document(preset: nil, context: targetContext, bypass: true)
-        reader.currentPreset = saved
-        XCTAssertEqual(reader.currentPreset?.number, saved.number)
-        XCTAssertEqual(reader.preset?.preampDB, -6)
-        let document = try roundtrip(XCTUnwrap(reader.fullStateForDocument))
-        XCTAssertEqual(try EqualizerAUState(document).context, targetContext)
-        XCTAssertTrue(reader.shouldBypassEffect)
-
-        let initialNumber = saved.number
-        try reader.renameUserPreset(saved, to: "Studio Desk")
-        XCTAssertEqual(reader.currentPreset?.name, "Studio Desk")
-        XCTAssertEqual(reader.currentPreset?.number, initialNumber)
-        XCTAssertEqual(writer.userPresets.map(\.name), ["Studio Desk"])
-
-        try reader.deleteUserPreset(saved)
-        XCTAssertTrue(writer.userPresets.isEmpty)
-        let restored = try EqualizerAudioUnit(componentDescription: Self.component, userPresetStore: library)
-        restored.fullStateForDocument = document
-        XCTAssertEqual(restored.preset?.preampDB, -6)
-        XCTAssertTrue(restored.shouldBypassEffect)
-    }
-
-    func testImportAndPasteRememberPersonalPresetsWithoutOverwritingPriorEntries() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let library = NativeUserPresetStore(effect: "Equalizer", root: root)
-        let unit = try EqualizerAudioUnit(componentDescription: Self.component, userPresetStore: library)
-        let url = root.appendingPathComponent("Desk.txt")
-        try Data("Preamp: -6 dB".utf8).write(to: url)
-        try unit.importPreset(from: url, remember: true)
-        try unit.applyPreset(name: "Desk", text: "Preamp: -12 dB", remember: true)
-
-        XCTAssertEqual(unit.userPresets.map(\.name), ["Desk", "Desk (2)"])
-        XCTAssertEqual(unit.currentPreset?.name, "Desk (2)")
-        let original = try XCTUnwrap(unit.userPresets.first)
-        try unit.selectPreset(original)
-        XCTAssertEqual(unit.preset?.preampDB, -6)
-    }
-
-    private func configure(_ unit: AUAudioUnit, sampleRate: Double = 48_000) throws {
-        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2))
-        try unit.inputBusses[0].setFormat(format)
-        try unit.outputBusses[0].setFormat(format)
-        unit.maximumFramesToRender = 1_024
-        try unit.allocateRenderResources()
-    }
-
-    private func roundtrip(_ state: [String: Any]) throws -> [String: Any] {
-        let bytes = try PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0)
-        return try XCTUnwrap(PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any])
-    }
-
-    private func render(_ unit: AUAudioUnit, left: [Float], right: [Float],
-                        timestamp: Double = 0) throws -> (left: [Float], right: [Float]) {
-        let frames = AVAudioFrameCount(left.count)
-        let format = unit.outputBusses[0].format
-        let input = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
-        let output = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
-        input.frameLength = frames
-        output.frameLength = frames
-        let inputData = try XCTUnwrap(input.floatChannelData)
-        inputData[0].update(from: left, count: left.count)
-        inputData[1].update(from: right, count: right.count)
-
-        var flags: AudioUnitRenderActionFlags = []
-        var time = AudioTimeStamp()
-        time.mFlags = .sampleTimeValid
-        time.mSampleTime = timestamp
-        let status = unit.renderBlock(&flags, &time, frames, 0, output.mutableAudioBufferList) { _, _, _, _, list in
-            let target = UnsafeMutableAudioBufferListPointer(list)
-            let source = UnsafeMutableAudioBufferListPointer(input.mutableAudioBufferList)
-            for index in target.indices {
-                target[index] = source[index]
+    func testGraphicEQAcrossCallbackBoundaries() throws {
+        let curve = "GraphicEQ: 20 0; 45 0; 50 -12; 55 0; 100 0; 400 -6; 1600 -3; 6400 2; 12000 -8"
+        // Independent reference from Equalizer APO's 16384-tap design,
+        // including its half-bin mirror and cosine window.
+        let indices = [0, 1, 17, 255, 256, 257, 4999]
+        let references: [(rate: Double, taps: [Float])] = [
+            (44_100, [0.57501936, 0.28595823, 0.000403064, -0.000187667, -0.000176473, -0.000194593, 0.000001129]),
+            (48_000, [0.55809546, 0.27237153, 0.008659942, -0.000332404, -0.000331685, -0.000344128, 0.000001433]),
+            (96_000, [0.47136545, 0.14744756, 0.014841376, 0.000128640, 0.000127670, 0.000118924, 0.000058199])]
+        for (rate, taps) in references {
+            let samples = try impulse(curve, rate: rate, blocks: [1, 27, 228, 513, 4096, 435])
+            for (index, expected) in zip(indices, taps) {
+                XCTAssertEqual(samples[index], expected, accuracy: 5e-7, "\(rate) Hz, tap \(index)")
             }
-            return noErr
         }
-        XCTAssertEqual(status, noErr)
-        let result = try XCTUnwrap(output.floatChannelData)
-        return (Array(UnsafeBufferPointer(start: result[0], count: left.count)),
-                Array(UnsafeBufferPointer(start: result[1], count: right.count)))
     }
 
-    private func impulseWAV() -> Data {
-        let samples: [Int16] = [0, 8_192, 16_384, 0, 0, 0, 0, 0]
-        var data = Data("RIFF".utf8)
-        func append(_ value: some FixedWidthInteger) {
-            Swift.withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+    func testImportedParametricFiltersMatchEqualizerAPOImpulseResponses() throws {
+        // Reference samples from Equalizer APO's BiQuad and BiQuadFilter equations.
+        let cases: [(Double, String, [Float])] = [
+            (48_000, "LP Fc 2000 Hz", [0.0144014403, 0.0523203343, 0.0898945693, 0.1106648504]),
+            (48_000, "HPQ Fc 2000 Hz Q 0.5", [0.7808611706, -0.3633706411, -0.2365508288, -0.1490744134]),
+            (48_000, "BP Fc 2500 Hz", [0.1851979976, 0.2857829436, 0.1391983006, 0.0348697533]),
+            (48_000, "NO Fc 2500 Hz", [0.9946712236, -0.0100381801, -0.0083088444, -0.0057207400]),
+            (48_000, "AP Fc 2500 Hz Q 0.8", [0.6654180669, -0.5276472669, -0.2748991716, -0.0824194659]),
+            (48_000, "PEQ Fc 9000 Hz Gain -5 dB BW Oct 1.2", [0.8221676675, -0.0808030994, 0.1744335237, 0.0943969682]),
+            (96_000, "PEQ Fc 9000 Hz Gain -5 dB BW Oct 1.2", [0.8895936079, -0.1372833091, -0.0055938098, 0.0610639478]),
+            (48_000, "LS 6dB Fc 300 Hz Gain 7.2 dB", [1.0248652204, 0.0487725127, 0.0468935606, 0.0450869947]),
+            (48_000, "HS Fc 5000 Hz Gain -6 dB Q 0.8", [0.5699561039, 0.1386934700, 0.1280423321, 0.0994074491]),
+            (48_000, "LS Fc 400 Hz Gain 9 dB", [1.0206968966, 0.0415839443, 0.0419199474, 0.0421697286]),
+            (48_000, "HSC 10.8 dB Fc 6000 Hz Gain 5 dB", [1.5231186084, -0.3857796827, -0.1667669698, -0.0302728733])]
+        for (rate, filter, expected) in cases {
+            let samples = try impulse("Filter 1: ON \(filter)", rate: rate, blocks: [expected.count])
+            for (actual, value) in zip(samples, expected) { XCTAssertEqual(actual, value, accuracy: 2e-6, filter) }
         }
-        append(UInt32(36 + samples.count * 2))
-        data.append(contentsOf: "WAVEfmt ".utf8)
-        append(UInt32(16))
-        append(UInt16(1))
-        append(UInt16(2))
-        append(UInt32(48_000))
-        append(UInt32(192_000))
-        append(UInt16(4))
-        append(UInt16(16))
-        data.append(contentsOf: "data".utf8)
-        append(UInt32(samples.count * 2))
-        samples.forEach { append($0) }
-        return data
     }
 }

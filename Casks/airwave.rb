@@ -1,6 +1,6 @@
 cask "airwave" do
-  version "2.0.0"
-  sha256 "REPLACE_WITH_2_0_0_SHA256"
+  version "RELEASE_VERSION"
+  sha256 "RELEASE_SHA256"
 
   url "https://github.com/sallliisa/Airwave/releases/download/v#{version}/Airwave_v#{version}.zip",
       verified: "github.com/sallliisa/Airwave/"

@@ -12,7 +12,7 @@ Release candidate: Airwave 2.0.0. Minimum OS: macOS 15. Validation date: 2026-07
 
 ## Automated gates
 
-Run from repository root:
+These historical commands apply to the Airwave 2 checkout. For current builds see [Airwave 3 release rehearsal](airwave-3-release.md).
 
 ```bash
 scripts/test-audio-safety-invariants.sh

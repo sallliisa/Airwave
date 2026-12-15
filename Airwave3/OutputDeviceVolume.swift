@@ -1,31 +1,25 @@
 import AudioToolbox
-import CoreAudio
 
 struct OutputDeviceVolume {
     let level: Double
-
-    private let device: OutputDevice
-    private let selector: AudioObjectPropertySelector
-
+    private let device: OutputDevice, address: AudioObjectPropertyAddress
     static func read(from device: OutputDevice) -> OutputDeviceVolume? {
-        let scope = kAudioObjectPropertyScopeOutput
+        let hardware = AudioHardwareDevice(id: device.id)
         let selectors = [kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyVolumeScalar]
         for selector in selectors {
-            var address = HAL.address(selector, scope: scope)
-            var writable = DarwinBoolean(false)
-            guard AudioObjectIsPropertySettable(device.id, &address, &writable) == noErr, writable.boolValue,
-                  let level = try? HAL.read(selector, of: device.id, as: Float32.self, scope: scope),
-                  (0...1).contains(level) else { continue }
-            return OutputDeviceVolume(level: Double(level), device: device, selector: selector)
+            let address = HAL.address(selector, scope: kAudioObjectPropertyScopeOutput)
+            guard (try? hardware.isPropertySettable(address: address)) == true,
+                  let data = try? hardware.propertyData(address: address), data.count == MemoryLayout<Float>.size else { continue }
+            let level = data.withUnsafeBytes { $0.loadUnaligned(as: Float.self) }
+            guard (0...1).contains(level) else { continue }
+            return OutputDeviceVolume(level: Double(level), device: device, address: address)
         }
         return nil
     }
 
     func setLevel(_ level: Double) throws {
-        guard (0...1).contains(level),
-              (try? HAL.string(kAudioDevicePropertyDeviceUID, of: device.id)) == device.uid else { return }
-        var address = HAL.address(selector, scope: kAudioObjectPropertyScopeOutput)
-        var value = Float32(level)
+        guard (0...1).contains(level), (try? AudioHardwareDevice(id: device.id).uid) == device.uid else { return }
+        var address = address, value = Float32(level)
         let status = AudioObjectSetPropertyData(device.id, &address, 0, nil, UInt32(MemoryLayout<Float32>.size), &value)
         try HAL.check(status, "Set output volume")
     }

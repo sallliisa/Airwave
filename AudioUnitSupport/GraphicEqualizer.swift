@@ -1,0 +1,144 @@
+import Accelerate
+import Foundation
+
+nonisolated enum GraphicEqualizerImpulseResponse {
+    static let tapCount = 16_384
+    static func make(points: [EqualizerGraphicPoint], sampleRate: Double) -> [Float]? {
+        guard let first = points.first else { return nil }
+        if points.allSatisfy({ $0.gainDB == first.gainDB }) {
+            let gain = Float(pow(10, max(-100, first.gainDB) / 20))
+            return gain.isFinite ? [gain] : nil
+        }
+        let fftSize = 2 * tapCount, exponent = vDSP_Length(fftSize.trailingZeroBitCount)
+        guard let setup = vDSP_create_fftsetupD(exponent, FFTRadix(kFFTRadix2)) else { return nil }
+        defer { vDSP_destroy_fftsetupD(setup) }
+        // Equalizer APO samples the log magnitude up to Nyquist and mirrors
+        // it about the half-bin. Keep that grid and its -100 dB floor.
+        var real = [Double](repeating: 0, count: fftSize), imaginary = [Double](repeating: 0, count: fftSize)
+        let logFrequencies = points.map { log($0.frequencyHz) }
+        var upper = 0
+        for bin in 0..<tapCount {
+            let frequency = Double(bin) * (sampleRate / Double(fftSize))
+            while upper < points.count - 1 && frequency > points[upper].frequencyHz { upper += 1 }
+            let gain: Double
+            if upper == 0 || frequency >= points[upper].frequencyHz || points[upper - 1].frequencyHz == 0 {
+                gain = points[upper].gainDB
+            } else {
+                let logLow = logFrequencies[upper - 1]
+                let fraction = (log(frequency) - logLow) / (logFrequencies[upper] - logLow)
+                gain = (1 - fraction) * points[upper - 1].gainDB + fraction * points[upper].gainDB
+            }
+            let logGain = max(gain, -100) * (log(10) / 20)
+            guard logGain.isFinite, logGain <= log(Double(Float.greatestFiniteMagnitude)) else { return nil }
+            real[bin] = logGain
+            real[fftSize - 1 - bin] = logGain
+        }
+        return real.withUnsafeMutableBufferPointer { realBuffer in
+            imaginary.withUnsafeMutableBufferPointer { imaginaryBuffer in
+                var spectrum = DSPDoubleSplitComplex(realp: realBuffer.baseAddress!, imagp: imaginaryBuffer.baseAddress!)
+                vDSP_fft_zipD(setup, &spectrum, 1, exponent, FFTDirection(kFFTDirection_Inverse))
+                let scale = 1 / Double(fftSize)
+                spectrum.realp[0] *= scale
+                spectrum.imagp[0] *= scale
+                for index in 1..<tapCount {
+                    let mirror = fftSize - index
+                    spectrum.realp[index] = (spectrum.realp[index] + spectrum.realp[mirror]) * scale
+                    spectrum.imagp[index] = (spectrum.imagp[index] - spectrum.imagp[mirror]) * scale
+                    spectrum.realp[mirror] = 0
+                    spectrum.imagp[mirror] = 0
+                }
+                spectrum.realp[tapCount] *= scale
+                spectrum.imagp[tapCount] *= -scale
+                vDSP_fft_zipD(setup, &spectrum, 1, exponent, FFTDirection(kFFTDirection_Forward))
+                for index in 0..<fftSize {
+                    let magnitude = exp(spectrum.realp[index]), phase = spectrum.imagp[index]
+                    spectrum.realp[index] = magnitude * cos(phase)
+                    spectrum.imagp[index] = magnitude * sin(phase)
+                }
+                vDSP_fft_zipD(setup, &spectrum, 1, exponent, FFTDirection(kFFTDirection_Inverse))
+                var response = [Float]()
+                response.reserveCapacity(tapCount)
+                for index in 0..<tapCount {
+                    let window = 0.5 * (1 + cos(2 * Double.pi * Double(index) * scale))
+                    let tap = Float(spectrum.realp[index] * scale * window)
+                    guard tap.isFinite else { return nil }
+                    response.append(tap)
+                }
+                return response
+            }
+        }
+    }
+}
+
+nonisolated final class EqualizerStereoConvolver {
+    private let left, right: Channel?
+    init?(leftResponse: [Float]?, rightResponse: [Float]?) {
+        left = leftResponse.flatMap(Channel.init(impulseResponse:))
+        right = rightResponse.flatMap(Channel.init(impulseResponse:))
+        guard (leftResponse == nil || left != nil), (rightResponse == nil || right != nil), left != nil || right != nil else {
+            return nil
+        }
+    }
+
+    func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frameCount: Int) {
+        self.left?.process(left, frameCount: frameCount)
+        self.right?.process(right, frameCount: frameCount)
+    }
+
+    func reset() {
+        left?.reset()
+        right?.reset()
+    }
+
+    nonisolated private final class Channel {
+        private static let blockSize = 256
+        private let head: UnsafeMutablePointer<Float>, headCount: Int
+        private let inputHistory, tailOutput: UnsafeMutablePointer<Float>
+        private let tail: StereoConvolutionEngine?
+        private var blockOffset = 0
+        init?(impulseResponse: [Float]) {
+            guard !impulseResponse.isEmpty else { return nil }
+            headCount = min(impulseResponse.count, Self.blockSize)
+            if impulseResponse.count > Self.blockSize {
+                tail = StereoConvolutionEngine(leftEarHRIR: Array(impulseResponse.dropFirst(Self.blockSize)),
+                                               rightEarHRIR: [], blockSize: Self.blockSize)
+                guard tail != nil else { return nil }
+            } else { tail = nil }
+            let historyCount = headCount - 1 + Self.blockSize
+            inputHistory = .allocate(capacity: historyCount + Self.blockSize + headCount)
+            inputHistory.initialize(repeating: 0, count: historyCount + Self.blockSize)
+            tailOutput = inputHistory + historyCount
+            head = tailOutput + Self.blockSize
+            for (index, tap) in impulseResponse.prefix(headCount).reversed().enumerated() { head[index] = tap }
+        }
+        deinit { inputHistory.deallocate() }
+        func process(_ samples: UnsafeMutablePointer<Float>, frameCount: Int) {
+            let blockSize = Self.blockSize, historyCount = headCount - 1
+            let blockInput = inputHistory + historyCount
+            var offset = 0
+            while offset < frameCount {
+                let count = min(frameCount - offset, blockSize - blockOffset), output = samples + offset
+                memcpy(blockInput + blockOffset, output, count * MemoryLayout<Float>.size)
+                vDSP_conv(inputHistory + blockOffset, 1, head, 1, output, 1, vDSP_Length(count), vDSP_Length(headCount))
+                if let tail {
+                    vDSP_vadd(output, 1, tailOutput + blockOffset, 1, output, 1, vDSP_Length(count))
+                    if blockOffset + count == blockSize {
+                        // The tail starts one block later than the direct head.
+                        tail.process(input: blockInput, outputLeft: tailOutput, outputRight: nil, frames: Self.blockSize)
+                    }
+                }
+                blockOffset += count
+                offset += count
+                if blockOffset == blockSize {
+                    memcpy(inputHistory, inputHistory + blockSize, historyCount * MemoryLayout<Float>.size)
+                    blockOffset = 0
+                }
+            }
+        }
+        func reset() {
+            inputHistory.update(repeating: 0, count: inputHistory.distance(to: head))
+            tail?.reset()
+            blockOffset = 0
+        }
+    }
+}

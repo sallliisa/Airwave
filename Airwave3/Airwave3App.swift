@@ -1,60 +1,39 @@
-import AppKit
 import Combine
 import ServiceManagement
 import SwiftUI
 
 @main
-@MainActor
-struct Airwave3App: App {
+@MainActor struct Airwave3App: App {
     @NSApplicationDelegateAdaptor(HostAppDelegate.self) private var delegate
     @ObservedObject private var shell = HostAppDelegate.environment.shell
-
     var body: some Scene {
         MenuBarExtra(isInserted: Binding(get: { shell.showsMenuBar }, set: { visible in
-            Task { @MainActor in shell.setMenuBarVisible(visible) }
+            if shell.showsMenuBar != visible { Task { @MainActor in shell.showsMenuBar = visible } }
         })) {
-            HostMenuPopover(
-                host: delegate.host, shell: shell, openWindow: delegate.openWindow,
-                openSetup: delegate.openSetup, quit: delegate.quit
-            )
-        } label: {
-            Label("Airwave", image: "AirwaveMark")
-                .accessibilityIdentifier("hostMenu")
-        }
+            HostMenuPopover(host: delegate.host, shell: shell, openWindow: delegate.openWindow, quit: delegate.quit)
+        } label: { Label("Airwave", image: "AirwaveMark").accessibilityIdentifier("hostMenu") }
         .menuBarExtraStyle(.window)
     }
 }
 
-@MainActor
-final class HostAppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class HostAppDelegate: NSObject, NSApplicationDelegate {
     static let environment = HostLaunchEnvironment()
-    let host = HostController(store: environment.store, defaults: environment.defaults,
-                              presetLibrary: environment.presetLibrary, migrationWarning: environment.migrationWarning,
-                              availableOutputs: environment.availableOutputs)
-
+    let host = environment.host
     private var shell: ShellModel { Self.environment.shell }
-    private let windows = HostWindowLifecycle()
-    private var launchRouting = HostLaunchRouting()
-    private var termination: HostTermination?
-    private var settingsWindow: NSWindowController?
+    static let settingsID = NSUserInterfaceItemIdentifier("com.southneuhof.SystemAudioHost.settings")
+    var departure: SpaceDeparture?
+    private var launch = HostLaunch.starting
+    private var shouldQuit = false
+    private(set) var settingsWindow: NSWindow?
     private var captureSubscription: AnyCancellable?
-    private weak var captureRequestWindow: NSWindow?
-
-    private lazy var updates = HostUpdateManager(onRelaunch: { [weak self] in
-        self?.termination = .updateRelaunch
-    })
-
+    private lazy var updates = HostUpdateManager { [weak self] in self?.shouldQuit = true }
     func applicationWillFinishLaunching(_ notification: Notification) {
         let manager = NSAppleEventManager.shared()
-        for event in [kAEOpenApplication, kAEReopenApplication] {
-            manager.setEventHandler(
-                self,
-                andSelector: #selector(handleOpenEvent(_:reply:)),
-                forEventClass: AEEventClass(kCoreEventClass),
-                andEventID: AEEventID(event)
-            )
+        for event in HostLaunch.openEvents {
+            manager.setEventHandler(self, andSelector: #selector(handleOpenEvent(_:reply:)),
+                                    forEventClass: AEEventClass(kCoreEventClass), andEventID: event)
         }
-        windows.start()
+        observeWindows()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -62,258 +41,148 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
         workspace.addObserver(self, selector: #selector(sessionEnding), name: NSWorkspace.willPowerOffNotification, object: nil)
         workspace.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
         workspace.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
-
         shell.applyInitialLoginPreference()
-        trackCaptureWindow()
-        updates.start()
-        if let page = launchRouting.finishLaunching(setupComplete: shell.setupCompleted) { present(page) }
-    }
-
-    func applicationDidBecomeActive(_ notification: Notification) {
-        shell.refreshLoginItem()
-    }
-
-    func applicationWillResignActive(_ notification: Notification) {
-        windows.willResignActive()
-    }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if HostTermination.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent) {
-            termination = .sessionEnding
+        let checks = host.$captureCheck
+        captureSubscription = checks.zip(checks.dropFirst()).sink { [weak self] previous, current in
+            guard previous == .checking, current != .idle, current != .checking,
+                  let window = self?.visibleSettingsWindow else { return }
+            self?.front(window)
         }
-        let reply = HostTermination.reply(for: termination)
-        if reply == .terminateCancel { windows.closeUserWindows() }
-        return reply
+        updates.start()
+        if launch.finish() { present(.initial(shell.setupCompleted)) }
+    }
+    func applicationDidBecomeActive(_ notification: Notification) { shell.refreshLoginItem() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if shouldQuit { return .terminateNow }
+        if let event = NSAppleEventManager.shared().currentAppleEvent, event.eventClass == AEEventClass(kCoreEventClass),
+           event.eventID == AEEventID(kAEQuitApplication), let reason = event.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason)),
+           [kAEQuitAll, kAEShutDown, kAERestart, kAEReallyLogOut].contains(where: { OSType($0) == reason.enumCodeValue }) {
+            shouldQuit = true
+            return .terminateNow
+        }
+        closeUserWindows()
+        return .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        let manager = NSAppleEventManager.shared()
-        for event in [kAEOpenApplication, kAEReopenApplication] {
-            manager.removeEventHandler(forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(event))
-        }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
-        windows.stop()
+        NotificationCenter.default.removeObserver(self)
         host.shutdown()
     }
 
-    func openWindow() {
-        windows.closeMenuBarPopover()
-        if let window = settingsWindow?.window {
-            windows.front(window)
-        } else {
-            present(shell.page)
-        }
-    }
-
-    func openSetup() {
-        windows.closeMenuBarPopover()
-        shell.showSetup()
-        present(.setup)
+    func openWindow(setup: Bool) {
+        NSApp.windows.first(where: \.isMenuBarPopover)?.close()
+        if setup { shell.showSetup() }
+        if let settingsWindow { front(settingsWindow) }
+        else { present(shell.page) }
     }
 
     func quit() {
-        termination = .explicit
+        shouldQuit = true
         NSApp.terminate(nil)
     }
-
-    @objc private func sessionEnding() { termination = .sessionEnding }
+    @objc private func sessionEnding() { shouldQuit = true }
     @objc private func willSleep() { host.suspendForSleep() }
     @objc private func didWake() { host.resumeAfterWake() }
-
     @objc private func handleOpenEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
-        handleOpen(event)
-    }
-
-    private func handleOpen(_ event: NSAppleEventDescriptor) {
         let pid = event.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value ?? 0
         let sender = pid > 0 ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier : nil
-        guard let intent = HostOpenIntent(event: event, sender: sender) else { return }
-        route(intent)
-    }
-
-    private func route(_ intent: HostOpenIntent) {
-        if let page = launchRouting.receive(intent, setupComplete: shell.setupCompleted) { present(page) }
+        if launch.open(event, sender: sender) { present(.initial(shell.setupCompleted)) }
     }
 
     private func present(_ page: ShellPage) {
-        if page == .effects, settingsWindow?.window?.isVisible != true {
-            host.selectCurrentOutputForEditing()
-        }
+        if page == .effects, settingsWindow?.isVisible != true { host.selectCurrentOutputForEditing() }
         shell.page = page
         if settingsWindow == nil {
-            let content = HostWindow(host: host, shell: shell, updates: updates) { [weak self] in
-                self?.quit()
-            }
-            let frame = NSRect(origin: .zero, size: HostWindow.contentSize)
-            let window = NSWindow(
-                contentRect: frame,
-                styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
-                backing: .buffered,
-                defer: false
-            )
-            window.title = "Airwave"
-            window.identifier = HostWindowLifecycle.settingsID
-            window.isReleasedWhenClosed = false
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.titlebarSeparatorStyle = .none
+            let content = HostWindow(host: host, shell: shell, updates: updates) { [weak self] in self?.quit() }
+            let size = HostWindow.contentSize, window = NSWindow(hostTitle: "Airwave", size: size)
+            window.identifier = Self.settingsID
             window.appearance = NSAppearance(named: .darkAqua)
-            window.backgroundColor = NSColor(srgbRed: 17 / 255, green: 17 / 255, blue: 17 / 255, alpha: 1)
             window.isMovableByWindowBackground = true
-            window.backgroundColor = NSColor(HostAppearance.canvas)
             window.collectionBehavior.insert(.moveToActiveSpace)
             window.standardWindowButton(.zoomButton)?.isEnabled = false
             window.contentViewController = NSHostingController(rootView: content)
-            window.setContentSize(frame.size)
-            window.contentMinSize = frame.size
-            window.contentMaxSize = frame.size
+            window.setContentSize(size)
+            window.contentMinSize = size
+            window.contentMaxSize = size
             window.center()
-            if !Self.environment.isIsolated {
-                window.setFrameAutosaveName("SystemAudioHostWindow")
-            }
-            settingsWindow = NSWindowController(window: window)
+            if !AudioCapturePolicy.current.isTestHost { window.setFrameAutosaveName("SystemAudioHostWindow") }
+            settingsWindow = window
         }
-        if let window = settingsWindow?.window { windows.front(window) }
-    }
-
-    private func trackCaptureWindow() {
-        captureSubscription = host.$captureCheck.sink { [weak self] status in
-            guard let self else { return }
-            switch status {
-            case .checking:
-                self.captureRequestWindow = self.settingsWindow?.window
-            case .verified, .failed:
-                let window = self.captureRequestWindow
-                self.captureRequestWindow = nil
-                if let window, window.isVisible, !window.isMiniaturized { self.windows.front(window) }
-            case .idle:
-                self.captureRequestWindow = nil
-            }
-        }
+        if let window = settingsWindow { front(window) }
     }
 }
 
-@MainActor
-struct HostLaunchEnvironment {
-    let defaults: UserDefaults
-    let store: ProfileStore
-    let presetLibrary: PresetMigrationStore?
-    let migrationWarning: String?
-    let availableOutputs: () -> [OutputDevice]
-    let shell: ShellModel
-    let isIsolated: Bool
+extension NSWindow {
+    convenience init(hostTitle: String, size: NSSize) {
+        self.init(contentRect: NSRect(origin: .zero, size: size),
+                  styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        title = hostTitle
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        titlebarSeparatorStyle = .none
+        backgroundColor = NSColor(HostAppearance.canvas)
+        isReleasedWhenClosed = false
+    }
+}
 
+@MainActor struct HostLaunchEnvironment {
+    let host: HostController, shell: ShellModel
     init() {
 #if DEBUG
         let environment = ProcessInfo.processInfo.environment
-        let profile = environment["SYSTEM_AUDIO_HOST_TEST_PROFILE"].map { URL(filePath: $0) }
-        let hostedByXCTest = ["XCTestConfigurationFilePath", "XCTestSessionIdentifier", "XCInjectBundleInto"]
-            .contains { environment[$0] != nil }
-        if profile != nil || hostedByXCTest {
+        if AudioCapturePolicy.current.isTestHost {
+            let profile = environment["SYSTEM_AUDIO_HOST_TEST_PROFILE"].map { URL(filePath: $0) }
             let defaults = FixtureDefaults(file: profile?.appendingPathExtension("preferences"))
-            if hostedByXCTest, environment["SYSTEM_AUDIO_HOST_LIVE"] == "1" {
-                // The live tests own the route. Keep the test runner's normal mixer off.
-                defaults.set(false, forKey: "ProcessingEnabled")
-            }
-            self.defaults = defaults
+            defaults.set(false, forKey: "ProcessingEnabled")
             let testProfile = profile ?? FileManager.default.temporaryDirectory
                 .appending(path: "system-audio-host-xctest-\(UUID()).plist")
-            store = ProfileStore(url: testProfile)
-            let outputFixture = profile?.appendingPathExtension("outputs")
-            availableOutputs = {
-                let devices = SystemAudioRoute.availableOutputs()
-                guard let outputFixture, let data = try? Data(contentsOf: outputFixture),
-                      let fixture = try? PropertyListDecoder().decode([String: String].self, from: data) else {
-                    return devices
-                }
-                return devices + fixture.map { uid, name in
-                    OutputDevice(id: 0, uid: uid, name: name, sampleRate: 48_000)
-                }
-            }
-            presetLibrary = nil
-            migrationWarning = nil
-            isIsolated = true
-            shell = ShellModel(
-                defaults: defaults,
-                loginItem: FixtureLoginItem(defaults: defaults),
-                initialSetupCompleted: environment["SYSTEM_AUDIO_HOST_TEST_SETUP"] != "pending"
-            )
+            host = HostController(store: ProfileStore(url: testProfile), defaults: defaults)
+            shell = ShellModel(defaults: defaults, loginItem: defaults,
+                initialSetupCompleted: environment["SYSTEM_AUDIO_HOST_TEST_SETUP"] != "pending")
             return
         }
 #endif
-        let preferences = UserDefaults.standard
-        availableOutputs = SystemAudioRoute.availableOutputs
-        store = ProfileStore()
+        let preferences = UserDefaults.standard, store = ProfileStore()
         let migrationPresets = PresetMigrationStore()
-        defaults = preferences
-        isIsolated = false
+        var migrationWarning: String?
         do {
             try LegacyAirwaveUpgrade.migrate(defaults: preferences, store: store, presetLibrary: migrationPresets) {
                 try LegacyAirwaveUpgrade.installedSource(defaults: preferences)
             }
-            migrationWarning = nil
         } catch {
-            let failure = error as? LegacyAirwaveUpgrade.Failure
-                ?? .init(reason: "Your old settings are preserved. Reopen Airwave to retry.")
-            migrationWarning = failure.localizedDescription
+            migrationWarning = (error as? LegacyAirwaveUpgrade.Failure
+                ?? .init(reason: "Your old settings are preserved. Reopen Airwave to retry.")).localizedDescription
             ShellModel.applyUpgradePreferences(to: preferences, completed: nil, showsMenuBar: nil)
         }
-        presetLibrary = LegacyAirwaveUpgrade.hasStagedPresets(defaults: preferences) ? migrationPresets : nil
-        shell = ShellModel(defaults: preferences, loginItem: SMAppService.mainApp,
-                           initialSetupCompleted: migrationWarning != nil)
+        let presets = LegacyAirwaveUpgrade.hasStagedPresets(defaults: preferences) ? migrationPresets : nil
+        host = HostController(store: store, presetLibrary: presets, migrationWarning: migrationWarning)
+        shell = ShellModel(defaults: preferences, loginItem: SMAppService.mainApp, initialSetupCompleted: migrationWarning != nil)
     }
 }
 
 #if DEBUG
-@MainActor
-private final class FixtureLoginItem: HostLoginItem {
-    private static let key = "Host.Fixture.LaunchAtLogin"
-    private let defaults: UserDefaults
-
-    init(defaults: UserDefaults) { self.defaults = defaults }
-
-    var status: SMAppService.Status { defaults.bool(forKey: Self.key) ? .enabled : .notRegistered }
-    func register() throws { defaults.set(true, forKey: Self.key) }
-    func unregister() throws { defaults.set(false, forKey: Self.key) }
-}
-
-private final class FixtureDefaults: UserDefaults {
+private final class FixtureDefaults: UserDefaults, HostLoginItem {
     private let file: URL?
     private let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
     private var values: [String: Any]
-
     init(file: URL?) {
         self.file = file
-        if let file, let data = try? Data(contentsOf: file),
-           let stored = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
-            values = stored
-        } else {
-            values = [:]
-        }
+        values = file.flatMap { try? PlistFile.dictionary(Data(contentsOf: $0)) } ?? [:]
         super.init(suiteName: nil)!
     }
-
-    override func object(forKey defaultName: String) -> Any? {
-        arguments[defaultName] ?? values[defaultName]
-    }
-
+    override func object(forKey defaultName: String) -> Any? { arguments[defaultName] ?? values[defaultName] }
     override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
-
-    override func bool(forKey defaultName: String) -> Bool {
-        let value = object(forKey: defaultName)
-        if let number = value as? NSNumber { return number.boolValue }
-        return (value as? NSString)?.boolValue ?? false
-    }
-
     override func set(_ value: Any?, forKey defaultName: String) {
         values[defaultName] = value
-        guard let file, let data = try? PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0) else { return }
+        guard let file, let data = try? PlistFile.encode(values) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)
     }
-
     override func set(_ value: Bool, forKey defaultName: String) { set(value as Any, forKey: defaultName) }
+    private static let key = "Host.Fixture.LaunchAtLogin"
+    var status: SMAppService.Status { bool(forKey: Self.key) ? .enabled : .notRegistered }
+    func register() throws { set(true, forKey: Self.key) }
+    func unregister() throws { set(false, forKey: Self.key) }
 }
 #endif
