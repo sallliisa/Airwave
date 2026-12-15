@@ -1,11 +1,12 @@
 import Combine
+import os
 import ServiceManagement
 import SwiftUI
 
 @main
 @MainActor struct Airwave3App: App {
     @NSApplicationDelegateAdaptor(HostAppDelegate.self) private var delegate
-    @ObservedObject private var shell = HostAppDelegate.environment.shell
+    @ObservedObject private var shell = HostAppDelegate.launchState.shell
     var body: some Scene {
         MenuBarExtra(isInserted: Binding(get: { shell.showsMenuBar }, set: { visible in
             if shell.showsMenuBar != visible { Task { @MainActor in shell.showsMenuBar = visible } }
@@ -17,23 +18,57 @@ import SwiftUI
 }
 
 @MainActor final class HostAppDelegate: NSObject, NSApplicationDelegate {
-    static let environment = HostLaunchEnvironment()
-    let host = environment.host
-    private var shell: ShellModel { Self.environment.shell }
-    static let settingsID = NSUserInterfaceItemIdentifier("com.southneuhof.SystemAudioHost.settings")
-    var departure: SpaceDeparture?
-    private var launch = HostLaunch.starting
-    private var shouldQuit = false
+    private enum SpaceDeparture { case pending(ContinuousClock.Instant), away }
+    static let launchState: (host: HostController, shell: ShellModel) = {
+#if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if AudioCapturePolicy.current.isTestHost {
+            let profile = environment["SYSTEM_AUDIO_HOST_TEST_PROFILE"].map { URL(filePath: $0) }
+            let defaults = FixtureDefaults(file: profile?.appendingPathExtension("preferences"))
+            defaults.set(false, forKey: "ProcessingEnabled")
+            let testProfile = profile ?? FileManager.default.temporaryDirectory
+                .appending(path: "system-audio-host-xctest-\(UUID()).plist")
+            return (HostController(store: ProfileStore(url: testProfile), defaults: defaults),
+                    ShellModel(defaults: defaults, loginItem: defaults,
+                               initialSetupCompleted: environment["SYSTEM_AUDIO_HOST_TEST_SETUP"] != "pending"))
+        }
+#endif
+        let preferences = UserDefaults.standard, store = ProfileStore(), migrationPresets = PresetMigrationStore()
+        var migrationWarning: String?
+        do {
+            try LegacyAirwaveUpgrade.migrate(defaults: preferences, store: store, presetLibrary: migrationPresets) {
+                try LegacyAirwaveUpgrade.installedSource(defaults: preferences)
+            }
+        } catch {
+            migrationWarning = (error as? LegacyAirwaveUpgrade.Failure
+                ?? .init(reason: "Your old settings are preserved. Reopen Airwave to retry.")).localizedDescription
+            ShellModel.applyUpgradePreferences(to: preferences, completed: nil, showsMenuBar: nil)
+        }
+        let presets = LegacyAirwaveUpgrade.hasStagedPresets(defaults: preferences) ? migrationPresets : nil
+        return (HostController(store: store, presetLibrary: presets, migrationWarning: migrationWarning),
+                ShellModel(defaults: preferences, loginItem: SMAppService.mainApp, initialSetupCompleted: migrationWarning != nil))
+    }()
+
+    let host = launchState.host
+    private var shell: ShellModel { Self.launchState.shell }
+    private var departure: SpaceDeparture?
+    private var launch = HostLaunch.starting, shouldQuit = false
     private(set) var settingsWindow: NSWindow?
     private var captureSubscription: AnyCancellable?
     private lazy var updates = HostUpdateManager { [weak self] in self?.shouldQuit = true }
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         let manager = NSAppleEventManager.shared()
         for event in HostLaunch.openEvents {
             manager.setEventHandler(self, andSelector: #selector(handleOpenEvent(_:reply:)),
                                     forEventClass: AEEventClass(kCoreEventClass), andEventID: event)
         }
-        observeWindows()
+        for name in [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowHidden), name: name, object: nil)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activeSpaceChanged),
+                                                          name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        updateActivationPolicy()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -51,7 +86,13 @@ import SwiftUI
         updates.start()
         if launch.finish() { present(.initial(shell.setupCompleted)) }
     }
+
     func applicationDidBecomeActive(_ notification: Notification) { shell.refreshLoginItem() }
+    func applicationWillResignActive(_ notification: Notification) {
+        let leaving = settingsWindow?.isKeyWindow == true && settingsWindow?.isMiniaturized == false
+        departure = leaving ? .pending(.now + .milliseconds(500)) : nil
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if shouldQuit { return .terminateNow }
         if let event = NSAppleEventManager.shared().currentAppleEvent, event.eventClass == AEEventClass(kCoreEventClass),
@@ -60,7 +101,8 @@ import SwiftUI
             shouldQuit = true
             return .terminateNow
         }
-        closeUserWindows()
+        NSApp.windows.filter { $0.isUserWindow || $0.isMenuBarPopover }.forEach { $0.close() }
+        updateActivationPolicy(.accessory)
         return .terminateCancel
     }
 
@@ -80,6 +122,11 @@ import SwiftUI
         shouldQuit = true
         NSApp.terminate(nil)
     }
+
+    private var visibleSettingsWindow: NSWindow? {
+        guard let settingsWindow, settingsWindow.isVisible, !settingsWindow.isMiniaturized else { return nil }
+        return settingsWindow
+    }
     @objc private func sessionEnding() { shouldQuit = true }
     @objc private func willSleep() { host.suspendForSleep() }
     @objc private func didWake() { host.resumeAfterWake() }
@@ -89,12 +136,50 @@ import SwiftUI
         if launch.open(event, sender: sender) { present(.initial(shell.setupCompleted)) }
     }
 
+    @objc private func activeSpaceChanged() {
+        guard let window = visibleSettingsWindow else { departure = nil; return }
+        switch departure {
+        case .pending(let deadline) where deadline < .now: departure = nil
+        case .pending where !window.isOnActiveSpace: departure = .away
+        case .away where window.isOnActiveSpace: departure = nil
+            front(window)
+        default: break
+        }
+    }
+
+    @objc private func windowHidden(_ notification: Notification) {
+        if notification.object as? NSWindow === settingsWindow { departure = nil }
+        if notification.name == NSWindow.willCloseNotification {
+            Task { @MainActor in
+                await Task.yield()
+                updateActivationPolicy()
+            }
+        }
+    }
+
+    private func front(_ window: NSWindow) {
+        updateActivationPolicy(.regular)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.takeFocus()
+        Task { @MainActor in
+            await Task.yield()
+            if window.isVisible, !window.isMiniaturized { window.takeFocus() }
+        }
+    }
+
+    private func updateActivationPolicy(_ requested: NSApplication.ActivationPolicy? = nil) {
+        let policy = requested ?? (NSApp.windows.contains(where: \.isUserWindow) ? .regular : .accessory)
+        if NSApp.activationPolicy() != policy, !NSApp.setActivationPolicy(policy) {
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "SystemAudioHost", category: "Windows")
+                .error("Could not change the activation policy")
+        }
+    }
+
     private func present(_ page: ShellPage? = nil) {
         if let page { shell.page = page }
         if settingsWindow == nil {
             let content = HostWindow(host: host, shell: shell, updates: updates) { [weak self] in self?.quit() }
             let size = HostWindow.contentSize, window = NSWindow(hostTitle: "Airwave", size: size)
-            window.identifier = Self.settingsID
             window.appearance = NSAppearance(named: .darkAqua)
             window.isMovableByWindowBackground = true
             window.collectionBehavior.insert(.moveToActiveSpace)
@@ -122,40 +207,20 @@ extension NSWindow {
         backgroundColor = NSColor(HostAppearance.canvas)
         isReleasedWhenClosed = false
     }
-}
 
-@MainActor struct HostLaunchEnvironment {
-    let host: HostController, shell: ShellModel
-    init() {
-#if DEBUG
-        let environment = ProcessInfo.processInfo.environment
-        if AudioCapturePolicy.current.isTestHost {
-            let profile = environment["SYSTEM_AUDIO_HOST_TEST_PROFILE"].map { URL(filePath: $0) }
-            let defaults = FixtureDefaults(file: profile?.appendingPathExtension("preferences"))
-            defaults.set(false, forKey: "ProcessingEnabled")
-            let testProfile = profile ?? FileManager.default.temporaryDirectory
-                .appending(path: "system-audio-host-xctest-\(UUID()).plist")
-            host = HostController(store: ProfileStore(url: testProfile), defaults: defaults)
-            shell = ShellModel(defaults: defaults, loginItem: defaults,
-                initialSetupCompleted: environment["SYSTEM_AUDIO_HOST_TEST_SETUP"] != "pending")
-            return
-        }
-#endif
-        let preferences = UserDefaults.standard, store = ProfileStore()
-        let migrationPresets = PresetMigrationStore()
-        var migrationWarning: String?
-        do {
-            try LegacyAirwaveUpgrade.migrate(defaults: preferences, store: store, presetLibrary: migrationPresets) {
-                try LegacyAirwaveUpgrade.installedSource(defaults: preferences)
-            }
-        } catch {
-            migrationWarning = (error as? LegacyAirwaveUpgrade.Failure
-                ?? .init(reason: "Your old settings are preserved. Reopen Airwave to retry.")).localizedDescription
-            ShellModel.applyUpgradePreferences(to: preferences, completed: nil, showsMenuBar: nil)
-        }
-        let presets = LegacyAirwaveUpgrade.hasStagedPresets(defaults: preferences) ? migrationPresets : nil
-        host = HostController(store: store, presetLibrary: presets, migrationWarning: migrationWarning)
-        shell = ShellModel(defaults: preferences, loginItem: SMAppService.mainApp, initialSetupCompleted: migrationWarning != nil)
+    var isMenuBarPopover: Bool {
+        let name = className.lowercased()
+        return isVisible && (name.contains("menubar") || name.contains("popover"))
+    }
+
+    fileprivate var isUserWindow: Bool {
+        (isVisible || isMiniaturized) && !isMenuBarPopover && canBecomeMain && styleMask.contains(.titled) && !title.isEmpty
+    }
+
+    fileprivate func takeFocus() {
+        NSApp.activate(ignoringOtherApps: true)
+        orderFrontRegardless()
+        makeKeyAndOrderFront(nil)
     }
 }
 

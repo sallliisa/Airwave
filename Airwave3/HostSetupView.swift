@@ -118,8 +118,7 @@ extension HostWindow {
     }
 
     private func info(_ title: String, _ icon: String, _ color: Color, _ detail: String? = nil) -> some View {
-        hostSettingsRow(icon: icon, title: title, subtitle: detail, iconColor: color) { EmptyView() }
-            .padding(.vertical, 4).hostPanel()
+        hostSettingsRow(icon: icon, title: title, subtitle: detail, iconColor: color).padding(.vertical, 4).hostPanel()
     }
 
     @ViewBuilder private func content(for page: HostSetupStep) -> some View {
@@ -135,7 +134,11 @@ extension HostWindow {
             case .failed(let reason):
                 info("Audio access test failed", "exclamationmark.triangle.fill", .orange, reason)
                 HStack {
-                    Button("Open System Settings", action: host.openCaptureSettings)
+                    Button("Open System Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
                     captureButton("Test Again")
                 }
             }

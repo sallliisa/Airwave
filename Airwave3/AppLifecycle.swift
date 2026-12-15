@@ -10,9 +10,25 @@ enum ShellPage: Equatable {
         (.effects, "Effects", "slider.horizontal.3", "effects"),
         (.settings, "Settings", "gearshape", "application-settings")
     ]
-    static let firstTab = tabs[0].page
-    static func initial(_ complete: Bool) -> Self { complete ? firstTab : .setup }
+    static func initial(_ complete: Bool) -> Self { complete ? tabs[0].page : .setup }
     var selectedTab: Self { self == .outputChannels ? .settings : self }
+}
+
+nonisolated struct AudioCapturePolicy {
+    static let current = AudioCapturePolicy(environment: ProcessInfo.processInfo.environment)
+    let isTestHost, allowsProcessTaps: Bool
+    init(environment: [String: String]) {
+#if DEBUG
+        let hosted = ["XCTestConfigurationFilePath", "XCTestSessionIdentifier", "XCInjectBundleInto"]
+            .contains { environment[$0] != nil }
+        let fixture = environment["SYSTEM_AUDIO_HOST_TEST_PROFILE"] != nil
+        isTestHost = hosted || fixture
+        allowsProcessTaps = !fixture && (!hosted || environment["SYSTEM_AUDIO_HOST_LIVE"] == "1")
+#else
+        isTestHost = false
+        allowsProcessTaps = true
+#endif
+    }
 }
 
 @MainActor protocol HostLoginItem: AnyObject {
@@ -37,7 +53,7 @@ extension SMAppService: HostLoginItem {}
     private static let menuBarKey = "Host.Application.ShowInMenuBar"
     private static let initialLoginPreferenceKey = "Host.Application.InitialLoginPreferenceApplied"
     private let defaults: UserDefaults, loginItem: any HostLoginItem
-    private var setupReturnPage: ShellPage = .firstTab
+    private var setupReturnPage: ShellPage = .mixer
     init(defaults: UserDefaults, loginItem: any HostLoginItem, initialSetupCompleted: Bool = false) {
         self.defaults = defaults
         self.loginItem = loginItem
@@ -63,7 +79,7 @@ extension SMAppService: HostLoginItem {}
         defaults.set(showsMenuBar, forKey: Self.menuBarKey)
         setupCompleted = true
         defaults.set(true, forKey: Self.setupCompletedKey)
-        page = .firstTab
+        page = .mixer
     }
 
     static func applyUpgradePreferences(to defaults: UserDefaults, completed: Bool?, showsMenuBar: Bool?) {

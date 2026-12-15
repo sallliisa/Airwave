@@ -1,17 +1,6 @@
 import AVFoundation
 import Synchronization
 
-enum EffectError: LocalizedError {
-    case incompatibleBuses, invalidFormat, invalidState
-    var errorDescription: String? {
-        switch self {
-        case .incompatibleBuses: "This Audio Unit needs a single stereo input and output."
-        case .invalidFormat: "This output's audio format is unavailable."
-        case .invalidState: "The saved Audio Unit settings could not be restored."
-        }
-    }
-}
-
 struct EffectCatalog {
     typealias Instantiate = @MainActor (ComponentID) async throws -> AUAudioUnit
     static let systemInstantiate: Instantiate = { id in
@@ -60,15 +49,17 @@ final class LiveEffect {
         instantiate: EffectCatalog.Instantiate = EffectCatalog.systemInstantiate) async throws {
         let unit = try await instantiate(slot.component)
         try Task.checkCancellation()
-        guard unit.inputBusses.count == 1, unit.outputBusses.count == 1 else { throw EffectError.incompatibleBuses }
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
-            throw EffectError.invalidFormat
+        let invalidFormat = HostMessageError("This output's audio format is unavailable.")
+        let invalidState = HostMessageError("The saved Audio Unit settings could not be restored.")
+        guard unit.inputBusses.count == 1, unit.outputBusses.count == 1 else {
+            throw HostMessageError("This Audio Unit needs a single stereo input and output.")
         }
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else { throw invalidFormat }
         var state: [String: Any]?
         if slot.migrationIssue != nil {
             state = PresetDocument.emptyState(for: slot.component)
         } else if let data = slot.state {
-            guard let document = try PlistFile.dictionary(data) else { throw EffectError.invalidState }
+            guard let document = try PlistFile.dictionary(data) else { throw invalidState }
             state = document
         }
         if slot.component == .airwaveEqualizer, let equalizerOutput {
@@ -80,7 +71,7 @@ final class LiveEffect {
         if slot.component != .airwaveEqualizer, let state { unit.fullStateForDocument = state }
         var inputFormat = format
         if slot.component == .airwaveSpatial, let spatialLayout {
-            guard let multichannel = spatialLayout.audioFormat(sampleRate: sampleRate) else { throw EffectError.invalidFormat }
+            guard let multichannel = spatialLayout.audioFormat(sampleRate: sampleRate) else { throw invalidFormat }
             inputFormat = multichannel
         }
         try unit.inputBusses[0].setFormat(inputFormat)
@@ -104,7 +95,7 @@ final class LiveEffect {
         if slot.migrationIssue != nil {
             try await MainActor.run {
                 guard let restored = unit.fullStateForDocument, !PresetDocument.hasSelection(restored, for: slot.component)
-                else { throw EffectError.invalidState }
+                else { throw invalidState }
             }
         }
     }
@@ -253,6 +244,32 @@ final class RenderChain {
         memmove(outputLeft, left, bytes)
         memmove(outputRight, right, bytes)
         outputHeadroom.apply(left: outputLeft, right: outputRight, frames: Int(frames), sampleRate: processedRate)
+    }
+}
+
+nonisolated private struct ProcessedOutputHeadroom {
+    private var rate: Double?, gain: Float = 1
+    mutating func apply(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int, sampleRate: Double?) {
+        if rate != sampleRate {
+            gain = 1
+            rate = sampleRate
+        }
+        guard let sampleRate, frames > 0 else { return }
+        var peak: Float = 0
+        for frame in 0..<frames {
+            if left[frame].isFinite { peak = max(peak, abs(left[frame])) }
+            if right[frame].isFinite { peak = max(peak, abs(right[frame])) }
+        }
+        let ceiling: Float = 0.98, safeGain = peak > ceiling ? ceiling.nextDown / peak : 1
+        let start = min(gain, safeGain)
+        gain = min(safeGain, gain + Float(1 / (sampleRate * 0.1)) * Float(frames))
+        guard start != 1 else { return }
+        let step = (gain - start) / Float(frames)
+        for frame in 0..<frames {
+            let level = min(gain, start + step * Float(frame))
+            left[frame] *= level
+            right[frame] *= level
+        }
     }
 }
 

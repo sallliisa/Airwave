@@ -191,22 +191,31 @@ struct HostWindow: View {
                 if devices.isEmpty {
                     emptyState("speaker.slash", "No audio output")
                 } else {
-                    settingsScroll { settingsGroup { ForEach(devices, content: outputRow) } }.audioScroll()
+                    ScrollView { settingsGroup { ForEach(devices, content: outputRow) }.frame(maxWidth: 520).frame(maxWidth: .infinity).padding(.top, 4) }.audioScroll()
                 }
             } else {
-                settingsScroll {
+                ScrollView {
                     VStack(spacing: 16) {
                         preferences
                         settingsGroup {
                             settingsLink("wrench.and.screwdriver", "Setup & Troubleshooting", action: shell.showSetup)
                                 .accessibilityIdentifier("setup-troubleshooting")
-                            hostSettingsRow(icon: "arrow.trianglehead.clockwise.rotate.90", title: "Software Update",
-                                            subtitle: updates.statusLabel, trailing: updateControl)
+                            hostSettingsRow(icon: "arrow.trianglehead.clockwise.rotate.90", title: "Software Update", subtitle: updates.statusLabel) {
+                                if !updates.isAvailable {
+                                    Text("Unavailable in this build").font(.callout).foregroundStyle(.secondary)
+                                } else if updates.isChecking {
+                                    ProgressView().controlSize(.small).accessibilityLabel("Checking for updates")
+                                } else {
+                                    Button(updates.actionTitle) { updates.checkForUpdates(background: false) }
+                                        .controlSize(.small).disabled(!updates.canCheck).accessibilityIdentifier("check-for-updates")
+                                }
+                            }
                             hostSettingsRow(icon: "info", title: "Version") {
                                 Text(updates.installedVersion).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                             }
                         }
                     }
+                    .frame(maxWidth: 520).frame(maxWidth: .infinity).padding(.top, 4)
                 }
             }
         }
@@ -215,17 +224,6 @@ struct HostWindow: View {
             OutputConfiguration(host: host, target: target, left: pair.left, right: pair.right)
         }
         .onDisappear { configuring = nil }
-    }
-
-    @ViewBuilder private func updateControl() -> some View {
-        if !updates.isAvailable {
-            Text("Unavailable in this build").font(.callout).foregroundStyle(.secondary)
-        } else if updates.isChecking {
-            ProgressView().controlSize(.small).accessibilityLabel("Checking for updates")
-        } else {
-            Button(updates.actionTitle) { updates.checkForUpdates(background: false) }
-                .controlSize(.small).disabled(!updates.canCheck).accessibilityIdentifier("check-for-updates")
-        }
     }
 
     private func outputRow(_ device: HostDeviceTarget) -> some View {
@@ -239,10 +237,6 @@ struct HostWindow: View {
                     .accessibilityIdentifier("configure-output.\(device.id)")
             }
         }
-    }
-
-    private func settingsScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        ScrollView { content().frame(maxWidth: 520).frame(maxWidth: .infinity).padding(.top, 4) }
     }
 
     private func settingsGroup(@ViewBuilder rows: () -> some View) -> some View {
@@ -269,9 +263,9 @@ struct HostWindow: View {
     }
 }
 
-func hostSettingsRow(icon: String, title: String, subtitle: String? = nil, iconColor: Color = .secondary,
-                     iconStatus: String? = nil,
-                     @ViewBuilder trailing: () -> some View) -> some View {
+func hostSettingsRow<Trailing: View>(icon: String, title: String, subtitle: String? = nil, iconColor: Color = .secondary,
+                                     iconStatus: String? = nil,
+                                     @ViewBuilder trailing: () -> Trailing = { EmptyView() }) -> some View {
     HStack(spacing: 10) {
         Image(systemName: icon).font(.system(size: 13)).foregroundStyle(iconColor).frame(width: 20)
             .help(iconStatus ?? "").accessibilityHidden(true)
@@ -418,7 +412,13 @@ private struct EffectsPage: View {
         HStack(spacing: 10) {
             HStack(spacing: 4) {
                 deviceMenu(devices, editing, live)
-                if let editing { deviceActions(editing) }
+                if let editing {
+                    Actions(name: editing.name, compact: true) {
+                        Button("\(editing.resetTitle)…", role: .destructive) { pending = editing }
+                            .disabled(editing.isConnected && host.editingSlots.isEmpty)
+                    }
+                    .accessibilityIdentifier("device-actions")
+                }
             }
             if let editing, !editing.isCurrent, let live {
                 Button(action: host.selectCurrentOutputForEditing) {
@@ -454,14 +454,6 @@ private struct EffectsPage: View {
         .fixedSize().help(current ? name : live.map { "Editing \(name). \($0.name) is the live output." } ?? name)
         .accessibilityLabel("Editing audio device").accessibilityValue(current ? "\(name), live output" : editing?.name ?? "")
         .accessibilityIdentifier("current-output")
-    }
-
-    private func deviceActions(_ device: HostDeviceTarget) -> some View {
-        Actions(name: device.name, compact: true) {
-            Button("\(device.resetTitle)…", role: .destructive) { pending = device }
-                .disabled(device.isConnected && host.editingSlots.isEmpty)
-        }
-        .accessibilityIdentifier("device-actions")
     }
 }
 
@@ -1017,22 +1009,46 @@ private struct Actions<Items: View>: View {
     }
 }
 
+private struct HostVolumeSlider: View {
+    @Binding var value: Double
+    let maximum: Double, label: String, identifier: String
+    var isMuted = false
+    @State private var editing = false
+    var body: some View {
+        let fraction = value / maximum, percent = fraction.formatted(.percent.precision(.fractionLength(0)))
+        Slider(value: $value, in: 0...maximum, onEditingChanged: { editing = $0 })
+            .controlSize(.small).padding(.horizontal, 12).offset(y: 4).frame(maxHeight: .infinity)
+            .overlay(alignment: .topLeading) {
+                if editing {
+                    GeometryReader { geometry in
+                        Text(percent).font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                            .padding(.horizontal, 3).frame(height: 16).background(Color(white: 0.24), in: .capsule)
+                            .position(x: 18 + max(0, geometry.size.width - 36) * fraction, y: 8)
+                    }
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .accessibilityLabel(label).accessibilityValue(isMuted ? "\(percent), muted" : percent)
+            .accessibilityIdentifier(identifier)
+    }
+}
+
 struct AddEffectButton: View {
     let host: HostController, device: HostDeviceTarget?
     var setup = false
-    @State private var pickerTarget: HostDeviceTarget?
+    @State private var showing = false
     var body: some View {
         Button {
             host.rescan()
-            pickerTarget = device
+            showing = true
         } label: {
             if setup { Text("Add Effects…") }
             else { Label("Add Effect…", systemImage: "plus") }
         }
         .buttonStyle(.borderedProminent).fixedSize().disabled(device == nil).accessibilityLabel(setup ? "Add Effects…" : "Add Effect")
         .accessibilityIdentifier(setup ? "setup-add-effect" : "add-effect")
-        .sheet(item: $pickerTarget) { EffectPicker(host: host, device: $0, allowsMultiple: setup) }
-        .onChange(of: device?.id) { pickerTarget = nil }
+        .sheet(isPresented: $showing) { if let device { EffectPicker(host: host, device: device, allowsMultiple: setup) } }
+        .onChange(of: device?.id) { showing = false }
     }
 }
 
