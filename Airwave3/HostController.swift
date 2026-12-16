@@ -108,7 +108,10 @@ struct HostProcessingNotice {
         refreshHardware()
         observations = [
             HAL.Observation([kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice]) { [weak self] in self?.refreshHardware() },
-            HAL.Observation([kAudioHardwarePropertyProcessObjectList]) { [weak self] in self?.scanAudioApplications() }
+            HAL.Observation([kAudioHardwarePropertyProcessObjectList]) { [weak self] in
+                guard let self, !self.suspendedForSleep else { return }
+                self.updateMixer { $0.scan(output: self.output) }
+            }
         ]
         heartbeat = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -270,8 +273,7 @@ struct HostProcessingNotice {
 
     func setOutputVolume(_ level: Double, for uid: String) {
         defer { refreshOutputVolumes() }
-        guard let device = connectedDevice(uid), let volume = OutputDeviceVolume.read(from: device) else { return }
-        try? volume.setLevel(level)
+        if let device = connectedDevice(uid) { HAL.setOutputVolume(level, for: device) }
     }
 
     func appOutputFallback(for row: AppMixerRow) -> String? {
@@ -343,13 +345,13 @@ struct HostProcessingNotice {
         for view in [header, content] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
-            view.leadingAnchor.constraint(equalTo: root.leadingAnchor).isActive = true
-            view.trailingAnchor.constraint(equalTo: root.trailingAnchor).isActive = true
         }
-        header.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor).isActive = true
-        header.heightAnchor.constraint(equalToConstant: HostEditorHeader.height).isActive = true
-        content.topAnchor.constraint(equalTo: header.bottomAnchor).isActive = true
-        content.bottomAnchor.constraint(equalTo: root.bottomAnchor).isActive = true
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor), header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            header.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor), header.heightAnchor.constraint(equalToConstant: HostEditorHeader.height),
+            content.leadingAnchor.constraint(equalTo: root.leadingAnchor), content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            content.topAnchor.constraint(equalTo: header.bottomAnchor), content.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ])
         window.setContentSize(NSSize(width: editorSize.width, height: editorSize.height + HostEditorHeader.height + nativeTitlebarHeight))
         window.delegate = self
         window.center()
@@ -381,11 +383,6 @@ struct HostProcessingNotice {
         startCheck(output, explicit: true)
     }
 
-    func openCaptureSettings() {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") else { return }
-        NSWorkspace.shared.open(url)
-    }
-
     func suspendForSleep() {
         guard !suspendedForSleep else { return }
         suspendedForSleep = true
@@ -412,7 +409,8 @@ struct HostProcessingNotice {
         stashEditorState()
         heartbeat?.invalidate()
         heartbeat = nil
-        clearOutputs()
+        stopPlayback()
+        outputs.keys.forEach(removeOutput)
         if !pendingCleanup.isEmpty { pendingCleanup.removeAll { $0.stop() } }
     }
 
@@ -460,11 +458,6 @@ struct HostProcessingNotice {
         }
         if changed || scanDevices { refreshDevices() }
         refreshOutputVolumes()
-        scanAudioApplications()
-    }
-
-    private func scanAudioApplications() {
-        guard !suspendedForSleep else { return }
         updateMixer { $0.scan(output: output) }
     }
 
@@ -514,13 +507,17 @@ struct HostProcessingNotice {
     }
 
     private func refreshOutputVolumes() {
-        let levels = connected.reduce(into: [String: Double]()) { $0[$1.uid] = OutputDeviceVolume.read(from: $1)?.level }
+        let levels = connected.reduce(into: [String: Double]()) { $0[$1.uid] = HAL.outputVolume(of: $1)?.level }
         if levels != outputVolumes { outputVolumes = levels }
     }
 
     private func updatePlayback() {
         guard !suspendedForSleep, pendingCleanup.isEmpty else { return }
-        guard let output else { return clearOutputs() }
+        guard let output else {
+            stopPlayback()
+            outputs.keys.forEach(removeOutput)
+            return
+        }
         let previous = appPlaybackMute.processIDs
         let routing = mixer.routing(to: output, previouslyMuted: previous) { uid in
             if let rejection = rejectedOutputs[uid], rejection.retryAfter > .now { return nil }
@@ -616,39 +613,32 @@ struct HostProcessingNotice {
                 route = created
                 try Task.checkCancellation()
                 try created.start()
-                guard await self?.acceptCurrentCheck(created) == true else { throw CancellationError() }
+                let accepted = await MainActor.run { [weak self] () -> Bool in
+                    guard let self, !Task.isCancelled else { return false }
+                    let sound = self.captureCheck == .checking
+                        ? NSSound(contentsOfFile: "/System/Library/Sounds/Pop.aiff", byReference: true) : nil
+                    self.playback = .checking(created, Date(), sound)
+                    sound?.volume = 0.18
+                    sound?.play()
+                    return true
+                }
+                guard accepted else { throw CancellationError() }
             } catch {
                 let cleanup = route.flatMap { $0.stop() ? nil : $0 }
-                await self?.finishStartup(error.localizedDescription, cleanup: cleanup)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.playback = .native
+                    if let cleanup { self.pendingCleanup.append(cleanup) }
+                    if Task.isCancelled { self.updatePlayback() } else { self.failPlayback(error.localizedDescription) }
+                }
             }
         })
-    }
-
-    private func acceptCurrentCheck(_ route: SystemAudioRoute) -> Bool {
-        guard !Task.isCancelled else { return false }
-        let sound = captureCheck == .checking ? NSSound(contentsOfFile: "/System/Library/Sounds/Pop.aiff", byReference: true) : nil
-        playback = .checking(route, Date(), sound)
-        sound?.volume = 0.18
-        sound?.play()
-        return true
-    }
-
-    private func finishStartup(_ reason: String, cleanup: SystemAudioRoute?) {
-        playback = .native
-        if let cleanup { pendingCleanup.append(cleanup) }
-        if Task.isCancelled { updatePlayback() }
-        else { failPlayback(reason) }
     }
 
     private func failPlayback(_ reason: String) {
         captureCheck = .failed(reason)
         stopPlayback()
         playback = .failed
-    }
-
-    private func clearOutputs() {
-        stopPlayback()
-        outputs.keys.forEach(removeOutput)
     }
 
     private func stopPlayback(keepAppPlaybackMuted: Bool = false) {

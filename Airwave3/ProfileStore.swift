@@ -11,9 +11,11 @@ struct ComponentID: Codable, Hashable {
         .init(componentType: type, componentSubType: subtype, componentManufacturer: manufacturer,
               componentFlags: 0, componentFlagsMask: 0)
     }
-}
-
-extension ComponentID {
+    init(type: OSType, subtype: OSType, manufacturer: OSType) {
+        self.type = type
+        self.subtype = subtype
+        self.manufacturer = manufacturer
+    }
     init(_ description: AudioComponentDescription) {
         self.init(type: description.componentType, subtype: description.componentSubType, manufacturer: description.componentManufacturer)
     }
@@ -44,8 +46,8 @@ struct EffectSlot: Identifiable, Codable, Equatable {
         manufacturer = component.manufacturerDisplayName(fallback: manufacturer)
         guard component == .airwaveSpatial, let data = state,
               var document = try? PlistFile.dictionary(data),
-              document["AirwaveSpatial.bypass"] as? Bool == true else { return }
-        document["AirwaveSpatial.bypass"] = false
+              document[PresetDocument.spatialBypass] as? Bool == true else { return }
+        document[PresetDocument.spatialBypass] = false
         guard let updated = try? PlistFile.encode(document) else { return }
         isBypassed = true
         state = updated
@@ -63,13 +65,23 @@ struct ProfileStore {
     private(set) var url = URL.applicationSupportDirectory.appending(path: "Airwave/Effect Chains.plist")
     func load() throws -> [String: DeviceProfile] {
         guard let data = try PlistFile.read(url) else { return [:] }
-        let decoder = PropertyListDecoder()
-        if let profiles = try? decoder.decode([String: DeviceProfile].self, from: data) { return profiles }
-        return try decoder.decode([String: [EffectSlot]].self, from: data).reduce(into: [:]) {
-            $0[$1.key] = DeviceProfile(name: $1.key, slots: $1.value)
-        }
+        return try PropertyListDecoder().decode([String: DeviceProfile].self, from: data)
     }
     func save(_ profiles: [String: DeviceProfile]) throws { try PlistFile.write(profiles, to: url) }
+}
+
+struct HostMessageError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+extension Sequence {
+    func sortedByName<ID: Comparable>(_ name: (Element) -> String, tieBreak id: (Element) -> ID) -> [Element] {
+        sorted { lhs, rhs in
+            let order = name(lhs).localizedStandardCompare(name(rhs))
+            return order == .orderedSame ? id(lhs) < id(rhs) : order == .orderedAscending
+        }
+    }
 }
 
 enum PlistFile {

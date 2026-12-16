@@ -15,17 +15,17 @@ nonisolated enum WAVLoader {
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
             guard let header = try handle.read(upToCount: 12), header.starts(with: "RIFF".utf8),
-                  header.suffix(4).elementsEqual("WAVE".utf8) else { throw WAVError.unsupportedFormat }
+                  header.suffix(4).elementsEqual("WAVE".utf8) else { throw WAVError("Unsupported WAV format") }
         }
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         if requireWAV && file.fileFormat.streamDescription.pointee.mFormatID != kAudioFormatLinearPCM {
-            throw WAVError.unsupportedFormat
+            throw WAVError("Unsupported WAV format")
         }
         let channels = Int(file.processingFormat.channelCount), rate = file.processingFormat.sampleRate
-        guard (1...32).contains(channels) else { throw WAVError.invalidChannelCount(channels) }
-        guard (8_000...192_000).contains(rate) else { throw WAVError.invalidSampleRate(rate) }
+        guard (1...32).contains(channels) else { throw WAVError("Invalid channel count: \(channels). WAV file must have 1 to 32 channels.") }
+        guard (8_000...192_000).contains(rate) else { throw WAVError("Invalid WAV sample rate: \(rate).") }
         guard file.length > 0 else { throw WAVError.emptyFile }
-        guard Double(file.length) <= rate * 0.5 else { throw WAVError.tooManyFrames(Int(file.length)) }
+        guard Double(file.length) <= rate * 0.5 else { throw WAVError("WAV file is too long: \(file.length) frames.") }
         return file
     }
 
@@ -41,37 +41,23 @@ nonisolated enum WAVLoader {
         let file = try open(url, requireWAV: requireWAV)
         let frames = AVAudioFrameCount(file.length), format = file.processingFormat
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
-            throw WAVError.bufferAllocationFailed
+            throw WAVError("Failed to allocate audio buffer")
         }
         try file.read(into: buffer)
-        guard buffer.frameLength == frames else { throw WAVError.unexpectedFrameCount }
-        guard let channels = buffer.floatChannelData else { throw WAVError.unsupportedFormat }
+        guard buffer.frameLength == frames else { throw WAVError("WAV file read returned an unexpected frame count.") }
+        guard let channels = buffer.floatChannelData else { throw WAVError("Unsupported WAV format") }
         let audioData = try (0..<Int(format.channelCount)).map { channel in
             let samples = UnsafeBufferPointer(start: channels[channel], count: Int(frames))
-            guard samples.allSatisfy(\.isFinite) else { throw WAVError.nonFiniteSample }
+            guard samples.allSatisfy(\.isFinite) else { throw WAVError("WAV file contains a non-finite sample.") }
             return Array(samples)
         }
         return WAVData(sampleRate: format.sampleRate, audioData: audioData)
     }
 }
 
-nonisolated enum WAVError: LocalizedError {
-    case invalidChannelCount(Int)
-    case emptyFile, bufferAllocationFailed, unsupportedFormat, fileTooLarge
-    case invalidSampleRate(Double)
-    case tooManyFrames(Int)
-    case unexpectedFrameCount, nonFiniteSample
-    var errorDescription: String? {
-        switch self {
-        case .invalidChannelCount(let count): "Invalid channel count: \(count). WAV file must have 1 to 32 channels."
-        case .emptyFile: "WAV file is empty (0 frames)"
-        case .bufferAllocationFailed: "Failed to allocate audio buffer"
-        case .unsupportedFormat: "Unsupported WAV format"
-        case .fileTooLarge: "WAV file exceeds 64 MiB."
-        case .invalidSampleRate(let rate): "Invalid WAV sample rate: \(rate)."
-        case .tooManyFrames(let count): "WAV file is too long: \(count) frames."
-        case .unexpectedFrameCount: "WAV file read returned an unexpected frame count."
-        case .nonFiniteSample: "WAV file contains a non-finite sample."
-        }
-    }
+nonisolated struct WAVError: LocalizedError {
+    static let emptyFile = WAVError("WAV file is empty (0 frames)")
+    static let fileTooLarge = WAVError("WAV file exceeds 64 MiB.")
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
 }

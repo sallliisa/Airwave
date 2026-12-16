@@ -39,20 +39,19 @@ nonisolated struct EqualizerCopyAssignment: Equatable {
         guard terms.count <= 64 else { throw invalid }
         for term in terms {
             guard !term.isEmpty else { throw invalid }
-            var channel = term, factor: Float = 1
+            var channel = term, factor = 1.0
             if let star = term.firstIndex(of: "*") {
                 channel = term[term.index(after: star)...]
                 let scale = term[..<star], decibels = scale.lowercased().hasSuffix("db")
                 guard !channel.isEmpty, let value = Double(decibels ? scale.dropLast(2) : scale), value.isFinite else { throw invalid }
-                factor = Float(decibels ? pow(10, value / 20) : value)
-                guard factor.isFinite else { throw invalid }
+                factor = decibels ? pow(10, value / 20) : value
+                guard Float(factor).isFinite else { throw invalid }
             } else if term == "0" || term.contains(".") {
                 guard let value = Float(term), value.isFinite else { throw invalid }
                 constant += Double(value)
                 continue
             }
-            if try EqualizerStereoChannels(channel) == .left { leftFactor += Double(factor) }
-            else { rightFactor += Double(factor) }
+            if try EqualizerStereoChannels(channel) == .left { leftFactor += factor } else { rightFactor += factor }
         }
     }
 

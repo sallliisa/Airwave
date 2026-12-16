@@ -19,20 +19,16 @@ import Sparkle
         installedVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
     }
     var isAvailable: Bool { controller != nil }
+    var isChecking: Bool { status == .checking }
+    var actionTitle: String { if case .available = status { "Update…" } else { "Check for Updates…" } }
     var statusLabel: String? {
         switch status {
-        case .idle, .checking: return nil
-        case .current: return "Up to date"
-        case .available(let version): return "Version \(version) is available."
-        case .failed(let reason): return "Update check failed. \(reason)"
+        case .idle, .checking: nil
+        case .current: "Up to date"
+        case .available(let version): "Version \(version) is available."
+        case .failed(let reason): "Update check failed. \(reason)"
         }
     }
-
-    var actionTitle: String {
-        if case .available = status { return "Update…" }
-        return "Check for Updates…"
-    }
-    var isChecking: Bool { status == .checking }
     func start() {
         let bundle = Bundle.main
         guard controller == nil, !AudioCapturePolicy.current.isTestHost,

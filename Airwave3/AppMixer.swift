@@ -71,10 +71,7 @@ struct AppMixerApplication {
                 : (app?.icon ?? saved.flatMap { savedIcon(for: id, bundleID: $0.bundleID) })
             return AppMixerRow(id: id, name: name, icon: icon, volume: saved?.volume ?? 100, isMuted: saved?.isMuted ?? false,
                                isRecent: recent[id] != nil, isAdjusted: saved != nil, output: saved?.output)
-        }.sorted { lhs, rhs in
-            let order = lhs.name.localizedStandardCompare(rhs.name)
-            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
-        }
+        }.sortedByName(\.name, tieBreak: \.id)
     }
     var requiresRouting: Bool { !recent.isEmpty || !adjustments.isEmpty }
     func routing(to output: OutputDevice, previouslyMuted: Set<AudioObjectID> = [],
@@ -180,18 +177,17 @@ struct AppMixerApplication {
         let bundleID = rawID.flatMap { $0.isEmpty ? nil : $0 }
         let running = NSRunningApplication(processIdentifier: pid)
         let executable = running?.executableURL ?? executableURL(pid)
-        if let path = executable?.path, let end = path.range(of: ".app/"),
-           let bundle = Bundle(url: URL(filePath: String(path[..<end.upperBound]), directoryHint: .isDirectory)),
-           let ownerID = bundle.bundleIdentifier {
-            let owner = NSRunningApplication.runningApplications(withBundleIdentifier: ownerID).first
-            let name = owner?.localizedName ?? bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-                ?? bundle.bundleURL.deletingPathExtension().lastPathComponent
-            let icon = owner?.icon ?? NSWorkspace.shared.icon(forFile: bundle.bundlePath)
-            return AppMixerApplication(id: ownerID, name: name, icon: icon, bundleID: ownerID)
-        }
         func application(_ app: NSRunningApplication?) -> AppMixerApplication? {
             guard let app, let id = app.bundleIdentifier, app.bundleURL?.pathExtension == "app" else { return nil }
             return AppMixerApplication(id: id, name: app.localizedName ?? id, icon: app.icon, bundleID: id)
+        }
+        if let path = executable?.path, let end = path.range(of: ".app/"),
+           let bundle = Bundle(url: URL(filePath: String(path[..<end.upperBound]), directoryHint: .isDirectory)),
+           let ownerID = bundle.bundleIdentifier {
+            if let owner = application(NSRunningApplication.runningApplications(withBundleIdentifier: ownerID).first) { return owner }
+            let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                ?? bundle.bundleURL.deletingPathExtension().lastPathComponent
+            return AppMixerApplication(id: ownerID, name: name, icon: NSWorkspace.shared.icon(forFile: bundle.bundlePath), bundleID: ownerID)
         }
         if let owner = application(running) { return owner }
         if executable?.path.contains(".xpc/") == true || bundleID?.hasPrefix("com.apple.WebKit.") == true {

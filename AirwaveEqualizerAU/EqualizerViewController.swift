@@ -52,11 +52,7 @@ final class EqualizerViewController: AUViewController, AUAudioUnitFactory {
             }
         }
         panel.canChooseDirectories = true
-        choose(panel) { unit, url in
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            try unit.importPreset(from: url, remember: true)
-        }
+        choose(panel) { try $0.importPreset(from: $1, remember: true) }
     }
 
     override func handle(_ failure: Error) {

@@ -182,6 +182,8 @@ nonisolated protocol EditableEffect: AUAudioUnit {
     func choose(_ panel: NSOpenPanel, importFile: @escaping (Unit, URL) throws -> Void) {
         panel.begin { [weak self] result in
             guard result == .OK, let url = panel.url else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
             self?.apply { try importFile($0, url) }
         }
     }

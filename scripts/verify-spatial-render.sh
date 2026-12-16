@@ -6,8 +6,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/airwave-spatial.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp assets/hrtf/*.wav "$work/"
 xcrun swiftc -O -whole-module-optimization -module-cache-path "$work/modules" \
-    AudioUnitSupport/{ConvolutionEngine,HRIRRenderPlan,InputLayoutResolution,Logger,Resampler,VirtualSpeaker,WAVLoader}.swift \
-    AudioUnitSupport/{NativeUserPresetStore,RenderResources}.swift \
-    AirwaveSpatialAU/{AirwaveSpatialAudioUnit,SpatialProcessor,SpatialRenderResources}.swift \
+    AudioUnitSupport/{ConvolutionEngine,InputLayoutResolution,Resampler,WAVLoader,NativeUserPresetStore,RenderResources}.swift \
+    AirwaveSpatialAU/{AirwaveSpatialAudioUnit,SpatialProcessor}.swift \
     scripts/verify-spatial-render.swift -o "$work/verify"
 "$work/verify" "$work/NeutralSH1.0.wav" "$@"
