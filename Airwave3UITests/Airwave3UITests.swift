@@ -36,9 +36,12 @@ import XCTest
         }
         openEditor()
         XCTAssertFalse(power.isEnabled)
+        XCTAssertTrue(preset.waitForExistence(timeout: 5))
         preset.click()
-        editor.descendants(matching: .any)["Bass Booster"].click()
-        XCTAssertTrue(app.buttons["effect-issue"].waitForNonExistence(timeout: 5))
+        let bassBooster = editor.menuItems["Bass Booster"].firstMatch
+        XCTAssertTrue(bassBooster.waitForExistence(timeout: 5))
+        bassBooster.click()
+        XCTAssertTrue(app.buttons["effect-issue"].waitForNonExistence(timeout: 8))
         app.terminate()
         openEditor()
         XCTAssertEqual(power.value as? String, "On")

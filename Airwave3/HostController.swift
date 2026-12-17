@@ -106,6 +106,10 @@ struct HostProcessingNotice {
         }
         rescan()
         refreshHardware()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(componentsDidChange),
+            name: AVAudioUnitComponentManager.registrationsChangedNotification,
+            object: AVAudioUnitComponentManager.shared())
         observations = [
             HAL.Observation([kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice]) { [weak self] in self?.refreshHardware() },
             HAL.Observation([kAudioHardwarePropertyProcessObjectList]) { [weak self] in
@@ -129,6 +133,20 @@ struct HostProcessingNotice {
         rejectedOutputs.removeAll()
         if rejectedSystemRoute != nil { rejectedSystemRoute = nil }
         if case .failed = playback { resetCapture() }
+        updatePlayback()
+    }
+
+    @objc nonisolated private func componentsDidChange() {
+        Task { @MainActor [weak self] in self?.refreshComponents() }
+    }
+
+    private func refreshComponents() {
+        guard !suspendedForSleep else { return }
+        let discovered = effectCatalog.list()
+        guard discovered != components else { return }
+        components = discovered
+        startPresetUpgrade()
+        for (id, session) in sessions where session.failed { sessions[id] = nil }
         updatePlayback()
     }
 
@@ -166,10 +184,11 @@ struct HostProcessingNotice {
     var editingSlotIssues: [UUID: String] {
         guard let uid = editingDeviceUID else { return [:] }
         return editingSlots.reduce(into: [:]) { issues, slot in
-            let issue = sessions[SlotKey(uid: uid, id: slot.id)]?.issue
+            let session = sessions[SlotKey(uid: uid, id: slot.id)]
+            let issue = session?.issue
             if let migration = slot.migrationIssue { issues[slot.id] = issue.map { "\(migration) \($0)" } ?? migration }
             else if let issue { issues[slot.id] = issue }
-            else if !components.contains(where: { $0.id == slot.component }) {
+            else if session?.effect == nil, !components.contains(where: { $0.id == slot.component }) {
                 issues[slot.id] = "Audio Unit unavailable. Install it and rescan."
             }
         }
@@ -314,6 +333,10 @@ struct HostProcessingNotice {
                 let custom = editing ? await effect.unit.requestViewController() : nil
                 guard let self, !Task.isCancelled else { return }
                 self.sessions[key]?.effect = effect
+                if !self.components.contains(where: { $0.id == slot.component }) {
+                    let discovered = self.effectCatalog.list()
+                    if discovered != self.components { self.components = discovered }
+                }
                 if editing {
                     let controller = custom ?? NSHostingController(rootView: ParameterEditor(unit: effect.unit))
                     self.showEditor(controller, slot: slot, key: key)
@@ -405,6 +428,7 @@ struct HostProcessingNotice {
     func shutdown() {
         suspendedForSleep = true
         presetUpgrade?.cancel()
+        NotificationCenter.default.removeObserver(self)
         observations.removeAll()
         stashEditorState()
         heartbeat?.invalidate()

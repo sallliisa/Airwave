@@ -158,4 +158,26 @@ class HostTestCase: XCTestCase {
         route.process(input: input.audioBufferList, output: output.mutableAudioBufferList, timestamp: &time)
         XCTAssertEqual((0..<4).map { output.floatChannelData![$0][0] }, [6, 0, 0, 5])
     }
+
+    func testLateAudioUnitRegistrationClearsUnavailableIssue() async throws {
+        let eq = EffectComponent.equalizer
+        let slot = EffectSlot(eq)
+        try profiles.save(["offline": .init(name: "Test Headphones", slots: [slot])])
+        var registered: [EffectComponent] = []
+        let catalog = EffectCatalog(list: { registered })
+        let host = HostController(store: profiles, defaults: defaults, currentOutput: { self.speakers },
+                                  availableOutputs: { [self.speakers] }, effectCatalog: catalog)
+        defer { host.shutdown() }
+        host.selectEditingDevice("offline")
+        XCTAssertNotNil(host.editingSlotIssues[slot.id])
+
+        registered = [eq]
+        NotificationCenter.default.post(name: AVAudioUnitComponentManager.registrationsChangedNotification,
+                                        object: AVAudioUnitComponentManager.shared())
+        for _ in 0..<50 {
+            if host.editingSlotIssues[slot.id] == nil && host.components == [eq] { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Expected late Audio Unit registration to clear slot issues: \(host.editingSlotIssues)")
+    }
 }
